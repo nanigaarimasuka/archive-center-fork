@@ -273,8 +273,9 @@ func (s *Server) prepareTurnVectorShadowWithPreciseCandidateLimits(ctx context.C
 		}
 		embeddingStarted := time.Now()
 		// Preserve the primary-query failure path: do not spend requests on
-		// history if the current input cannot be embedded. Independent history
-		// requests keep their configured per-call timeout and original ordering.
+		// history if the current input cannot be embedded. History requests
+		// are then sent together, so embedding takes two waits however many
+		// recent turns are configured; each keeps its per-call timeout.
 		embed(0)
 		if embeddings[0].err == nil && len(embeddings[0].vector) > 0 {
 			historyTexts := make([]string, 0, len(retrievalQueries)-1)
@@ -284,18 +285,15 @@ func (s *Server) prepareTurnVectorShadowWithPreciseCandidateLimits(ctx context.C
 			for offset, batched := range prepareTurnBatchQueryEmbeddings(ctx, embeddingCfg, historyTexts, nil, nil) {
 				embeddings[offset+1] = queryEmbeddingResult{parseFloat32JSONList(batched.embedding), batched.model, nil, true}
 			}
-			const historyEmbeddingConcurrency = 3 // transport bound, not a recall limit
 			var workers sync.WaitGroup
-			for worker := 0; worker < minInt(historyEmbeddingConcurrency, len(retrievalQueries)-1); worker++ {
+			for index := 1; index < len(retrievalQueries); index++ {
 				workers.Add(1)
-				go func(worker int) {
+				go func(index int) {
 					defer workers.Done()
-					for index := worker + 1; index < len(retrievalQueries); index += historyEmbeddingConcurrency {
-						if !embeddings[index].attempted {
-							embed(index)
-						}
+					if !embeddings[index].attempted {
+						embed(index)
 					}
-				}(worker)
+				}(index)
 			}
 			workers.Wait()
 		}
@@ -365,18 +363,34 @@ func (s *Server) prepareTurnVectorShadowWithPreciseCandidateLimits(ctx context.C
 	candidateLimit := limit
 	filter := strings.TrimSpace(clientMetaString(req.ClientMeta, "chroma_filter"))
 	searchSessionIDs := prepareTurnVectorHistorySessionIDs(req.ChatSessionID, historyScopes)
-	searchAcrossSessions := func(pass string, searchFilter func(string) string, perSessionLimits map[string]int) ([]vector.VectorDocument, error) {
+	// Vector reads are independent of each other. Every pass is launched before
+	// any is merged; merging still walks sessions and queries in their original
+	// order, so ranks, duplicate owners and the first reported error are unchanged.
+	var queryCountsMu sync.Mutex
+	type vectorSearchCall struct {
+		sessionID  string
+		queryIndex int
+		results    []vector.VectorDocument
+		err        error
+		duration   time.Duration
+	}
+	// Passes and queries return mostly the same documents; each stored
+	// embedding is transferred once for all of them. The store also sends
+	// waiting searches together and bounds its requests.
+	sharedEmbeddingContext := vector.WithSharedEmbeddings(ctx)
+	launchSearch := func(pass string, searchFilter func(string) string, perSessionLimits map[string]int) func() ([]vector.VectorDocument, error) {
 		passStarted := time.Now()
-		defer func() { searchTiming.addElapsed("pass_"+pass, passStarted) }()
-		queryContext := vector.WithQueryResponseObserver(ctx, func(size, status int) {
+		queryContext := vector.WithQueryResponseObserver(sharedEmbeddingContext, func(size, status int) {
+			queryCountsMu.Lock()
+			defer queryCountsMu.Unlock()
 			queryCounts[pass+".http_responses"]++
 			queryCounts[pass+".response_bytes"] += size
 		})
-		queryCounts[pass+".sessions"] = len(searchSessionIDs)
-		queryCounts[pass+".queries"] = len(queryVectors)
-		resultsByID := map[string]vector.VectorDocument{}
-		resultOrder := []string{}
-		var firstErr error
+		if pass == "precise" {
+			queryContext = vector.WithExhaustiveSearch(queryContext)
+		}
+		calls := []*vectorSearchCall{}
+		var searches sync.WaitGroup
 		for _, searchSessionID := range searchSessionIDs {
 			sessionLimit := candidateLimit
 			if perSessionLimits != nil {
@@ -385,11 +399,36 @@ func (s *Server) prepareTurnVectorShadowWithPreciseCandidateLimits(ctx context.C
 					continue
 				}
 			}
-			for queryIndex, searchVector := range queryVectors {
-				vectorStarted := time.Now()
+			sessionFilter := searchFilter(searchSessionID)
+			for queryIndex := range queryVectors {
+				call := &vectorSearchCall{sessionID: searchSessionID, queryIndex: queryIndex}
+				calls = append(calls, call)
+				searches.Add(1)
+				go func(call *vectorSearchCall, limit int, filter string) {
+					defer searches.Done()
+					started := time.Now()
+					call.results, call.err = s.Vector.Search(queryContext, call.sessionID, queryVectors[call.queryIndex], limit, filter)
+					call.duration = time.Since(started)
+				}(call, sessionLimit, sessionFilter)
+			}
+		}
+		return func() ([]vector.VectorDocument, error) {
+			searches.Wait()
+			defer func() { searchTiming.addElapsed("pass_"+pass, passStarted) }()
+			// Other passes may still be reporting responses into the same counts.
+			queryCountsMu.Lock()
+			defer queryCountsMu.Unlock()
+			queryCounts[pass+".sessions"] = len(searchSessionIDs)
+			queryCounts[pass+".queries"] = len(queryVectors)
+			resultsByID := map[string]vector.VectorDocument{}
+			resultOrder := []string{}
+			var firstErr error
+			for _, call := range calls {
+				searchSessionID, queryIndex := call.sessionID, call.queryIndex
+				sessionResults, searchErr := call.results, call.err
 				queryCounts[pass+".calls"]++
-				sessionResults, searchErr := s.Vector.Search(queryContext, searchSessionID, searchVector, sessionLimit, searchFilter(searchSessionID))
-				searchTiming.addElapsed("vector_search", vectorStarted)
+				// Summed per-call time, as before; the pass entry is elapsed time.
+				searchTiming.addMilliseconds("vector_search", durationMilliseconds(call.duration))
 				if searchErr != nil && !errors.Is(searchErr, vector.ErrNotFound) {
 					queryCounts[pass+".failures"]++
 				}
@@ -406,6 +445,16 @@ func (s *Server) prepareTurnVectorShadowWithPreciseCandidateLimits(ctx context.C
 							key += "\x1f" + strings.TrimSpace(doc.SourceTable) + "\x1f" + strings.TrimSpace(doc.SourceRowID) + "\x1f" + strings.TrimSpace(doc.DocumentText)
 						}
 						previous, exists := resultsByID[key]
+						if pass == "precise" {
+							// Only the best score per unit is read from this pass.
+							if !exists {
+								resultOrder = append(resultOrder, key)
+							}
+							if !exists || prepareTurnVectorDocumentRanksBefore(doc, previous) {
+								resultsByID[key] = doc
+							}
+							continue
+						}
 						observations := append([]any{}, sliceFromAny(previous.Metadata["recall_queries"])...)
 						observations = append(observations, map[string]any{
 							"query": vectorQueries[queryIndex].Text, "source": vectorQueries[queryIndex].Source,
@@ -433,21 +482,21 @@ func (s *Server) prepareTurnVectorShadowWithPreciseCandidateLimits(ctx context.C
 					}
 				}
 			}
+			results := make([]vector.VectorDocument, 0, len(resultOrder))
+			for _, key := range resultOrder {
+				results = append(results, resultsByID[key])
+			}
+			if len(results) > 0 {
+				sort.SliceStable(results, func(i, j int) bool {
+					return prepareTurnVectorDocumentRanksBefore(results[i], results[j])
+				})
+				return results, nil
+			}
+			if firstErr != nil {
+				return nil, firstErr
+			}
+			return nil, vector.ErrNotFound
 		}
-		results := make([]vector.VectorDocument, 0, len(resultOrder))
-		for _, key := range resultOrder {
-			results = append(results, resultsByID[key])
-		}
-		if len(results) > 0 {
-			sort.SliceStable(results, func(i, j int) bool {
-				return prepareTurnVectorDocumentRanksBefore(results[i], results[j])
-			})
-			return results, nil
-		}
-		if firstErr != nil {
-			return nil, firstErr
-		}
-		return nil, vector.ErrNotFound
 	}
 	shadow["search_attempted"] = true
 	shadow["query_vector_key"] = queryKey
@@ -458,12 +507,24 @@ func (s *Server) prepareTurnVectorShadowWithPreciseCandidateLimits(ctx context.C
 	shadow["candidate_policy"] = "ui_configured_vector_recall_limit_per_worldline_history_session"
 	shadow["filter"] = filter
 	shadow["history_session_ids"] = searchSessionIDs
-	results, err := searchAcrossSessions("all", func(searchSessionID string) string {
+	memoryFilter := `tier == "memory"`
+	preciseCandidateCount := 0
+	for _, count := range preciseCandidateLimits {
+		preciseCandidateCount += maxInt(count, 0)
+	}
+	preciseMemoryFilter := `source_table == "precise_memory_units"`
+	waitAll := launchSearch("all", func(searchSessionID string) string {
 		if filter != "" {
 			return filter
 		}
 		return fmt.Sprintf("chat_session_id == %q", searchSessionID)
 	}, nil)
+	waitMemory := launchSearch("memory", func(string) string { return memoryFilter }, nil)
+	var waitPrecise func() ([]vector.VectorDocument, error)
+	if preciseCandidateCount > 0 {
+		waitPrecise = launchSearch("precise", func(string) string { return preciseMemoryFilter }, preciseCandidateLimits)
+	}
+	results, err := waitAll()
 	switch {
 	case err == nil:
 		revisionStarted := time.Now()
@@ -491,10 +552,9 @@ func (s *Server) prepareTurnVectorShadowWithPreciseCandidateLimits(ctx context.C
 		shadow["search_result"] = "error"
 		shadow["search_error"] = err.Error()
 	}
-	memoryFilter := `tier == "memory"`
 	shadow["memory_search_attempted"] = true
 	shadow["memory_search_filter"] = memoryFilter
-	memoryResults, memoryErr := searchAcrossSessions("memory", func(string) string { return memoryFilter }, nil)
+	memoryResults, memoryErr := waitMemory()
 	switch {
 	case memoryErr == nil:
 		revisionStarted := time.Now()
@@ -522,12 +582,7 @@ func (s *Server) prepareTurnVectorShadowWithPreciseCandidateLimits(ctx context.C
 		shadow["memory_search_results"] = []map[string]any{}
 		shadow["memory_search_error"] = memoryErr.Error()
 	}
-	preciseCandidateCount := 0
-	for _, count := range preciseCandidateLimits {
-		preciseCandidateCount += maxInt(count, 0)
-	}
 	shadow["precise_memory_search_candidate_count"] = preciseCandidateCount
-	preciseMemoryFilter := `source_table == "precise_memory_units"`
 	shadow["precise_memory_search_filter"] = preciseMemoryFilter
 	if preciseCandidateCount <= 0 {
 		shadow["precise_memory_search_attempted"] = false
@@ -536,7 +591,7 @@ func (s *Server) prepareTurnVectorShadowWithPreciseCandidateLimits(ctx context.C
 		return result
 	}
 	shadow["precise_memory_search_attempted"] = true
-	preciseResults, preciseErr := searchAcrossSessions("precise", func(string) string { return preciseMemoryFilter }, preciseCandidateLimits)
+	preciseResults, preciseErr := waitPrecise()
 	switch {
 	case preciseErr == nil:
 		shadow["precise_memory_search_result"] = "ok"
@@ -837,6 +892,28 @@ func (s *Server) filterPrepareTurnActiveSourceRevisionVectors(
 		active bool
 		err    error
 	}
+	// The revisions to check, read concurrently before the documents are
+	// filtered in order.
+	type revisionKey struct{ sessionID, revision string }
+	documentRevision := func(document vector.VectorDocument) (revisionKey, bool) {
+		metadata := document.Metadata
+		revision := strings.TrimSpace(extractionStringFromAny(metadata["source_revision"]))
+		sessionID := strings.TrimSpace(document.ChatSessionID)
+		if sessionID == "" {
+			sessionID = strings.TrimSpace(fallbackSessionID)
+		}
+		return revisionKey{sessionID, revision}, revision != "" && sessionID != ""
+	}
+	keys := []revisionKey{}
+	for _, document := range documents {
+		if key, ok := documentRevision(document); ok {
+			keys = append(keys, key)
+		}
+	}
+	prefetched := lookupConcurrently(keys, identityLookupConcurrency, func(key revisionKey) sourceRevisionCheck {
+		active, err := sourceRevisions.IsSourceRevisionActive(ctx, key.sessionID, key.revision)
+		return sourceRevisionCheck{active, err}
+	})
 	checks := map[string]sourceRevisionCheck{}
 	filtered := make([]vector.VectorDocument, 0, len(documents))
 	droppedMissingRevision := 0
@@ -872,7 +949,7 @@ func (s *Server) filterPrepareTurnActiveSourceRevisionVectors(
 		key := sessionID + "\x00" + revision
 		check, exists := checks[key]
 		if !exists {
-			check.active, check.err = sourceRevisions.IsSourceRevisionActive(ctx, sessionID, revision)
+			check = prefetched[revisionKey{sessionID, revision}]
 			checks[key] = check
 		}
 		if check.err != nil {
@@ -1183,13 +1260,14 @@ type prepareTurnRecallMemory struct {
 
 func prepareTurnPrepareRecallMemory(item store.Memory) prepareTurnRecallMemory {
 	text := prepareTurnMemoryRelevanceText(item)
-	parsed := parseJSONMap(item.SummaryJSON)
+	parsed := parseJSONMapShared(item.SummaryJSON) // read only
 	terms := map[string]bool{}
 	for _, term := range prepareTurnRecallTerms(text) {
 		terms[term] = true
 	}
+	distinctive := prepareTurnDistinctiveRecallTerms(text)
 	return prepareTurnRecallMemory{text: text, anchors: prepareTurnMemoryStructuredAnchors(item), terms: terms,
-		phrases: prepareTurnRecallPhrasePairs(text), distinctiveCount: len(prepareTurnDistinctiveRecallTerms(text)),
+		phrases: prepareTurnRecallPhrasePairsWith(text, distinctive), distinctiveCount: len(distinctive),
 		protected: len(sliceFromAny(parsed["protected_secrets"])) > 0 || len(sliceFromAny(parsed["character_identity_accuracy"])) > 0}
 }
 
@@ -1198,25 +1276,38 @@ func prepareTurnPrepareRecallMemory(item store.Memory) prepareTurnRecallMemory {
 func prepareTurnMemoryRecallMatcher(query string) func(prepareTurnRecallMemory) prepareTurnRecallEvidence {
 	query = strings.TrimSpace(query)
 	phrases := prepareTurnRecallPhrasePairs(query)
-	termsByAnchors := map[string][]string{"": prepareTurnDistinctiveRecallTerms(query)}
+	distinctive := newPrepareTurnDistinctiveQuery(query)
+	termsByAnchors := map[string][]string{"": distinctive.terms()}
+	// The query is fixed for this matcher: normalize it once, and decide each
+	// distinct anchor once, exactly as prepareTurnRecallContainsAnchor does.
+	queryNeedle := normalizePrepareTurnEntityNeedle(query)
+	anchorMatches := map[string]bool{}
+	containsAnchor := func(anchor string) bool {
+		matched, ok := anchorMatches[anchor]
+		if !ok {
+			matched = strings.TrimSpace(anchor) != "" && strings.Contains(queryNeedle, normalizePrepareTurnEntityNeedle(anchor))
+			anchorMatches[anchor] = matched
+		}
+		return matched
+	}
 	return func(item prepareTurnRecallMemory) prepareTurnRecallEvidence {
 		if query == "" {
 			return prepareTurnRecallEvidence{}
 		}
 		evidence := prepareTurnRecallEvidence{}
 		for _, anchor := range item.anchors {
-			if prepareTurnRecallContainsAnchor(query, anchor) {
+			if containsAnchor(anchor) {
 				evidence.StructuredAnchors = append(evidence.StructuredAnchors, anchor)
 			}
 		}
-		encodedAnchors, _ := json.Marshal(evidence.StructuredAnchors)
-		key := string(encodedAnchors)
-		if len(evidence.StructuredAnchors) == 0 {
-			key = ""
+		key := ""
+		if len(evidence.StructuredAnchors) > 0 {
+			encodedAnchors, _ := json.Marshal(evidence.StructuredAnchors)
+			key = string(encodedAnchors)
 		}
 		queryTerms, ok := termsByAnchors[key]
 		if !ok {
-			queryTerms = prepareTurnDistinctiveRecallTerms(query, evidence.StructuredAnchors...)
+			queryTerms = distinctive.terms(evidence.StructuredAnchors...)
 			termsByAnchors[key] = queryTerms
 		}
 		for _, term := range queryTerms {
@@ -1224,8 +1315,13 @@ func prepareTurnMemoryRecallMatcher(query string) func(prepareTurnRecallMemory) 
 				evidence.OverlapTerms = append(evidence.OverlapTerms, term)
 			}
 		}
-		for pair := range item.phrases {
-			if phrases[pair] {
+		// Whether the two phrase sets meet; walk the smaller one.
+		small, large := item.phrases, phrases
+		if len(phrases) < len(item.phrases) {
+			small, large = phrases, item.phrases
+		}
+		for pair := range small {
+			if large[pair] {
 				evidence.ExactPhrase = true
 				break
 			}
@@ -1245,28 +1341,23 @@ func prepareTurnMemoryRecallEvidence(query string, item store.Memory) prepareTur
 }
 
 func prepareTurnSupportRecallEligible(query, text string, anchors ...string) bool {
-	query = strings.TrimSpace(query)
-	text = strings.TrimSpace(text)
-	if query == "" || text == "" {
-		return query == "" && text != ""
-	}
-	if prepareTurnSharedRecallPhrase(query, text) {
-		return true
-	}
-	queryTerms := prepareTurnDistinctiveRecallTerms(query, anchors...)
-	overlap := prepareTurnDistinctiveRecallOverlapCount(queryTerms, text)
-	return overlap >= prepareTurnRecallRequiredOverlap(queryTerms, text)
+	return newPrepareTurnSupportText(text).eligible(query, anchors...)
 }
 
 // An exact adjacent term pair is request-local evidence without requiring a
 // language-specific stop-word list. It preserves concise phrases such as a
 // location or task name that can be lost by single-token frequency filtering.
 func prepareTurnRecallPhrasePairs(text string) map[string]bool {
+	return prepareTurnRecallPhrasePairsWith(text, prepareTurnDistinctiveRecallTerms(text))
+}
+
+// prepareTurnRecallPhrasePairsWith takes the text's own distinctive terms.
+func prepareTurnRecallPhrasePairsWith(text string, distinctiveTerms []string) map[string]bool {
 	terms := strings.FieldsFunc(strings.ToLower(text), func(r rune) bool {
 		return !(r == '_' || r == '-' || unicode.IsLetter(r) || unicode.IsNumber(r))
 	})
 	distinctive := map[string]bool{}
-	for _, term := range prepareTurnDistinctiveRecallTerms(text) {
+	for _, term := range distinctiveTerms {
 		distinctive[term] = true
 	}
 	pairs := map[string]bool{}
@@ -1396,8 +1487,12 @@ func prepareTurnDynamicOverlapRequirement(distinctiveTermCount int) int {
 }
 
 func prepareTurnRecallRequiredOverlap(queryTerms []string, candidateText string) int {
+	return prepareTurnRecallRequiredOverlapWith(queryTerms, prepareTurnDistinctiveRecallTerms(candidateText))
+}
+
+// prepareTurnRecallRequiredOverlapWith takes the candidate's own distinctive terms.
+func prepareTurnRecallRequiredOverlapWith(queryTerms, candidateTerms []string) int {
 	queryRequirement := prepareTurnDynamicOverlapRequirement(len(queryTerms))
-	candidateTerms := prepareTurnDistinctiveRecallTerms(candidateText)
 	if len(candidateTerms) == 0 {
 		return queryRequirement
 	}
@@ -1410,13 +1505,14 @@ func prepareTurnRecallRequiredOverlap(queryTerms []string, candidateText string)
 
 func prepareTurnRequestFirstRelevant(rawQuery, fallbackQuery, text string, anchors ...string) bool {
 	rawQuery = strings.TrimSpace(rawQuery)
-	if rawQuery != "" && prepareTurnSupportRecallEligible(rawQuery, text, anchors...) {
+	candidate := newPrepareTurnSupportText(text)
+	if rawQuery != "" && candidate.eligible(rawQuery, anchors...) {
 		return true
 	}
 	if strings.TrimSpace(fallbackQuery) == "" {
 		return false
 	}
-	return prepareTurnSupportRecallEligible(fallbackQuery, text, anchors...)
+	return candidate.eligible(fallbackQuery, anchors...)
 }
 
 func prepareTurnRecallOverlapCount(query, text string) int {
@@ -1506,9 +1602,7 @@ func prepareTurnRecallTermForms(term string) []string {
 func prepareTurnRecallTerms(text string) []string {
 	seen := map[string]bool{}
 	out := []string{}
-	for _, term := range strings.FieldsFunc(strings.ToLower(text), func(r rune) bool {
-		return !(r == '_' || r == '-' || unicode.IsLetter(r) || unicode.IsNumber(r))
-	}) {
+	for _, term := range strings.FieldsFunc(strings.ToLower(text), prepareTurnRecallTermBreak) {
 		term = strings.TrimSpace(term)
 		if term == "" || seen[term] {
 			continue
@@ -1532,7 +1626,7 @@ func prepareTurnRecallContainsAnchor(text, anchor string) bool {
 }
 
 func prepareTurnMemoryStructuredAnchors(item store.Memory) []string {
-	parsed := parseJSONMap(item.SummaryJSON)
+	parsed := parseJSONMapShared(item.SummaryJSON) // read only
 	out := []string{}
 	add := func(value string) {
 		value = strings.TrimSpace(value)
@@ -1582,7 +1676,7 @@ func prepareTurnMemoryStructuredAnchors(item store.Memory) []string {
 }
 
 func prepareTurnMemoryCharacterAnchors(item store.Memory) []string {
-	parsed := parseJSONMap(item.SummaryJSON)
+	parsed := parseJSONMapShared(item.SummaryJSON) // read only
 	out := []string{}
 	add := func(value string) {
 		value = strings.TrimSpace(value)
@@ -1854,13 +1948,23 @@ func selectPrepareTurnMemoryLanesWithPreparedRecall(memories, vectorHydrationMem
 		evidence := prepareTurnRecallEvidence{}
 		if queryPresent {
 			evidence = matcher(item)
+			// The questions share most of their terms; a term already merged
+			// needs no comparison with the collected ones.
+			var merged map[string]bool
 			for _, match := range independentMatchers {
 				independent := match(item)
 				if independent.Eligible {
 					evidence.Eligible = true
 					evidence.ExactPhrase = evidence.ExactPhrase || independent.ExactPhrase
 					evidence.LexicalOverlap = evidence.LexicalOverlap || independent.LexicalOverlap
+					if merged == nil {
+						merged = map[string]bool{}
+					}
 					for _, term := range independent.OverlapTerms {
+						if merged[term] {
+							continue
+						}
+						merged[term] = true
 						evidence.OverlapTerms = appendUniqueMemorySearchText(evidence.OverlapTerms, term)
 					}
 				}
@@ -2103,7 +2207,7 @@ func prepareTurnProtectedAliasResolution(memories []store.Memory, registeredAlia
 		}
 	}
 	for _, item := range memories {
-		parsed := parseJSONMap(item.SummaryJSON)
+		parsed := parseJSONMapShared(item.SummaryJSON) // read only
 		for _, raw := range sliceFromAny(parsed["character_identity_accuracy"]) {
 			identity := mapFromAny(raw)
 			canonical := extractionFirstNonEmpty(
@@ -2146,7 +2250,7 @@ func prepareTurnProtectedAliasCanonicalMap(memories []store.Memory) map[string]s
 }
 
 func prepareTurnProtectedMemoryCoverageKeys(item store.Memory, aliasCanonical map[string]string, ambiguousAliases ...map[string]bool) []string {
-	parsed := parseJSONMap(item.SummaryJSON)
+	parsed := parseJSONMapShared(item.SummaryJSON) // read only
 	keys := []string{}
 	ambiguous := map[string]bool{}
 	if len(ambiguousAliases) > 0 && ambiguousAliases[0] != nil {
@@ -2400,7 +2504,8 @@ func prepareTurnMemorySourceOccurrenceKey(item store.Memory) string {
 		}
 		coordinates[key] = value
 	}
-	for _, payload := range []map[string]any{parseJSONMap(item.SummaryJSON), parseJSONMap(item.Evidence)} {
+	// Read only: values are compared and encoded, never changed.
+	for _, payload := range []map[string]any{parseJSONMapShared(item.SummaryJSON), parseJSONMapShared(item.Evidence)} {
 		for _, key := range []string{
 			"source_revision", "precise_memory_unit_id", "source_occurrence_id",
 			"logical_turn_id", "generation_id", "source_turn_start", "source_turn_end",
@@ -2505,9 +2610,11 @@ func filterPrepareTurnProtectedMemoryLaneSelection(selection prepareTurnMemoryLa
 // protected guidance remains on its separate canonical reader path.
 func projectPrepareTurnGeneralMemories(items []store.Memory) ([]store.Memory, map[string]any) {
 	out := make([]store.Memory, 0, len(items))
-	for _, item := range items {
-		if projected, ok := publicMemoryFromCanonical(item); ok {
-			out = append(out, projected)
+	projected, eligible := make([]store.Memory, len(items)), make([]bool, len(items))
+	prepareTurnParallelFor(len(items), func(i int) { projected[i], eligible[i] = publicMemoryFromCanonical(items[i]) })
+	for i := range items {
+		if eligible[i] {
+			out = append(out, projected[i])
 		}
 	}
 	return out, map[string]any{
@@ -2547,7 +2654,7 @@ func prepareTurnProtectedMemoryRelevant(item store.Memory, ctx prepareTurnRecoll
 }
 
 func prepareTurnProtectedMemoryEntityTokens(item store.Memory) ([]string, bool) {
-	parsed := parseJSONMap(item.SummaryJSON)
+	parsed := parseJSONMapShared(item.SummaryJSON) // read only
 	protectedSecrets := sliceFromAny(parsed["protected_secrets"])
 	identityAccuracy := sliceFromAny(parsed["character_identity_accuracy"])
 	if len(protectedSecrets) == 0 && len(identityAccuracy) == 0 {
@@ -2873,7 +2980,7 @@ func prepareTurnHydrateVectorMemoryHits(memories []store.Memory, vectorShadow ma
 		incrementLanguageCount(hydratedRawLanguageCounts, languageMeta["raw_language"])
 		incrementLanguageCount(hydratedSummaryLanguageCounts, languageMeta["summary_language"])
 		incrementLanguageCount(hydratedSessionLanguageCounts, languageMeta["session_output_language"])
-		if memorySearchTextFromMemory(item).AliasCount > 0 {
+		if _, aliasCount := memorySearchTextOf(item); aliasCount > 0 {
 			out.Trace["hydrated_alias_ready_count"] = intFromAny(out.Trace["hydrated_alias_ready_count"], 0) + 1
 		}
 		key := prepareTurnMemoryLaneKey(item)
@@ -3035,7 +3142,7 @@ func filterPrepareTurnPerspectiveScopedEvidence(
 		if memory.TurnIndex <= 0 {
 			continue
 		}
-		extraction := parseJSONMap(memory.SummaryJSON)
+		extraction := parseJSONMapShared(memory.SummaryJSON) // read only
 		keys := memoryPerspectiveEvidenceScopeFromStored(extraction, memory.Evidence)
 		if len(keys.protected) > 0 {
 			protectedEvidenceKeysByTurn[memory.TurnIndex] = keys
@@ -3063,12 +3170,7 @@ func filterPrepareTurnPerspectiveScopedEvidence(
 		}
 		blocked := false
 		if start > 0 && end > 0 {
-			for turn, protectedKeys := range protectedEvidenceKeysByTurn {
-				if turn >= start && turn <= end && memoryAdmissionPerspectiveEvidenceContains(protectedKeys, item.EvidenceText) {
-					blocked = true
-					break
-				}
-			}
+			blocked = memoryPerspectiveScopesContain(protectedEvidenceKeysByTurn, start, end, item.EvidenceText)
 		}
 		if blocked {
 			if item.ID > 0 {

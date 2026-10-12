@@ -1383,6 +1383,7 @@ func (s *Server) handleCompleteTurnDecoded(w http.ResponseWriter, r *http.Reques
 		},
 	}
 	backendTiming := timing.snapshot()
+	timing.logTurnSave(ctx)
 	derivedRetryRequired := rawTurnDurable && reprocessingReason != "" && reprocessingDurable
 	reconciliationRequired := rawTurnDurable && derivedPersistenceFailed
 	nonDurableDerivedRetryRequired := rawTurnDurable &&

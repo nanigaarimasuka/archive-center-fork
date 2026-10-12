@@ -947,7 +947,7 @@ func TestPrepareTurnGeneralProjectionKeepsMixedPublicEvidenceAndCanonicalProtect
 		MaxChars:   9000,
 		UserInput:  "bell ringing",
 		Profile:    "default",
-		Documents:  documents,
+		Documents:  func() []map[string]any { return documents },
 		BudgetMode: "auto",
 		Perspective: testPrepareTurnAssemblyPerspective(map[string]any{
 			"_character_perspective_text":            "[Character Perspective]\n- Mira hesitates without revealing the reason.",

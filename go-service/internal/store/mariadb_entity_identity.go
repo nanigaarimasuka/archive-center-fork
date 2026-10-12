@@ -412,8 +412,11 @@ func (m *mariadbStore) ResolveUniqueActiveEntityIdentityBySurface(ctx context.Co
 	if chatSessionID == "" || normalizedSurface == "" {
 		return ResolvedEntityIdentity{}, ErrNotFound
 	}
+	// STRAIGHT_JOIN reads the few rows with this name first. Left to itself the
+	// optimizer starts from every identity of the session, which took five times
+	// as long per name on a session with thousands of identities.
 	rows, err := m.db.QueryContext(ctx, `
-		SELECT
+		SELECT STRAIGHT_JOIN
 			surface.stable_entity_id,
 			surface.surface_kind,
 			source_identity.identity_namespace,

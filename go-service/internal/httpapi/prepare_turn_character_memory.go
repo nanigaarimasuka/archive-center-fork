@@ -82,6 +82,19 @@ func canonicalPrepareTurnRelationshipValuesForRead(ctx context.Context, candidat
 		return values
 	}
 	out := append([]store.StatusCurrentValue(nil), values...)
+	surfaces := []string{}
+	for index := range out {
+		projection := map[string]any{}
+		if json.Unmarshal([]byte(out[index].ValueJSON), &projection) != nil || extractionStringFromAny(projection["version"]) != relationshipStateContractVersion {
+			continue
+		}
+		for _, labelKey := range []string{"source_label", "target_label"} {
+			if label := strings.TrimSpace(extractionStringFromAny(projection[labelKey])); label != "" {
+				surfaces = append(surfaces, comparableEntityKey(label))
+			}
+		}
+	}
+	resolve := prepareTurnSurfaceIdentities(ctx, resolver, sid, surfaces)
 	for index := range out {
 		projection := map[string]any{}
 		if json.Unmarshal([]byte(out[index].ValueJSON), &projection) != nil || extractionStringFromAny(projection["version"]) != relationshipStateContractVersion {
@@ -95,7 +108,7 @@ func canonicalPrepareTurnRelationshipValuesForRead(ctx context.Context, candidat
 			if label == "" {
 				continue
 			}
-			resolved, err := resolver.ResolveUniqueActiveEntityIdentityBySurface(ctx, sid, comparableEntityKey(label))
+			resolved, err := resolve(comparableEntityKey(label))
 			if err != nil || strings.TrimSpace(resolved.StableEntityID) == "" {
 				continue
 			}

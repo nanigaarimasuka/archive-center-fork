@@ -46,8 +46,7 @@ func prepareTurnSupersessions(memories []store.Memory) map[int64][]prepareTurnSu
 	return out
 }
 
-func prepareTurnAttachSupersededMemoryContext(out *prepareTurnInjectionAssembly, memories []store.Memory) {
-	supersessions := prepareTurnSupersessions(memories)
+func prepareTurnAttachSupersededMemoryContext(out *prepareTurnInjectionAssembly, supersessions map[int64][]prepareTurnSupersession) {
 	if len(supersessions) == 0 {
 		return
 	}

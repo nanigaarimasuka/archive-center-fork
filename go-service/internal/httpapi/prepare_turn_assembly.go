@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 
 	archivebridge "github.com/risulongmemory/archive-center-go/internal/archive"
 	"github.com/risulongmemory/archive-center-go/internal/store"
@@ -72,9 +74,10 @@ type prepareTurnAssemblyInput struct {
 	CharacterPrivateMemories     []store.ProtagonistEntityMemory
 	TopK, MaxChars               int
 	UserInput, Profile           string
-	Documents                    []map[string]any
+	Documents                    func() []map[string]any // built while the assembly runs; nil: none
 	VectorTrace, LanguageContext map[string]any
 	ProtectedSecretBudgetChars   int
+	knowledgeIndex               *prepareTurnKnowledgeIndexCache
 	BudgetMode                   string
 	Budgets                      map[string]int
 	Perspective                  *prepareTurnAssemblyPerspective
@@ -110,8 +113,10 @@ func prepareTurnCommonAssemblySources(input prepareTurnAssemblyInput) *prepareTu
 	for _, memory := range input.CharacterPrivateMemories {
 		c.KnownNames = append(c.KnownNames, prepareTurnMemoryOwnerLabel(memory.OwnerEntityKey, memory.OwnerEntityName))
 	}
-	for _, memory := range c.GeneralMemories {
-		c.RecallMemories[memory] = prepareTurnPrepareRecallMemory(memory)
+	recall := make([]prepareTurnRecallMemory, len(c.GeneralMemories))
+	prepareTurnParallelFor(len(recall), func(i int) { recall[i] = prepareTurnPrepareRecallMemory(c.GeneralMemories[i]) })
+	for i, memory := range c.GeneralMemories {
+		c.RecallMemories[memory] = recall[i]
 		c.KnownNames = append(c.KnownNames, prepareTurnMemoryCharacterAnchors(memory)...)
 	}
 	c.KnownNames = append(c.KnownNames, prepareTurnCanonicalKnownCharacterNames(input.CanonicalLayers)...)
@@ -164,12 +169,20 @@ func buildPrepareTurnAssembly(input prepareTurnAssemblyInput, assembleDelivery b
 	defer input.Measurement.start("assembly.initial_candidates").end()
 	input.Measurement.add("input.memories", len(input.Memories))
 	input.Measurement.add("input.chat_rows", len(input.ChatLogs))
+	if input.knowledgeIndex == nil {
+		// Every boundary carry in this request reads the same immutable sources.
+		input.knowledgeIndex = &prepareTurnKnowledgeIndexCache{}
+		// Build it beside the lane selection; the first carry waits for it, and
+		// the assembly does not return while it is still being built.
+		go prepareTurnKnowledgeIndexFor(input)
+		defer prepareTurnKnowledgeIndexFor(input)
+	}
 	memories, kgTriples, evidence, chatLogs := input.Memories, input.Triples, input.Evidence, input.ChatLogs
 	storylines, worldRules, charStates := input.Storylines, input.WorldRules, input.CharacterStates
 	pendingThreads, canonicalLayers, episodeSums := input.PendingThreads, input.CanonicalLayers, input.EpisodeSummaries
 	resumePack, personaEntries, characterPrivateMemories := input.ResumePack, input.PersonaEntries, input.CharacterPrivateMemories
 	topK, maxChars, rawUserInput, profile := input.TopK, input.MaxChars, input.UserInput, input.Profile
-	documents, vectorShadow, languageContext := input.Documents, input.VectorTrace, input.LanguageContext
+	vectorShadow, languageContext := input.VectorTrace, input.LanguageContext
 	perspectiveInput := input.Perspective
 	selectionContext := prepareTurnMemorySelectionContext{}
 	if perspectiveInput != nil {
@@ -1344,12 +1357,39 @@ func buildPrepareTurnAssembly(input prepareTurnAssemblyInput, assembleDelivery b
 	}
 
 	prepareTurnAttachLastConfirmedClock(&out, fieldStoryClock)
+	// The current states' plan depends on the states, the clock and the
+	// target's entity aliases; it is built once per alias map.
+	var currentStatePlansMu sync.Mutex
+	var currentStatePlans []*prepareTurnCurrentStatePlan
+	currentStatePlan := func(aliases map[string]any) *prepareTurnCurrentStatePlan {
+		currentStatePlansMu.Lock()
+		defer currentStatePlansMu.Unlock()
+		for _, plan := range currentStatePlans {
+			if reflect.ValueOf(plan.aliases).UnsafePointer() == reflect.ValueOf(aliases).UnsafePointer() {
+				return plan
+			}
+		}
+		plan := newPrepareTurnCurrentStatePlan(narrativeCurrentValues, aliases, fieldStoryClock)
+		currentStatePlans = append(currentStatePlans, plan)
+		return plan
+	}
+	// Lifecycle readings depend only on the states and the clock.
+	var temporalParts prepareTurnTemporalParts
+	var lifecycleReadingsOnce sync.Once
+	var lifecycleReadings map[string][]prepareTurnMemoryPart
+	// So do the superseded memories: vector-only facts attach one at a time.
+	var supersessionsOnce sync.Once
+	var supersessions map[int64][]prepareTurnSupersession
 	out.attachSourceContext = func(target *prepareTurnInjectionAssembly) {
-		prepareTurnAttachLifecycleContext(target, narrativeCurrentValues, fieldStoryClock)
+		lifecycleReadingsOnce.Do(func() {
+			lifecycleReadings = prepareTurnLifecycleReadings(narrativeCurrentValues, fieldStoryClock)
+		})
+		prepareTurnAttachLifecycleReadings(target, lifecycleReadings)
 		prepareTurnAttachResolvedThreadContext(target, input.ResolvedThreads)
-		prepareTurnAttachSupersededMemoryContext(target, input.Memories)
-		prepareTurnAttachCurrentStateContext(target, narrativeCurrentValues, fieldStoryClock)
-		prepareTurnAttachTemporalContext(target, fieldStoryClock)
+		supersessionsOnce.Do(func() { supersessions = prepareTurnSupersessions(input.Memories) })
+		prepareTurnAttachSupersededMemoryContext(target, supersessions)
+		prepareTurnAttachCurrentStatePlan(target, currentStatePlan(target.PriorityEntityAliases))
+		prepareTurnAttachTemporalContextWith(target, fieldStoryClock, &temporalParts)
 		prepareTurnCarryKnowledgeBoundaries(target, input)
 	}
 	// This template contains immutable request sources, not a previous query's
@@ -1554,6 +1594,10 @@ func buildPrepareTurnAssembly(input prepareTurnAssemblyInput, assembleDelivery b
 		"t1a_enforced_ready":                          true,
 		"t1a_transition":                              "policy_only_to_enforced_shadow",
 	}
+	var documents []map[string]any
+	if input.Documents != nil {
+		documents = input.Documents()
+	}
 	bd := buildBudgetDecisions(documents, maxChars, recallLimit)
 	for k, v := range bd {
 		out.BudgetDecisions[k] = v
@@ -1753,8 +1797,9 @@ func prepareTurnMemorySummary(m store.Memory) string {
 	if summary == "" {
 		return ""
 	}
-	var parsed map[string]any
-	if err := json.Unmarshal([]byte(summary), &parsed); err == nil {
+	// Shared parse: the summary readers below only read it. JSON null is
+	// the one non-object a map accepts.
+	if parsed := parseJSONMapCached(summary); parsed != nil || summary == "null" {
 		summary = memorySummaryFromParsed(parsed)
 		if summary == "" {
 			summary = publicMemoryProjectionNarrativeSummary(parsed)
@@ -1777,7 +1822,8 @@ func prepareTurnMemorySummary(m store.Memory) string {
 }
 
 func prepareTurnMemoryRelevanceText(m store.Memory) string {
-	searchText := strings.TrimSpace(memorySearchTextFromMemory(m).Text)
+	searchText, _ := memorySearchTextOf(m)
+	searchText = strings.TrimSpace(searchText)
 	summary := strings.TrimSpace(prepareTurnMemorySummary(m))
 	if searchText == "" {
 		return summary

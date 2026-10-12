@@ -1374,6 +1374,7 @@ type narrativeCurrentStateView struct {
 
 func narrativeCurrentStateViews(values []store.StatusCurrentValue) []narrativeCurrentStateView {
 	out := []narrativeCurrentStateView{}
+	turns := []int{}
 	for _, value := range values {
 		if value.StatusKey != narrativeStateStatusKey || value.WriteState != "current" {
 			continue
@@ -1384,10 +1385,11 @@ func narrativeCurrentStateViews(values []store.StatusCurrentValue) []narrativeCu
 			continue
 		}
 		out = append(out, view)
+		turns = append(turns, store.StatusCurrentObservationTurn(value))
 	}
-	sort.SliceStable(out, func(i, j int) bool {
-		return store.StatusCurrentObservationTurn(out[i].Value) > store.StatusCurrentObservationTurn(out[j].Value)
-	})
+	// Read each row's observation turn once (it parses evidence JSON), then
+	// apply the same stable newest-first order.
+	sort.Stable(narrativeCurrentStateViewsByTurn{out, turns})
 	return out
 }
 
@@ -1418,12 +1420,13 @@ func filterNarrativeCurrentStateViews(values []store.StatusCurrentValue, rawUser
 	return facts, perceptions, dropped
 }
 
+// haystack is already normalized by normalizeArtifactDedupeText.
 func narrativeCorrectionContainsValue(haystack, value string) bool {
 	needle := normalizeArtifactDedupeText(value)
 	if len([]rune(needle)) < 3 {
 		return false
 	}
-	return strings.Contains(normalizeArtifactDedupeText(haystack), needle)
+	return strings.Contains(haystack, needle)
 }
 
 func narrativeCorrectionMemoryText(selection prepareTurnMemoryLaneSelection) string {
@@ -1466,8 +1469,8 @@ func narrativeCorrectionTransitionNeedsCarry(payload map[string]any) bool {
 func buildNarrativeContinuityCorrection(values []store.StatusCurrentValue, rawUserInput string, chatLogs []store.ChatLog, activeStates []store.ActiveState, selection prepareTurnMemoryLaneSelection, limit int) (string, map[string]any) {
 	limit = prepareTurnRecallLimit(limit)
 	ctx := buildPrepareTurnRecollectionContext(rawUserInput, nil, activeStates, nil, nil)
-	recentText := ctx.relevanceText()
-	memoryText := narrativeCorrectionMemoryText(selection)
+	recentText := normalizeArtifactDedupeText(ctx.relevanceText())
+	memoryText := normalizeArtifactDedupeText(narrativeCorrectionMemoryText(selection))
 	facts, perceptions, irrelevantDropped := filterNarrativeCurrentStateViews(values, rawUserInput, chatLogs, activeStates)
 	lines := []string{
 		"Use these corrections only to prevent contradictions or restore omitted continuity. Do not expand them into new events.",
@@ -1543,60 +1546,10 @@ func buildNarrativeContinuityCorrection(values []store.StatusCurrentValue, rawUs
 }
 
 func narrativeCurrentStateSupersedesOpenArtifact(values []store.StatusCurrentValue, sourceTurn int, text string) bool {
-	text = strings.TrimSpace(text)
-	if text == "" {
+	if strings.TrimSpace(text) == "" {
 		return false
 	}
-	for _, view := range narrativeCurrentStateViews(values) {
-		if view.Scope != "objective" {
-			continue
-		}
-		transition := normalizeNarrativeTransition(extractionStringFromAny(view.Payload["transition"]))
-		switch transition {
-		case "defer", "abandon", "complete", "supersede", "resolve", "clear", "cancel", "pause":
-		default:
-			continue
-		}
-		subjectType := normalizeNarrativeSubjectType(extractionStringFromAny(view.Payload["subject_type"]))
-		lifecycleKey := normalizeNarrativeLifecycleKey(extractionStringFromAny(view.Payload["lifecycle_key"]))
-		evidencePayload := parseJSONMap(view.Value.EvidenceJSON)
-		explicitRepair := stringFromMap(evidencePayload, "source_contract") == store.StateRepairContract
-		if sourceTurn <= 0 && !explicitRepair {
-			continue
-		}
-		legacyLifecycle := stringFromMap(evidencePayload, "source") == "critic.resolved_threads" || stringFromMap(evidencePayload, "source") == "critic.pending_threads"
-		confirmedProjection := legacyLifecycle || explicitRepair
-		if (!confirmedProjection && extractionFloatFromAny(view.Payload["confidence"], 0) < narrativeStateMinimumConfidence) ||
-			(lifecycleKey == "" && (subjectType != "entity" || view.Slot != "goal_status")) {
-			continue
-		}
-		claim := narrativeStateClaim{
-			Subject:          view.Subject,
-			SubjectType:      subjectType,
-			StateSlot:        view.Slot,
-			LifecycleKey:     lifecycleKey,
-			ClaimScope:       view.Scope,
-			PerspectiveOwner: view.Perspective,
-		}
-		if view.Value.OwnerScope != narrativeStateOwnerScope(claim) ||
-			view.Value.OwnerID != narrativeStateOwnerID(claim) {
-			continue
-		}
-		if (!confirmedProjection && strings.TrimSpace(extractionStringFromAny(evidencePayload["evidence_excerpt"])) == "") ||
-			intFromAny(evidencePayload["source_turn"], 0) != view.Value.SourceTurn {
-			continue
-		}
-		artifact := parseJSONMap(text)
-		artifactLifecycleKey := normalizeNarrativeLifecycleKey(extractionStringFromAny(artifact["lifecycle_key"]))
-		if claim.LifecycleKey != "" && artifactLifecycleKey == claim.LifecycleKey {
-			return true
-		}
-		if store.StatusCurrentObservationTurn(view.Value) > sourceTurn && normalizeNarrativeStateSlot(extractionStringFromAny(artifact["state_slot"])) == "goal_status" &&
-			normalizeArtifactDedupeText(extractionStringFromAny(artifact["subject"])) == normalizeArtifactDedupeText(view.Subject) {
-			return true
-		}
-	}
-	return false
+	return narrativeClosedGoalsSupersedeArtifact(narrativeClosedGoals(narrativeCurrentStateViews(values)), sourceTurn, text)
 }
 
 func prepareTurnOpenGoalArtifact(raw any) string {
@@ -1642,6 +1595,10 @@ func prepareTurnOpenGoalArtifactForTitle(raw any, title string) string {
 }
 
 func filterPrepareTurnOpenGoalContent(raw string, sourceTurn int, values []store.StatusCurrentValue) (string, bool) {
+	return filterPrepareTurnOpenGoalContentViews(raw, sourceTurn, narrativeClosedGoals(narrativeCurrentStateViews(values)))
+}
+
+func filterPrepareTurnOpenGoalContentViews(raw string, sourceTurn int, closed []narrativeClosedGoal) (string, bool) {
 	payload := parseJSONMap(raw)
 	if len(payload) == 0 {
 		return raw, false
@@ -1657,7 +1614,7 @@ func filterPrepareTurnOpenGoalContent(raw string, sourceTurn int, values []store
 					kept := make([]any, 0, len(opened))
 					for _, item := range opened {
 						artifact := prepareTurnOpenGoalArtifact(item)
-						if artifact != "" && narrativeCurrentStateSupersedesOpenArtifact(values, sourceTurn, artifact) {
+						if artifact != "" && narrativeClosedGoalsSupersedeArtifact(closed, sourceTurn, artifact) {
 							changed = true
 							continue
 						}
@@ -1718,6 +1675,8 @@ func filterPrepareTurnSupersededOpenGoals(
 		"canonical_layers_dropped":   0,
 		"user_owned_items_preserved": 0,
 	}
+	// Every artifact below is checked against the same closed goals.
+	closed := narrativeClosedGoals(narrativeCurrentStateViews(values))
 
 	filteredStorylines := make([]store.Storyline, 0, len(storylines))
 	for _, item := range storylines {
@@ -1736,7 +1695,7 @@ func filterPrepareTurnSupersededOpenGoals(
 		artifact := prepareTurnOpenGoalArtifactForTitle(parseJSONMap(item.OngoingTensionsJSON), item.Name)
 		if prepareTurnOpenLifecycleStatus(item.Status, false) &&
 			artifact != "" &&
-			narrativeCurrentStateSupersedesOpenArtifact(values, sourceTurn, artifact) {
+			narrativeClosedGoalsSupersedeArtifact(closed, sourceTurn, artifact) {
 			trace["storylines_dropped"] = intFromAny(trace["storylines_dropped"], 0) + 1
 			continue
 		}
@@ -1761,7 +1720,7 @@ func filterPrepareTurnSupersededOpenGoals(
 		artifact := prepareTurnOpenGoalArtifactForTitle(metadata, item.Title)
 		if prepareTurnOpenLifecycleStatus(item.Status, true) &&
 			artifact != "" &&
-			narrativeCurrentStateSupersedesOpenArtifact(values, sourceTurn, artifact) {
+			narrativeClosedGoalsSupersedeArtifact(closed, sourceTurn, artifact) {
 			trace["pending_threads_dropped"] = intFromAny(trace["pending_threads_dropped"], 0) + 1
 			continue
 		}
@@ -1771,11 +1730,11 @@ func filterPrepareTurnSupersededOpenGoals(
 	filteredActiveStates := make([]store.ActiveState, 0, len(activeStates))
 	for _, item := range activeStates {
 		if item.StateType == "unresolved_threads" &&
-			narrativeCurrentStateSupersedesOpenArtifact(values, item.TurnIndex, prepareTurnOpenGoalArtifact(parseJSONMap(item.Content))) {
+			narrativeClosedGoalsSupersedeArtifact(closed, item.TurnIndex, prepareTurnOpenGoalArtifact(parseJSONMap(item.Content))) {
 			trace["active_states_dropped"] = intFromAny(trace["active_states_dropped"], 0) + 1
 			continue
 		}
-		if content, changed := filterPrepareTurnOpenGoalContent(item.Content, item.TurnIndex, values); changed {
+		if content, changed := filterPrepareTurnOpenGoalContentViews(item.Content, item.TurnIndex, closed); changed {
 			item.Content = content
 			if strings.TrimSpace(item.Content) == "" {
 				trace["active_states_dropped"] = intFromAny(trace["active_states_dropped"], 0) + 1
@@ -1792,11 +1751,11 @@ func filterPrepareTurnSupersededOpenGoals(
 			sourceTurn = item.TurnIndex
 		}
 		if item.LayerType == "unresolved_threads" &&
-			narrativeCurrentStateSupersedesOpenArtifact(values, sourceTurn, prepareTurnOpenGoalArtifact(parseJSONMap(item.Content))) {
+			narrativeClosedGoalsSupersedeArtifact(closed, sourceTurn, prepareTurnOpenGoalArtifact(parseJSONMap(item.Content))) {
 			trace["canonical_layers_dropped"] = intFromAny(trace["canonical_layers_dropped"], 0) + 1
 			continue
 		}
-		if content, changed := filterPrepareTurnOpenGoalContent(item.Content, sourceTurn, values); changed {
+		if content, changed := filterPrepareTurnOpenGoalContentViews(item.Content, sourceTurn, closed); changed {
 			item.Content = content
 			if strings.TrimSpace(item.Content) == "" {
 				trace["canonical_layers_dropped"] = intFromAny(trace["canonical_layers_dropped"], 0) + 1
