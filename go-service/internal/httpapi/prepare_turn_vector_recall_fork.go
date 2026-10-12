@@ -128,6 +128,9 @@ func (run *prepareTurnVectorRecall) preparePasses(filter string, preciseLimits m
 	// embedding is transferred once for all of them. The store also sends
 	// waiting searches together and bounds its requests.
 	shared := vector.WithSharedEmbeddings(run.ctx)
+	if diagTapeInstalled { // TEMPORARY (perf/lean-diag): fixed query shapes for record/replay
+		shared = run.ctx
+	}
 	run.passContexts = map[string]context.Context{}
 	for _, pass := range []string{"all", "memory", "precise"} {
 		run.passContexts[pass] = vector.WithQueryResponseObserver(shared, func(size, status int) {
