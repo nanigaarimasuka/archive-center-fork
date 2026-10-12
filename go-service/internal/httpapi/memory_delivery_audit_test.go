@@ -167,12 +167,12 @@ func TestMemoryAuditCriticReferencesKeepFulfillmentTerms(t *testing.T) {
 }
 
 func TestMemoryAuditReadingPartsAreSharedWithoutLosingBindings(t *testing.T) {
-	state := prepareTurnMemoryFormPart{Key: "@current/entity/mira/equipment", Text: "linked stored state [source turn 3]: Mira equipment: copper badge"}
+	state := &prepareTurnMemoryFormPart{Key: "@current/entity/mira/equipment", Text: "linked stored state [source turn 3]: Mira equipment: copper badge"}
 	facts := []prepareTurnPriorityMemoryCandidate{}
 	refs := map[string]string{}
 	for _, id := range []string{"a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p"} {
 		facts = append(facts, prepareTurnPriorityMemoryCandidate{CanonicalFactID: id, SourceRef: "memories:" + id, SourceTurn: 10,
-			Minimum: &prepareTurnMemoryForm{Heading: "Independent event " + id, Text: "Independent event " + id + "\n  Original event " + id + "\n  " + state.Text, Parts: []prepareTurnMemoryFormPart{{Key: "/event", Text: "Original event " + id}, state}}})
+			Minimum: &prepareTurnMemoryForm{Heading: "Independent event " + id, Text: "Independent event " + id + "\n  Original event " + id + "\n  " + state.Text, Parts: []*prepareTurnMemoryFormPart{{Key: "/event", Text: "Original event " + id}, state}}})
 		refs[id] = "F" + id
 	}
 	items := []map[string]any{}

@@ -20,9 +20,11 @@ func TestFactCardsBoundStateAndUnchangedReadingScores(t *testing.T) {
 	legacy := out
 	legacy.PriorityFactSeeds = append([]prepareTurnPriorityFactSeed(nil), out.PriorityFactSeeds...)
 	reading := *out.PriorityFactSeeds[0].Fact.Reading
-	reading.Parts = append([]prepareTurnMemoryPart(nil), reading.Parts...)
+	reading.Parts = append([]*prepareTurnMemoryPart(nil), reading.Parts...)
 	for i := range reading.Parts {
-		reading.Parts[i].ReferenceOnly = false
+		copied := *reading.Parts[i]
+		copied.ReferenceOnly = false
+		reading.Parts[i] = &copied
 	}
 	legacy.PriorityFactSeeds[0].Fact.Reading = &reading
 	card, _, _ := prepareTurnBuildPriorityCandidates(&out, "Mira pass council coat", nil, 9, nil)
@@ -50,7 +52,7 @@ func TestFactCardsBoundStateAndUnchangedReadingScores(t *testing.T) {
 }
 
 func TestFactCardsSameSourceSharedAcrossLanesAndPreview(t *testing.T) {
-	reading := &prepareTurnMemoryContext{Path: "/rule/0", Parts: []prepareTurnMemoryPart{{Key: "/rule/0/condition", Value: "동행인이 있을 때만 입장; 혼자서는 금지 🌙"}}}
+	reading := &prepareTurnMemoryContext{Path: "/rule/0", Parts: []*prepareTurnMemoryPart{{Key: "/rule/0/condition", Value: "동행인이 있을 때만 입장; 혼자서는 금지 🌙"}}}
 	candidates := []prepareTurnPriorityMemoryCandidate{
 		{CanonicalFactID: "first", SourceRef: "memory:1", SourceOccurrence: "turn2-revision", SourceTurn: 2, Lane: "event_recent", Visibility: "public_projection", Reading: reading},
 		{CanonicalFactID: "second", SourceRef: "memory:1", SourceOccurrence: "turn2-revision", SourceTurn: 2, Lane: "world_state", Visibility: "public_projection", Reading: reading},

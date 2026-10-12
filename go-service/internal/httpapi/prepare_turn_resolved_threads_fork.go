@@ -57,7 +57,7 @@ func prepareTurnAttachResolvedThreadContext(out *prepareTurnInjectionAssembly, t
 		from, resolved int
 		key            string
 		match          func(string) float64
-		part           prepareTurnMemoryPart
+		part           *prepareTurnMemoryPart
 	}
 	closed := make([]closedThread, 0, len(threads))
 	for _, thread := range threads {
@@ -80,7 +80,7 @@ func prepareTurnAttachResolvedThreadContext(out *prepareTurnInjectionAssembly, t
 			from: from, resolved: thread.ResolvedTurn,
 			key:   normalizeNarrativeLifecycleKey(stringFromMap(parseJSONMap(thread.HookMetadataJSON), "lifecycle_key")),
 			match: prepareTurnPriorityRelevanceScorer(nil, description, readText),
-			part: prepareTurnMemoryPart{
+			part: &prepareTurnMemoryPart{
 				Key:           fmt.Sprintf("@lifecycle/resolved_thread/%d", thread.ID),
 				Label:         fmt.Sprintf("later outcome [pending_threads:%d; resolved turn %d]", thread.ID, thread.ResolvedTurn),
 				DeliveryLabel: fmt.Sprintf("later outcome [resolved at turn %d; no longer pending]", thread.ResolvedTurn),
@@ -95,7 +95,7 @@ func prepareTurnAttachResolvedThreadContext(out *prepareTurnInjectionAssembly, t
 			continue
 		}
 		fact := &seed.Fact
-		parts := []prepareTurnMemoryPart{}
+		parts := []*prepareTurnMemoryPart{}
 		for _, thread := range closed {
 			if turn >= thread.resolved || (thread.from > 0 && turn < thread.from) {
 				continue
@@ -110,10 +110,10 @@ func prepareTurnAttachResolvedThreadContext(out *prepareTurnInjectionAssembly, t
 		if len(parts) == 0 {
 			continue
 		}
-		reading := prepareTurnMemoryContext{Path: fact.SourcePath, Parts: []prepareTurnMemoryPart{{Key: fact.SourcePath, Value: fact.Text, FactTexts: []string{fact.Text}}}}
+		reading := prepareTurnMemoryContext{Path: fact.SourcePath, Parts: []*prepareTurnMemoryPart{{Key: fact.SourcePath, Value: fact.Text, FactTexts: []string{fact.Text}}}}
 		if fact.Reading != nil {
 			reading = *fact.Reading
-			reading.Parts = append([]prepareTurnMemoryPart(nil), fact.Reading.Parts...)
+			reading.Parts = append([]*prepareTurnMemoryPart(nil), fact.Reading.Parts...)
 		}
 		reading.fingerprint = [32]byte{}
 		reading.Parts = append(reading.Parts, parts...)

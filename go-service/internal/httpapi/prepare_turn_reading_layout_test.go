@@ -121,7 +121,7 @@ func TestReadingLayoutDeferredRenderMatchesReference(t *testing.T) {
 					parts = r.Intn(30) // past the row size scanned without a map
 				}
 				for p := 0; p < parts; p++ {
-					part := prepareTurnMemoryFormPart{Key: fmt.Sprint("k", r.Intn(6)), Text: texts[r.Intn(len(texts))]}
+					part := &prepareTurnMemoryFormPart{Key: fmt.Sprint("k", r.Intn(6)), Text: texts[r.Intn(len(texts))]}
 					if r.Intn(3) == 0 {
 						part.SharedKey = fmt.Sprint("@source/s/", part.Key)
 					}

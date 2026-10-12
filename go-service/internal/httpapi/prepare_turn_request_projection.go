@@ -29,6 +29,10 @@ type prepareTurnRequestPreparation struct {
 	lexParts      map[string]*prepareTurnLexicalPart
 	lexFields     map[string]*prepareTurnLexicalField
 	lexIDs        map[string]int32
+	// lexicon holds each term id's term; readings keep only the ids.
+	lexicon *prepareTurnLexicon
+	// keptTermValues is a snapshot of the process-wide kept term values.
+	keptTermValues []string
 	partNeedles   map[string]prepareTurnNeedleSegment
 	// The same caches by the storage of the part string: parts are mostly
 	// shared strings, found without hashing their (long) contents.
@@ -41,6 +45,8 @@ type prepareTurnRequestPreparation struct {
 	readingGroups        map[prepareTurnMemoryGroupKey]string
 	matches              map[string]func(store.Memory) prepareTurnRecallEvidence
 	similarities         map[string]map[store.Memory]float64
+	// Forms kept across requests; nil when they are not reused.
+	sharedReadingForms *readingFormCache
 	// Scored texts are long; each is hashed once to an id the memos share.
 	scoredTexts prepareTurnTextIDs
 }

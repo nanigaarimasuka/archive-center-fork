@@ -62,11 +62,11 @@ func Test45MinimumContextBeforeGoAndAISelection(t *testing.T) {
 			if c.Minimum == nil || c.Relevance <= c.OriginalRelevance || c.FinalScore <= c.OriginalScore {
 				t.Fatalf("context did not reach scoring: %+v", c)
 			}
-			if !strings.Contains(c.Minimum.Text, "return cube") || !strings.Contains(c.Minimum.Text, "only outdoors") || strings.Contains(c.Minimum.Text, "promised") {
+			if !strings.Contains(c.Minimum.text(), "return cube") || !strings.Contains(c.Minimum.text(), "only outdoors") || strings.Contains(c.Minimum.text(), "promised") {
 				t.Fatalf("wrong minimum: %+v", c.Minimum)
 			}
 		}
-		if strings.Contains(c.CompleteText, "giver:") && (c.Minimum == nil || !strings.Contains(c.Minimum.Text, "recipient: Mira")) {
+		if strings.Contains(c.CompleteText, "giver:") && (c.Minimum == nil || !strings.Contains(c.Minimum.text(), "recipient: Mira")) {
 			t.Fatal("transfer lost its direction")
 		}
 	}
@@ -214,8 +214,8 @@ func Test45SameSourceSummaryAndParsedVariantShareDelivery(t *testing.T) {
 
 func Test45CompleteReadingReusePreservesVisibleContext(t *testing.T) {
 	var l prepareTurnMemoryReadingLayout
-	part := prepareTurnMemoryFormPart{Key: "relation", Text: "Mira --guild_number--> No. 42"}
-	a := prepareTurnMemoryReadingRow{Order: 0, Group: "source-A", Header: "source A", Parts: []prepareTurnMemoryFormPart{part}}
+	part := &prepareTurnMemoryFormPart{Key: "relation", Text: "Mira --guild_number--> No. 42"}
+	a := prepareTurnMemoryReadingRow{Order: 0, Group: "source-A", Header: "source A", Parts: []*prepareTurnMemoryFormPart{part}}
 	l.apply(l.preview(a))
 	l.apply(l.preview(prepareTurnMemoryReadingRow{Order: 1, Plain: "- another independent event"}))
 	a.Order = 2
@@ -236,7 +236,7 @@ func Test45CompleteReadingReusePreservesVisibleContext(t *testing.T) {
 	// Late identity support is additional delivered content, even if this
 	// candidate's complete base reading was already represented by a summary.
 	a.Order = 3
-	a.Parts = append(a.Parts, prepareTurnMemoryFormPart{Key: "identity_metadata", Text: "identity_metadata: Mira also uses the name M"})
+	a.Parts = append(a.Parts, &prepareTurnMemoryFormPart{Key: "identity_metadata", Text: "identity_metadata: Mira also uses the name M"})
 	l.apply(l.preview(a))
 	final := strings.Join(l.texts(), "\n")
 	if strings.Count(final, part.Text) != 1 || !strings.Contains(final, "Mira also uses the name M") {
@@ -260,7 +260,7 @@ func Test45MinimumBudgetConditionsAndSeparateRecords(t *testing.T) {
 			}
 			facts, _ := multiAgentCandidatePool(&out)
 			for _, c := range facts {
-				if c.Minimum != nil && strings.Contains(c.CompleteText, "function:") && strings.Contains(c.Minimum.Text, "red lamp") {
+				if c.Minimum != nil && strings.Contains(c.CompleteText, "function:") && strings.Contains(c.Minimum.text(), "red lamp") {
 					t.Fatal("same stored row mixed independent records")
 				}
 			}
@@ -295,10 +295,10 @@ func Test45RecollectionExperienceEmotionAndEvidence(t *testing.T) {
 func Test45ContextLayoutInsertionMatchesActualCost(t *testing.T) {
 	layout := &prepareTurnMemoryReadingLayout{}
 	rows := []prepareTurnMemoryReadingRow{
-		{Order: 1, Group: "A", Header: "A source", Parts: []prepareTurnMemoryFormPart{{Key: "name", Text: "name: Mira"}, {Key: "a", Text: "action A"}}},
-		{Order: 5, Group: "A", Header: "A source", Parts: []prepareTurnMemoryFormPart{{Key: "name", Text: "name: Mira"}, {Key: "c", Text: "condition C"}}},
-		{Order: 3, Group: "B", Header: "B source", Parts: []prepareTurnMemoryFormPart{{Key: "b", Text: "separate event B"}}},
-		{Order: 2, Group: "A", Header: "A source", Parts: []prepareTurnMemoryFormPart{{Key: "name", Text: "name: Mira"}, {Key: "a", Text: "action A"}}},
+		{Order: 1, Group: "A", Header: "A source", Parts: []*prepareTurnMemoryFormPart{{Key: "name", Text: "name: Mira"}, {Key: "a", Text: "action A"}}},
+		{Order: 5, Group: "A", Header: "A source", Parts: []*prepareTurnMemoryFormPart{{Key: "name", Text: "name: Mira"}, {Key: "c", Text: "condition C"}}},
+		{Order: 3, Group: "B", Header: "B source", Parts: []*prepareTurnMemoryFormPart{{Key: "b", Text: "separate event B"}}},
+		{Order: 2, Group: "A", Header: "A source", Parts: []*prepareTurnMemoryFormPart{{Key: "name", Text: "name: Mira"}, {Key: "a", Text: "action A"}}},
 		{Order: 4, Plain: "- independent summary"},
 	}
 	chars := 0
@@ -405,11 +405,11 @@ func Test45SharedTextAcrossCandidateRefsAndRoleSources(t *testing.T) {
 }
 
 func Test45NonadjacentRuleConstituentsAndPreviewRollback(t *testing.T) {
-	base := []prepareTurnMemoryFormPart{{Key: "scope", Text: "scope: archive"}, {Key: "rule", Text: "rule: entry is forbidden except to members"}}
+	base := []*prepareTurnMemoryFormPart{{Key: "scope", Text: "scope: archive"}, {Key: "rule", Text: "rule: entry is forbidden except to members"}}
 	rows := []prepareTurnMemoryReadingRow{
-		{Order: 0, Group: "source-A", Header: "turn 125 source A", Ref: "F41", Parts: append(append([]prepareTurnMemoryFormPart{}, base...), prepareTurnMemoryFormPart{Key: "key", Text: "key: entry_rule"})},
-		{Order: 1, Group: "source-B", Header: "turn 126 source B", Parts: []prepareTurnMemoryFormPart{{Key: "rule", Text: "rule: emergency exit stays available"}}},
-		{Order: 2, Group: "source-A", Header: "turn 125 source A", Ref: "F37", Parts: append(append([]prepareTurnMemoryFormPart{}, base...), prepareTurnMemoryFormPart{Key: "condition", Text: "condition: never while the red lamp is lit"})},
+		{Order: 0, Group: "source-A", Header: "turn 125 source A", Ref: "F41", Parts: append(append([]*prepareTurnMemoryFormPart{}, base...), &prepareTurnMemoryFormPart{Key: "key", Text: "key: entry_rule"})},
+		{Order: 1, Group: "source-B", Header: "turn 126 source B", Parts: []*prepareTurnMemoryFormPart{{Key: "rule", Text: "rule: emergency exit stays available"}}},
+		{Order: 2, Group: "source-A", Header: "turn 125 source A", Ref: "F37", Parts: append(append([]*prepareTurnMemoryFormPart{}, base...), &prepareTurnMemoryFormPart{Key: "condition", Text: "condition: never while the red lamp is lit"})},
 	}
 	for _, order := range [][]int{{0, 1, 2}, {2, 1, 0}, {1, 2, 0}} {
 		var layout prepareTurnMemoryReadingLayout
@@ -442,7 +442,7 @@ func Test45NonadjacentRuleConstituentsAndPreviewRollback(t *testing.T) {
 		// A changed value and another source's identical prose are not duplicates.
 		changed := rows[0]
 		changed.Order = 3
-		changed.Parts = []prepareTurnMemoryFormPart{{Key: "rule", Text: "rule: later corrected source wording"}}
+		changed.Parts = []*prepareTurnMemoryFormPart{{Key: "rule", Text: "rule: later corrected source wording"}}
 		layout.apply(layout.preview(changed))
 		other := rows[0]
 		other.Order, other.Group, other.Header = 4, "source-C-private", "turn 124 another holder"
@@ -775,7 +775,7 @@ func Test45ReadingFormsReusedAcrossIndependentQuestions(t *testing.T) {
 			if c.Minimum != byID[c.CanonicalFactID] {
 				t.Fatal("question rebuilt unchanged source form")
 			}
-			if c.SourcePath == "/0/function" && (!strings.Contains(c.Minimum.Text, "only outdoors") || !strings.Contains(c.Minimum.Text, "never during a storm")) {
+			if c.SourcePath == "/0/function" && (!strings.Contains(c.Minimum.text(), "only outdoors") || !strings.Contains(c.Minimum.text(), "never during a storm")) {
 				t.Fatal("nested conditions lost")
 			}
 			if strings.Contains(c.CompleteText, "literal field") && c.SourcePath != "/0/item_1" {
@@ -793,7 +793,7 @@ func Test45ContextPriorityDoesNotResolveCurrentState(t *testing.T) {
 	for i, value := range []string{"sleeping", "Mira returned to the archive"} {
 		fact := prepareTurnPriorityMemoryFact{Text: value, FamilyKey: "Mira.state", ValueKey: value, Structured: true, SourcePath: "/state"}
 		if i == 0 {
-			fact.Reading = &prepareTurnMemoryContext{Path: "/", Label: "Mira", Parts: []prepareTurnMemoryPart{{Key: "/state", Value: value, FactTexts: []string{value}}, {Key: "/condition", Value: "Mira returned to the archive"}}}
+			fact.Reading = &prepareTurnMemoryContext{Path: "/", Label: "Mira", Parts: []*prepareTurnMemoryPart{{Key: "/state", Value: value, FactTexts: []string{value}}, {Key: "/condition", Value: "Mira returned to the archive"}}}
 		}
 		seeds = append(seeds, prepareTurnPriorityFactSeed{Fact: fact, Lane: "character_objective", SourceTable: "character_states", SourceRowID: i + 1, SourceOccurrence: fmt.Sprint(i + 1), SourceTurn: 20, Importance: .5, ImportancePresent: true, ParentLineKey: value})
 	}

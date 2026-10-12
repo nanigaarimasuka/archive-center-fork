@@ -29,7 +29,7 @@ type prepareTurnMemoryPart struct {
 type prepareTurnMemoryContext struct {
 	Path, Label string
 	DisplayPath string `json:",omitempty"`
-	Parts       []prepareTurnMemoryPart
+	Parts       []*prepareTurnMemoryPart
 	fingerprint [32]byte
 }
 
@@ -57,10 +57,20 @@ type prepareTurnMemoryFormPart struct {
 	DeliveryText *string
 }
 type prepareTurnMemoryForm struct {
+	// Meaning is the token of meaning (prepareTurnMeaning); text readers
+	// resolve it to the part values joined by "\n".
 	Group, Heading, Text, Meaning string
-	Parts                         []prepareTurnMemoryFormPart
+	meaning                       *prepareTurnMeaning
+	Parts                         []*prepareTurnMemoryFormPart
 	Refs                          []string
 	Chars                         int
+	// partsText marks a form whose text is its heading and parts, rendered by
+	// text() when read. Readings repeat linked state across thousands of
+	// forms, so keeping each rendered text took gigabytes; Text is then empty.
+	partsText bool
+	// kept is set on forms kept across requests: what later requests derive
+	// from them is then derived once.
+	kept *prepareTurnKeptForm
 }
 
 func prepareTurnMemoryPath(path []string) string {
@@ -93,8 +103,8 @@ func prepareTurnAttachStructuredContexts(prefix string, value any, path []string
 	for i := range facts {
 		byPath[facts[i].SourcePath] = i
 	}
-	var visit func(any, []string, []prepareTurnMemoryPart)
-	visit = func(value any, path []string, inherited []prepareTurnMemoryPart) {
+	var visit func(any, []string, []*prepareTurnMemoryPart)
+	visit = func(value any, path []string, inherited []*prepareTurnMemoryPart) {
 		switch node := value.(type) {
 		case []any:
 			for i, child := range node {
@@ -106,13 +116,13 @@ func prepareTurnAttachStructuredContexts(prefix string, value any, path []string
 				keys = append(keys, key)
 			}
 			sort.Strings(keys)
-			parts := map[string]prepareTurnMemoryPart{}
-			qualifiers := []prepareTurnMemoryPart{}
-			anchors := append([]prepareTurnMemoryPart(nil), inherited...)
+			parts := map[string]*prepareTurnMemoryPart{}
+			qualifiers := []*prepareTurnMemoryPart{}
+			anchors := append([]*prepareTurnMemoryPart(nil), inherited...)
 			for _, key := range keys {
 				p := prepareTurnMemoryPath(append(append([]string{}, path...), key))
 				if i, ok := byPath[p]; ok {
-					part := prepareTurnMemoryPart{Key: p, Label: key, Value: prepareTurnPriorityScalarText(node[key]), FactTexts: []string{facts[i].Text}}
+					part := &prepareTurnMemoryPart{Key: p, Label: key, Value: prepareTurnPriorityScalarText(node[key]), FactTexts: []string{facts[i].Text}}
 					parts[key] = part
 					if prepareTurnMemoryAnchor(key) {
 						anchors = append(anchors, part)
@@ -123,7 +133,7 @@ func prepareTurnAttachStructuredContexts(prefix string, value any, path []string
 				} else if prepareTurnMemoryCondition(key) {
 					// An explicit condition can itself be an array or object. Keep
 					// that value intact rather than dropping its nested qualifiers.
-					part := prepareTurnMemoryPart{Key: p, Label: key, Value: mustCompactJSON(node[key])}
+					part := &prepareTurnMemoryPart{Key: p, Label: key, Value: mustCompactJSON(node[key])}
 					for _, fact := range facts {
 						if strings.HasPrefix(fact.SourcePath, p+"/") {
 							part.FactTexts = append(part.FactTexts, fact.Text)
@@ -138,12 +148,12 @@ func prepareTurnAttachStructuredContexts(prefix string, value any, path []string
 					if proposition, ok := parts["rule"]; ok && (prepareTurnMemoryCondition(key) || key == "evidence_excerpt") {
 						// A nested qualifier is still part of this rule, not a new
 						// independent record. Keep its complete explicit value.
-						minimum := append([]prepareTurnMemoryPart(nil), anchors...)
+						minimum := append([]*prepareTurnMemoryPart(nil), anchors...)
 						minimum = append(minimum, proposition)
 						minimum = append(minimum, qualifiers...)
 						p := prepareTurnMemoryPath(append(append([]string{}, path...), key))
 						if key == "evidence_excerpt" {
-							minimum = append(minimum, prepareTurnMemoryPart{Key: p, Label: key, Value: mustCompactJSON(node[key])})
+							minimum = append(minimum, &prepareTurnMemoryPart{Key: p, Label: key, Value: mustCompactJSON(node[key])})
 						}
 						reading := &prepareTurnMemoryContext{Path: prepareTurnMemoryPath(path), Label: prefix, Parts: minimum}
 						for i := range facts {
@@ -156,13 +166,13 @@ func prepareTurnAttachStructuredContexts(prefix string, value any, path []string
 					visit(node[key], append(append([]string{}, path...), key), anchors)
 					continue
 				}
-				minimum := append([]prepareTurnMemoryPart(nil), anchors...)
+				minimum := append([]*prepareTurnMemoryPart(nil), anchors...)
 				seen := map[string]bool{}
 				for _, p := range minimum {
 					seen[p.Key] = true
 				}
-				add := func(p prepareTurnMemoryPart) {
-					if p.Key != "" && !seen[p.Key] {
+				add := func(p *prepareTurnMemoryPart) {
+					if p != nil && p.Key != "" && !seen[p.Key] {
 						minimum = append(minimum, p)
 						seen[p.Key] = true
 					}
@@ -289,7 +299,7 @@ func prepareTurnBuildReadingForms(candidates []prepareTurnPriorityMemoryCandidat
 		if !ok {
 			index = len(created)
 			createdIndex[formKey] = index
-			created = append(created, newForm{key: formKey, source: i})
+			created = append(created, newForm{key: formKey, source: i, form: preparation.keptReadingForms().get(formKey)})
 		}
 		formOf[i] = index
 	}
@@ -298,9 +308,10 @@ func prepareTurnBuildReadingForms(candidates []prepareTurnPriorityMemoryCandidat
 	type partTextKey struct{ label, value string }
 	// The delivery text a part gets, if any. It depends only on the part,
 	// so equal parts share one string (and its storage) across readings.
+	// A part's delivery text, when it has one, is shared by every form part
+	// made from an equal part: forms only read it.
 	type partDisplay struct {
-		delivery    string
-		hasDelivery bool
+		delivery *string
 	}
 	type partDisplayKey struct {
 		key, label, value, deliveryLabel string
@@ -330,15 +341,31 @@ func prepareTurnBuildReadingForms(candidates []prepareTurnPriorityMemoryCandidat
 		prefixes       map[prepareTurnMemoryReadingSource]string
 		storedPrefixes map[sourceStorageKey]string
 		runes          map[prepareTurnTextStorage]prepareTurnTextRunes
+		// Form parts that depend only on the reading part (no source-scoped
+		// key, no refs) are shared by every form that has the part; forms
+		// never change their parts.
+		shared map[partStoredKey]*prepareTurnMemoryFormPart
 	}
 	memos := sync.Pool{New: func() any {
-		return &partMemo{texts: map[partTextKey]string{}, displays: map[partDisplayKey]partDisplay{}, stored: map[partStoredKey]partResolved{},
+		return &partMemo{texts: map[partTextKey]string{}, displays: map[partDisplayKey]partDisplay{}, stored: map[partStoredKey]partResolved{}, shared: map[partStoredKey]*prepareTurnMemoryFormPart{},
 			prefixes: map[prepareTurnMemoryReadingSource]string{}, storedPrefixes: map[sourceStorageKey]string{}, runes: map[prepareTurnTextStorage]prepareTurnTextRunes{}}
 	}}
 	storageOf := func(text string) prepareTurnTextStorage {
 		return prepareTurnTextStorage{unsafe.StringData(text), len(text)}
 	}
+	built := make([]bool, len(created))
 	prepareTurnParallelFor(len(created), func(index int) {
+		if created[index].form != nil {
+			// Kept from an earlier request; only its part values are needed.
+			parts := candidates[created[index].source].Reading.Parts
+			values := make([]string, len(parts))
+			for i, p := range parts {
+				values[i] = p.Value
+			}
+			created[index].values = values
+			return
+		}
+		built[index] = true
 		memo := memos.Get().(*partMemo)
 		defer memos.Put(memo)
 		c := &candidates[created[index].source]
@@ -355,7 +382,7 @@ func prepareTurnBuildReadingForms(candidates []prepareTurnPriorityMemoryCandidat
 		form.Heading = strings.TrimSpace(heading)
 		values := make([]string, 0, len(c.Reading.Parts))
 		sourceRefs := refs[key]
-		form.Parts = make([]prepareTurnMemoryFormPart, 0, len(c.Reading.Parts))
+		form.Parts = make([]*prepareTurnMemoryFormPart, 0, len(c.Reading.Parts))
 		seenRefs := map[string]bool{}
 		sharedSource := key
 		sharedSource.Lane = ""
@@ -397,16 +424,21 @@ func prepareTurnBuildReadingForms(candidates []prepareTurnPriorityMemoryCandidat
 				}
 				memo.texts[partTextKey{p.Label, p.Value}] = text
 			}
-			part := prepareTurnMemoryFormPart{Key: p.Key, Text: text, SharedKey: sharedPrefix + p.Key}
+			part := prepareTurnMemoryFormPart{Key: p.Key, Text: text}
+			if !prepareTurnMemoryPartKeyIsIdentity(p.Key) {
+				// Linked state parts are identified by their key; only the
+				// others need the source-scoped key (most parts are linked).
+				part.SharedKey = sharedPrefix + p.Key
+			}
 			shown, ok := resolved.shown, stored
 			displayKey := partDisplayKey{p.Key, p.Label, p.Value, p.DeliveryLabel, p.ReferenceOnly}
 			if !ok {
 				shown, ok = memo.displays[displayKey]
 			}
 			if !ok {
-				delivery, display := prepareTurnMemoryPartDisplay(p)
+				delivery, display := prepareTurnMemoryPartDisplay(*p)
 				if !display {
-					shown = partDisplay{delivery: delivery, hasDelivery: true}
+					shown = partDisplay{delivery: &delivery}
 				} else if delivery != p.Value || p.DeliveryLabel != "" {
 					label := p.Label
 					if p.DeliveryLabel != "" {
@@ -415,17 +447,14 @@ func prepareTurnBuildReadingForms(candidates []prepareTurnPriorityMemoryCandidat
 					if label != "" {
 						delivery = label + ": " + delivery
 					}
-					shown = partDisplay{delivery: delivery, hasDelivery: true}
+					shown = partDisplay{delivery: &delivery}
 				}
 				memo.displays[displayKey] = shown
 			}
 			if !stored {
 				memo.stored[storedKey] = partResolved{text, shown}
 			}
-			if shown.hasDelivery {
-				delivery := shown.delivery
-				part.DeliveryText = &delivery
-			}
+			part.DeliveryText = shown.delivery
 			for _, factText := range p.FactTexts {
 				if ref := sourceRefs[factText]; ref != "" {
 					part.Refs = append(part.Refs, ref)
@@ -435,33 +464,22 @@ func prepareTurnBuildReadingForms(candidates []prepareTurnPriorityMemoryCandidat
 					}
 				}
 			}
-			form.Parts = append(form.Parts, part)
-		}
-		// heading + "\n" + "  "-indented part texts joined by "\n"
-		size := len(form.Heading) + 1
-		for i, part := range form.Parts {
-			if i > 0 {
-				size++
+			if part.SharedKey == "" && len(part.Refs) == 0 {
+				if same := memo.shared[storedKey]; same != nil {
+					form.Parts = append(form.Parts, same)
+					continue
+				}
+				memo.shared[storedKey] = &part
 			}
-			size += 2 + len(part.Text)
-		}
-		var formText strings.Builder
-		formText.Grow(size)
-		formText.WriteString(form.Heading)
-		formText.WriteByte('\n')
-		for i, part := range form.Parts {
-			if i > 0 {
-				formText.WriteByte('\n')
-			}
-			formText.WriteString("  ")
-			formText.WriteString(part.Text)
+			form.Parts = append(form.Parts, &part)
 		}
 		if len(form.Parts) == 0 {
 			form.Parts = nil // as when parts were only appended
 		}
-		form.Meaning = strings.Join(values, "\n")
-		form.Text = strings.TrimSpace(formText.String())
-		form.Chars = prepareTurnMemoryFormChars(form.Heading, form.Parts, form.Text, func(text string) prepareTurnTextRunes {
+		form.meaning = newPrepareTurnMeaning(values)
+		form.Meaning = form.meaning.token
+		form.partsText = true
+		form.Chars = prepareTurnMemoryFormChars(form.Heading, form.Parts, form.text, func(text string) prepareTurnTextRunes {
 			m, ok := memo.runes[storageOf(text)]
 			if !ok {
 				m = measurePrepareTurnText(text)
@@ -475,6 +493,18 @@ func prepareTurnBuildReadingForms(candidates []prepareTurnPriorityMemoryCandidat
 	for index, item := range created {
 		forms[item.key] = item.form
 		meanings[index] = prepareTurnJoinedLexicalText{joined: item.form.Meaning, parts: item.values}
+	}
+	if kept := preparation.keptReadingForms(); kept != nil {
+		keys, newForms := []prepareTurnMemoryFormKey{}, []*prepareTurnMemoryForm{}
+		for index, item := range created {
+			if built[index] {
+				keys, newForms = append(keys, item.key), append(newForms, item.form)
+			}
+		}
+		kept.put(keys, newForms)
+		for index, item := range created {
+			meanings[index].kept = item.form.keptLexical()
+		}
 	}
 	preparation.primeJoinedLexicalTexts(meanings)
 	if len(primeScores) > 0 {
@@ -580,7 +610,7 @@ func prepareTurnMemoryDisplayFields(value any) string {
 
 func prepareTurnMemoryReadingText(c prepareTurnPriorityMemoryCandidate) string {
 	if c.Minimum != nil {
-		return c.Minimum.Text
+		return c.Minimum.text()
 	}
 	return c.CompleteText
 }
@@ -605,8 +635,8 @@ func prepareTurnCurrentStateReadingOrigin(current store.StatusCurrentValue) (sto
 // A recalled historical promise keeps its own identity and source time. Its
 // current lifecycle is source-linked reading material, independent of whether
 // the completion Memory also won an ordinary vector recall slot.
-func prepareTurnLifecycleReadings(values []store.StatusCurrentValue, clocks ...map[string]any) map[string][]prepareTurnMemoryPart {
-	out := map[string][]prepareTurnMemoryPart{}
+func prepareTurnLifecycleReadings(values []store.StatusCurrentValue, clocks ...map[string]any) map[string][]*prepareTurnMemoryPart {
+	out := map[string][]*prepareTurnMemoryPart{}
 	var clock map[string]any
 	if len(clocks) > 0 {
 		clock = clocks[0]
@@ -636,20 +666,20 @@ func prepareTurnLifecycleReadings(values []store.StatusCurrentValue, clocks ...m
 		if transition := stringFromMap(view.Payload, "transition"); transition != "" {
 			text += " (" + transition + ")"
 		}
-		parts := []prepareTurnMemoryPart{{Key: prefix, Label: label, DeliveryLabel: deliveryLabel, Value: text}}
+		parts := []*prepareTurnMemoryPart{{Key: prefix, Label: label, DeliveryLabel: deliveryLabel, Value: text}}
 		if details := mapFromAny(view.Payload["lifecycle_details"]); len(details) > 0 {
-			parts = append(parts, prepareTurnMemoryPart{Key: prefix + "/details", Label: "progression details", Value: prepareTurnPriorityScalarText(details)})
+			parts = append(parts, &prepareTurnMemoryPart{Key: prefix + "/details", Label: "progression details", Value: prepareTurnPriorityScalarText(details)})
 			scheduleSource := make(map[string]any, len(details)+1)
 			for key, value := range details {
 				scheduleSource[key] = value
 			}
 			scheduleSource["lifecycle_transition"] = stringFromMap(view.Payload, "transition")
 			if schedule := buildCommitmentScheduleReading(scheduleSource, clock); len(schedule) > 0 {
-				parts = append(parts, prepareTurnMemoryPart{Key: prefix + "/schedule", Label: "schedule reading (read only)", Value: mustCompactJSON(schedule)})
+				parts = append(parts, &prepareTurnMemoryPart{Key: prefix + "/schedule", Label: "schedule reading (read only)", Value: mustCompactJSON(schedule)})
 			}
 		}
 		if excerpt := stringFromMap(evidence, "evidence_excerpt"); excerpt != "" {
-			parts = append(parts, prepareTurnMemoryPart{Key: prefix + "/evidence", Label: "current progression evidence", Value: excerpt})
+			parts = append(parts, &prepareTurnMemoryPart{Key: prefix + "/evidence", Label: "current progression evidence", Value: excerpt})
 		}
 		refs := []string{}
 		if source := stringFromMap(evidence, "source"); source != "" {
@@ -662,11 +692,11 @@ func prepareTurnLifecycleReadings(values []store.StatusCurrentValue, clocks ...m
 			refs = append(refs, "direct evidence "+mustCompactJSON(ids))
 		}
 		if len(refs) > 0 {
-			parts = append(parts, prepareTurnMemoryPart{Key: prefix + "/source", Label: "progression source", Value: strings.Join(refs, "; ")})
+			parts = append(parts, &prepareTurnMemoryPart{Key: prefix + "/source", Label: "progression source", Value: strings.Join(refs, "; ")})
 		}
 		for _, name := range []string{"repair_source_revision", "repair_recorded_turn"} {
 			if raw := evidence[name]; raw != nil {
-				parts = append(parts, prepareTurnMemoryPart{Key: prefix + "/" + name, Label: "restoration audit " + name, Value: prepareTurnPriorityScalarText(raw)})
+				parts = append(parts, &prepareTurnMemoryPart{Key: prefix + "/" + name, Label: "restoration audit " + name, Value: prepareTurnPriorityScalarText(raw)})
 			}
 		}
 		out[key] = append(out[key], parts...)
@@ -680,17 +710,17 @@ func prepareTurnAttachLifecycleContext(out *prepareTurnInjectionAssembly, values
 
 // prepareTurnAttachLifecycleReadings attaches readings built by
 // prepareTurnLifecycleReadings, which it only reads.
-func prepareTurnAttachLifecycleReadings(out *prepareTurnInjectionAssembly, readings map[string][]prepareTurnMemoryPart) {
+func prepareTurnAttachLifecycleReadings(out *prepareTurnInjectionAssembly, readings map[string][]*prepareTurnMemoryPart) {
 	for i := range out.PriorityFactSeeds {
 		fact := &out.PriorityFactSeeds[i].Fact
 		parts := readings[normalizeNarrativeLifecycleKey(fact.LifecycleKey)]
 		if len(parts) == 0 {
 			continue
 		}
-		reading := prepareTurnMemoryContext{Path: fact.SourcePath, Parts: []prepareTurnMemoryPart{{Key: fact.SourcePath, Value: fact.Text, FactTexts: []string{fact.Text}}}}
+		reading := prepareTurnMemoryContext{Path: fact.SourcePath, Parts: []*prepareTurnMemoryPart{{Key: fact.SourcePath, Value: fact.Text, FactTexts: []string{fact.Text}}}}
 		if fact.Reading != nil {
 			reading = *fact.Reading
-			reading.Parts = append([]prepareTurnMemoryPart(nil), fact.Reading.Parts...)
+			reading.Parts = append([]*prepareTurnMemoryPart(nil), fact.Reading.Parts...)
 		}
 		reading.fingerprint = [32]byte{}
 		reading.Parts = append(reading.Parts, parts...)
@@ -743,7 +773,7 @@ func prepareTurnAttachCurrentStatePlan(out *prepareTurnInjectionAssembly, plan *
 	// all the parts the states attach; they are collected first, in order.
 	type stateAttachment struct {
 		fact   int
-		parts  []prepareTurnMemoryPart
+		parts  []*prepareTurnMemoryPart
 		linked bool
 	}
 	var attachments []stateAttachment
@@ -817,7 +847,7 @@ func prepareTurnAttachCurrentStatePlan(out *prepareTurnInjectionAssembly, plan *
 			continue
 		}
 		sort.Ints(mentioning)
-		parts := plan.statePartsOf(state)
+		var linkedParts, referenceParts []*prepareTurnMemoryPart
 		for _, i := range mentioning {
 			if out.PriorityFactSeeds[i].SourceTable == "character_states" {
 				continue // Field-linked current readings already own these projections.
@@ -836,7 +866,17 @@ func prepareTurnAttachCurrentStatePlan(out *prepareTurnInjectionAssembly, plan *
 					linked = true
 				}
 			}
-			attachments = append(attachments, stateAttachment{i, parts, linked})
+			if linked {
+				if linkedParts == nil {
+					linkedParts = plan.statePartsAs(state, true)
+				}
+				attachments = append(attachments, stateAttachment{i, linkedParts, linked})
+			} else {
+				if referenceParts == nil {
+					referenceParts = plan.statePartsAs(state, false)
+				}
+				attachments = append(attachments, stateAttachment{i, referenceParts, linked})
+			}
 		}
 	}
 	added := map[int]int{}
@@ -848,21 +888,18 @@ func prepareTurnAttachCurrentStatePlan(out *prepareTurnInjectionAssembly, plan *
 		fact := &out.PriorityFactSeeds[attachment.fact].Fact
 		reading := owned[attachment.fact]
 		if reading == nil {
-			reading = &prepareTurnMemoryContext{Path: fact.SourcePath, Parts: []prepareTurnMemoryPart{{Key: fact.SourcePath, Value: fact.Text, FactTexts: []string{fact.Text}}}}
+			reading = &prepareTurnMemoryContext{Path: fact.SourcePath, Parts: []*prepareTurnMemoryPart{{Key: fact.SourcePath, Value: fact.Text, FactTexts: []string{fact.Text}}}}
 			if fact.Reading != nil {
 				*reading = *fact.Reading
-				reading.Parts = append(make([]prepareTurnMemoryPart, 0, len(fact.Reading.Parts)+added[attachment.fact]), fact.Reading.Parts...)
+				reading.Parts = append(make([]*prepareTurnMemoryPart, 0, len(fact.Reading.Parts)+added[attachment.fact]), fact.Reading.Parts...)
 			} else {
-				reading.Parts = append(make([]prepareTurnMemoryPart, 0, 1+added[attachment.fact]), reading.Parts...)
+				reading.Parts = append(make([]*prepareTurnMemoryPart, 0, 1+added[attachment.fact]), reading.Parts...)
 			}
 			reading.fingerprint = [32]byte{}
 			owned[attachment.fact] = reading
 			fact.Reading = reading
 		}
-		for _, part := range attachment.parts {
-			part.ReferenceOnly = !attachment.linked
-			reading.Parts = append(reading.Parts, part)
-		}
+		reading.Parts = append(reading.Parts, attachment.parts...)
 	}
 }
 
@@ -888,15 +925,15 @@ func prepareTurnAttachCommitmentRelation(fact *prepareTurnPriorityMemoryFact, re
 	frame := record.Frames[0]
 	thread := record.SourceRow.(store.PendingThread)
 	prefix := fmt.Sprintf("@commitment/%d/%s", record.Ref.RowID, thread.ThreadKey)
-	parts := []prepareTurnMemoryPart{}
+	parts := []*prepareTurnMemoryPart{}
 	for _, link := range frame.Links {
-		parts = append(parts, prepareTurnMemoryPart{Key: prefix + "/" + link.Role, Label: "commitment " + link.Role, Value: link.From.Text})
+		parts = append(parts, &prepareTurnMemoryPart{Key: prefix + "/" + link.Role, Label: "commitment " + link.Role, Value: link.From.Text})
 	}
 	// Preserve the stored conditions alongside roles: a date or target alone
 	// must not strip the qualification from the obligation.
 	for _, key := range []string{"condition", "conditions", "exception", "exceptions", "restriction", "restrictions", "when", "unless", "outcome", "evidence_excerpt"} {
 		if value, exists := frame.Fields[key]; exists {
-			parts = append(parts, prepareTurnMemoryPart{Key: prefix + "/" + key, Label: "commitment " + key, Value: prepareTurnPriorityScalarText(value)})
+			parts = append(parts, &prepareTurnMemoryPart{Key: prefix + "/" + key, Label: "commitment " + key, Value: prepareTurnPriorityScalarText(value)})
 		}
 	}
 	scheduleSource := frame.Fields
@@ -914,18 +951,18 @@ func prepareTurnAttachCommitmentRelation(fact *prepareTurnPriorityMemoryFact, re
 		scheduleSource["lifecycle_transition"] = "resolve"
 	}
 	if schedule := buildCommitmentScheduleReading(scheduleSource, clock); len(schedule) > 0 {
-		parts = append(parts, prepareTurnMemoryPart{Key: prefix + "/schedule", Label: "schedule reading (read only)", Value: mustCompactJSON(schedule)})
+		parts = append(parts, &prepareTurnMemoryPart{Key: prefix + "/schedule", Label: "schedule reading (read only)", Value: mustCompactJSON(schedule)})
 	}
 	if thread.ResolutionNote != "" {
-		parts = append(parts, prepareTurnMemoryPart{Key: prefix + "/resolution", Label: "recorded resolution", Value: thread.ResolutionNote})
+		parts = append(parts, &prepareTurnMemoryPart{Key: prefix + "/resolution", Label: "recorded resolution", Value: thread.ResolutionNote})
 	}
 	if len(parts) == 0 {
 		return
 	}
-	reading := prepareTurnMemoryContext{Path: fact.SourcePath, Parts: []prepareTurnMemoryPart{{Key: fact.SourcePath, Value: fact.Text, FactTexts: []string{fact.Text}}}}
+	reading := prepareTurnMemoryContext{Path: fact.SourcePath, Parts: []*prepareTurnMemoryPart{{Key: fact.SourcePath, Value: fact.Text, FactTexts: []string{fact.Text}}}}
 	if fact.Reading != nil {
 		reading = *fact.Reading
-		reading.Parts = append([]prepareTurnMemoryPart(nil), fact.Reading.Parts...)
+		reading.Parts = append([]*prepareTurnMemoryPart(nil), fact.Reading.Parts...)
 	}
 	reading.fingerprint = [32]byte{}
 	reading.Parts = append(reading.Parts, parts...)
@@ -939,10 +976,10 @@ func prepareTurnAttachTemporalContext(out *prepareTurnInjectionAssembly, clock m
 }
 
 func prepareTurnAttachTemporalContextWith(out *prepareTurnInjectionAssembly, clock map[string]any, kept *prepareTurnTemporalParts) {
-	temporalPart := func(context map[string]any) prepareTurnMemoryPart {
-		build := func() prepareTurnMemoryPart {
+	temporalPart := func(context map[string]any) *prepareTurnMemoryPart {
+		build := func() *prepareTurnMemoryPart {
 			value := mustCompactJSON(buildStoryTimeReading(context, clock))
-			return prepareTurnMemoryPart{Key: fmt.Sprintf("@temporal/%x", sha256.Sum256([]byte(value))), Label: "source-relative time (last confirmed clock; read only)", Value: value}
+			return &prepareTurnMemoryPart{Key: fmt.Sprintf("@temporal/%x", sha256.Sum256([]byte(value))), Label: "source-relative time (last confirmed clock; read only)", Value: value}
 		}
 		if kept == nil {
 			return build()
@@ -956,7 +993,7 @@ func prepareTurnAttachTemporalContextWith(out *prepareTurnInjectionAssembly, clo
 			part = build()
 			kept.mu.Lock()
 			if kept.parts == nil {
-				kept.parts = map[string]prepareTurnMemoryPart{}
+				kept.parts = map[string]*prepareTurnMemoryPart{}
 			}
 			kept.parts[key.String()] = part
 			kept.mu.Unlock()
@@ -968,10 +1005,10 @@ func prepareTurnAttachTemporalContextWith(out *prepareTurnInjectionAssembly, clo
 		if len(fact.TemporalContext) == 0 {
 			continue
 		}
-		reading := prepareTurnMemoryContext{Path: fact.SourcePath, Parts: []prepareTurnMemoryPart{{Key: fact.SourcePath, Value: fact.Text, FactTexts: []string{fact.Text}}}}
+		reading := prepareTurnMemoryContext{Path: fact.SourcePath, Parts: []*prepareTurnMemoryPart{{Key: fact.SourcePath, Value: fact.Text, FactTexts: []string{fact.Text}}}}
 		if fact.Reading != nil {
 			reading = *fact.Reading
-			reading.Parts = append([]prepareTurnMemoryPart(nil), fact.Reading.Parts...)
+			reading.Parts = append([]*prepareTurnMemoryPart(nil), fact.Reading.Parts...)
 		}
 		reading.fingerprint = [32]byte{}
 		reading.Parts = append(reading.Parts, temporalPart(fact.TemporalContext))
@@ -996,8 +1033,8 @@ func prepareTurnCharacterFieldPath(path string) string {
 
 // Explicit Critic source_fields connect an older field observation to current
 // evidence. No relationship between two prose strings is inferred here.
-func prepareTurnCharacterFieldCurrentReadings(narrative, reversible []store.StatusCurrentValue, storyClock map[string]any) map[string][]prepareTurnMemoryPart {
-	out := map[string][]prepareTurnMemoryPart{}
+func prepareTurnCharacterFieldCurrentReadings(narrative, reversible []store.StatusCurrentValue, storyClock map[string]any) map[string][]*prepareTurnMemoryPart {
+	out := map[string][]*prepareTurnMemoryPart{}
 	appendReading := func(subject string, fields []string, value, transition string, current store.StatusCurrentValue, evidence map[string]any) {
 		for _, field := range fields {
 			field = prepareTurnCharacterFieldPath(field)
@@ -1007,16 +1044,16 @@ func prepareTurnCharacterFieldCurrentReadings(narrative, reversible []store.Stat
 			if current.SourceTurn > 0 {
 				observation = fmt.Sprintf("source turn %d", current.SourceTurn)
 			}
-			parts := []prepareTurnMemoryPart{{Key: prefix, Label: fmt.Sprintf("linked current state [%s; status_current_values:%d]", observation, current.ID), DeliveryLabel: fmt.Sprintf("linked current state [%s]", observation), Value: value}}
+			parts := []*prepareTurnMemoryPart{{Key: prefix, Label: fmt.Sprintf("linked current state [%s; status_current_values:%d]", observation, current.ID), DeliveryLabel: fmt.Sprintf("linked current state [%s]", observation), Value: value}}
 			if transition != "" {
-				parts = append(parts, prepareTurnMemoryPart{Key: prefix + "/transition", Label: "current transition", Value: transition})
+				parts = append(parts, &prepareTurnMemoryPart{Key: prefix + "/transition", Label: "current transition", Value: transition})
 			}
 			if excerpt := stringFromMap(evidence, "evidence_excerpt"); excerpt != "" {
-				parts = append(parts, prepareTurnMemoryPart{Key: prefix + "/evidence", Label: "current state evidence", Value: excerpt})
+				parts = append(parts, &prepareTurnMemoryPart{Key: prefix + "/evidence", Label: "current state evidence", Value: excerpt})
 			}
 			for _, name := range []string{"source_revision", "direct_evidence_ids", "observed_at", "occurrence_time", "effective_time", "validity", "repair_source_revision", "repair_recorded_turn"} {
 				if raw, exists := evidence[name]; exists && raw != nil {
-					parts = append(parts, prepareTurnMemoryPart{Key: prefix + "/" + name, Label: "current " + name, Value: prepareTurnPriorityScalarText(raw)})
+					parts = append(parts, &prepareTurnMemoryPart{Key: prefix + "/" + name, Label: "current " + name, Value: prepareTurnPriorityScalarText(raw)})
 				}
 			}
 			out[key] = append(out[key], parts...)
@@ -1080,7 +1117,7 @@ func prepareTurnCharacterFieldCurrentReadings(narrative, reversible []store.Stat
 	return out
 }
 
-func prepareTurnAttachCharacterFieldContext(out *prepareTurnInjectionAssembly, start int, state store.CharacterState, current map[string][]prepareTurnMemoryPart) {
+func prepareTurnAttachCharacterFieldContext(out *prepareTurnInjectionAssembly, start int, state store.CharacterState, current map[string][]*prepareTurnMemoryPart) {
 	fields := store.DecodeCharacterFieldProvenance(state.FieldProvenanceJSON)
 	for i := start; i < len(out.PriorityFactSeeds); i++ {
 		seed := &out.PriorityFactSeeds[i]
@@ -1114,30 +1151,30 @@ func prepareTurnAttachCharacterFieldContext(out *prepareTurnInjectionAssembly, s
 		seed.Fact.TemporalContext = prepareTurnSourceTemporalContext(nil, provenance)
 		seed.FieldObservationTurn = intFromAny(provenance["source_turn"], 0)
 		seed.ProjectionSource += ":field_provenance"
-		reading := prepareTurnMemoryContext{Path: seed.Fact.SourcePath, Parts: []prepareTurnMemoryPart{{Key: seed.Fact.SourcePath, Value: seed.Fact.Text, FactTexts: []string{seed.Fact.Text}}}}
+		reading := prepareTurnMemoryContext{Path: seed.Fact.SourcePath, Parts: []*prepareTurnMemoryPart{{Key: seed.Fact.SourcePath, Value: seed.Fact.Text, FactTexts: []string{seed.Fact.Text}}}}
 		if seed.Fact.Reading != nil {
 			reading = *seed.Fact.Reading
-			reading.Parts = append([]prepareTurnMemoryPart(nil), seed.Fact.Reading.Parts...)
+			reading.Parts = append([]*prepareTurnMemoryPart(nil), seed.Fact.Reading.Parts...)
 		}
 		reading.fingerprint = [32]byte{}
 		observation := "unknown"
 		if seed.FieldObservationTurn > 0 {
 			observation = fmt.Sprintf("source turn %d", seed.FieldObservationTurn)
 		}
-		reading.Parts = append(reading.Parts, prepareTurnMemoryPart{Key: "@field_observation/" + path, Label: "field observation " + path, Value: observation}, prepareTurnMemoryPart{Key: "@field_snapshot/" + path, Label: "containing snapshot", Value: fmt.Sprintf("turn %d (does not date this field)", state.TurnIndex)})
+		reading.Parts = append(reading.Parts, &prepareTurnMemoryPart{Key: "@field_observation/" + path, Label: "field observation " + path, Value: observation}, &prepareTurnMemoryPart{Key: "@field_snapshot/" + path, Label: "containing snapshot", Value: fmt.Sprintf("turn %d (does not date this field)", state.TurnIndex)})
 		for _, name := range []string{"source_session_id", "source_revision", "recorded_turn", "evidence_excerpt", "evidence_refs", "direct_evidence_ids", "occurrence_time", "learned_time"} {
 			if value, exists := provenance[name]; exists && value != nil {
-				reading.Parts = append(reading.Parts, prepareTurnMemoryPart{Key: "@field/" + path + "/" + name, Label: name, Value: prepareTurnPriorityScalarText(value)})
+				reading.Parts = append(reading.Parts, &prepareTurnMemoryPart{Key: "@field/" + path + "/" + name, Label: name, Value: prepareTurnPriorityScalarText(value)})
 			}
 		}
 		effective := "unknown"
 		if value, exists := provenance["effective_time"]; exists && value != nil {
 			effective = prepareTurnPriorityScalarText(value)
 		}
-		reading.Parts = append(reading.Parts, prepareTurnMemoryPart{Key: "@field/" + path + "/effective", Label: "effective time", Value: effective})
+		reading.Parts = append(reading.Parts, &prepareTurnMemoryPart{Key: "@field/" + path + "/effective", Label: "effective time", Value: effective})
 		for linkedPath := path; linkedPath != ""; {
 			if parts := current[normalizePrepareTurnEntityNeedle(state.CharacterName)+"\x1f"+linkedPath]; len(parts) > 0 {
-				reading.Parts = append(reading.Parts, prepareTurnMemoryPart{Key: "@field/" + path + "/historical", Label: "field use", Value: "Historical observation; use the linked current state and evidence for present continuity."})
+				reading.Parts = append(reading.Parts, &prepareTurnMemoryPart{Key: "@field/" + path + "/historical", Label: "field use", Value: "Historical observation; use the linked current state and evidence for present continuity."})
 				reading.Parts = append(reading.Parts, parts...)
 				break
 			}
@@ -1155,11 +1192,11 @@ func prepareTurnAttachCharacterFieldContext(out *prepareTurnInjectionAssembly, s
 // abbreviation such as "No. 42") or a full-summary projection as one assertion.
 func prepareTurnAttachWholeSourceContext(facts []prepareTurnPriorityMemoryFact, path, text string) []prepareTurnPriorityMemoryFact {
 	copyFacts := append([]prepareTurnPriorityMemoryFact(nil), facts...)
-	part := prepareTurnMemoryPart{Key: path, Value: text}
+	part := &prepareTurnMemoryPart{Key: path, Value: text}
 	for _, f := range facts {
 		part.FactTexts = append(part.FactTexts, f.Text)
 	}
-	reading := &prepareTurnMemoryContext{Path: path, Parts: []prepareTurnMemoryPart{part}}
+	reading := &prepareTurnMemoryContext{Path: path, Parts: []*prepareTurnMemoryPart{part}}
 	for i := range copyFacts {
 		copyFacts[i].Reading = reading
 	}
@@ -1175,8 +1212,8 @@ func prepareTurnAttachRecollectionContext(out *prepareTurnInjectionAssembly, sta
 	for _, seed := range seeds {
 		memberTexts = append(memberTexts, seed.Fact.Text)
 	}
-	part := prepareTurnMemoryPart{Key: "/memory_text", Label: "recollection", Value: text, FactTexts: memberTexts}
-	reading := &prepareTurnMemoryContext{Path: "/", Label: "Personal recollection", Parts: []prepareTurnMemoryPart{part}}
+	part := &prepareTurnMemoryPart{Key: "/memory_text", Label: "recollection", Value: text, FactTexts: memberTexts}
+	reading := &prepareTurnMemoryContext{Path: "/", Label: "Personal recollection", Parts: []*prepareTurnMemoryPart{part}}
 	for i := range seeds {
 		seeds[i].Fact.Reading = reading
 		seeds[i].Fact.SourcePath = "/memory_text"
@@ -1185,7 +1222,7 @@ func prepareTurnAttachRecollectionContext(out *prepareTurnInjectionAssembly, sta
 		seed := seeds[0]
 		value := "evidence_excerpt: " + evidence
 		seed.Fact = prepareTurnPriorityMemoryFact{Text: value, FamilyKey: collapseTextKey(value), ValueKey: collapseTextKey(evidence), SourcePath: "/evidence_excerpt",
-			Reading: &prepareTurnMemoryContext{Path: reading.Path, Label: reading.Label, Parts: []prepareTurnMemoryPart{part, {Key: "/evidence_excerpt", Label: "evidence_excerpt", Value: evidence, FactTexts: []string{value}}}}}
+			Reading: &prepareTurnMemoryContext{Path: reading.Path, Label: reading.Label, Parts: []*prepareTurnMemoryPart{part, {Key: "/evidence_excerpt", Label: "evidence_excerpt", Value: evidence, FactTexts: []string{value}}}}}
 		out.PriorityFactSeeds = append(out.PriorityFactSeeds, seed)
 	}
 	for i := start; i < len(out.PriorityFactSeeds); i++ {
@@ -1198,13 +1235,13 @@ func prepareTurnAttachWorldScope(out *prepareTurnInjectionAssembly, start int, l
 		fact := &out.PriorityFactSeeds[i].Fact
 		reading := fact.Reading
 		if reading == nil {
-			reading = &prepareTurnMemoryContext{Path: fact.SourcePath, Label: label, Parts: []prepareTurnMemoryPart{{Key: fact.SourcePath, Value: fact.Text, FactTexts: []string{fact.Text}}}}
+			reading = &prepareTurnMemoryContext{Path: fact.SourcePath, Label: label, Parts: []*prepareTurnMemoryPart{{Key: fact.SourcePath, Value: fact.Text, FactTexts: []string{fact.Text}}}}
 			// A lone, opaque fact keeps its original text. Scope is additive metadata.
 		}
 		copyReading := *reading
 		copyReading.fingerprint = [32]byte{}
-		copyReading.Parts = append([]prepareTurnMemoryPart(nil), reading.Parts...)
-		for _, p := range []prepareTurnMemoryPart{{Key: "@source_scope", Label: "scope", Value: scope}, {Key: "@source_scope_name", Label: "scope_name", Value: name}} {
+		copyReading.Parts = append([]*prepareTurnMemoryPart(nil), reading.Parts...)
+		for _, p := range []*prepareTurnMemoryPart{{Key: "@source_scope", Label: "scope", Value: scope}, {Key: "@source_scope_name", Label: "scope_name", Value: name}} {
 			if p.Value == "" {
 				continue
 			}
@@ -1253,7 +1290,7 @@ func prepareTurnMemoryModelCandidate(c prepareTurnPriorityMemoryCandidate, refs 
 			}
 		}
 		item["context_refs"] = contextRefs
-		item["minimum_chars"] = utf8.RuneCountInString("- " + prepareTurnMemorySourceHeading(c, false) + " " + c.Minimum.Text)
+		item["minimum_chars"] = utf8.RuneCountInString("- " + prepareTurnMemorySourceHeading(c, false) + " " + c.Minimum.text())
 	}
 	return item
 }
@@ -1288,7 +1325,7 @@ type prepareTurnMemoryReadingRow struct {
 	FactID                              string
 	Order                               int
 	Group, Header, Ref, Plain, rendered string
-	Parts                               []prepareTurnMemoryFormPart
+	Parts                               []*prepareTurnMemoryFormPart
 	partRefs                            map[prepareTurnMemoryPartIdentity]string
 	renderPending                       bool // rendered is built on apply
 	// Kept for the next preview of the group: its parts' texts by key, built
@@ -1298,23 +1335,16 @@ type prepareTurnMemoryReadingRow struct {
 	cost      prepareTurnRowCost
 	// distinctParts, when it is the very slice in Parts, is known to hold no
 	// two parts with the same key and text.
-	distinctParts []prepareTurnMemoryFormPart
-}
-
-// hasPart reports whether the row already has a part with this key and text.
-// The index is a cache of the row's parts, which never change once the row
-// is in the layout.
-func (row *prepareTurnMemoryReadingRow) hasPart(part prepareTurnMemoryFormPart) bool {
-	return prepareTurnPartsHave(row.Parts, &row.partIndex, part)
+	distinctParts []*prepareTurnMemoryFormPart
 }
 
 type prepareTurnMemoryPartIdentity struct {
 	Key, Text string
 }
 
-func prepareTurnMemorySharedPartIdentity(part prepareTurnMemoryFormPart) prepareTurnMemoryPartIdentity {
+func prepareTurnMemorySharedPartIdentity(part *prepareTurnMemoryFormPart) prepareTurnMemoryPartIdentity {
 	key := part.SharedKey
-	if strings.HasPrefix(part.Key, "@current/") || strings.HasPrefix(part.Key, "@lifecycle/") || strings.HasPrefix(part.Key, "@field_current/") {
+	if prepareTurnMemoryPartKeyIsIdentity(part.Key) {
 		key = part.Key
 	}
 	return prepareTurnMemoryPartIdentity{key, part.Text}
@@ -1334,12 +1364,11 @@ type prepareTurnMemoryReadingLayout struct {
 	textRunes map[prepareTurnTextStorage]prepareTurnTextRunes
 }
 
-// text is the row's delivered text, rendering it if the preview deferred it.
-func (row prepareTurnMemoryReadingRow) text() string {
-	if row.renderPending {
-		return renderPrepareTurnMemoryRow(row)
-	}
-	return row.rendered
+// Runes of a valid UTF-8 text, and how many of its last runes are spaces
+// (all of them when the text is only spaces).
+type prepareTurnTextRunes struct {
+	runes, trailingSpaces int
+	valid                 bool
 }
 
 type prepareTurnMemoryReadingEdit struct {
@@ -1373,9 +1402,9 @@ func (l *prepareTurnMemoryReadingLayout) preview(row prepareTurnMemoryReadingRow
 			partCapacity += len(previous.Parts)
 			previousParts = len(previous.Parts)
 		}
-		appendPart := func(part prepareTurnMemoryFormPart) {
+		appendPart := func(part *prepareTurnMemoryFormPart) {
 			if row.Parts == nil {
-				row.Parts = make([]prepareTurnMemoryFormPart, 0, partCapacity)
+				row.Parts = make([]*prepareTurnMemoryFormPart, 0, partCapacity)
 			}
 			row.Parts = append(row.Parts, part)
 		}
@@ -1383,14 +1412,14 @@ func (l *prepareTurnMemoryReadingLayout) preview(row prepareTurnMemoryReadingRow
 		// through that row's cached index), or it was added in this preview.
 		// Added parts are the tail of row.Parts after the previous row's.
 		var addedIndex map[string][]string
-		isSeen := func(part prepareTurnMemoryFormPart) bool {
+		isSeen := func(part *prepareTurnMemoryFormPart) bool {
 			if previous != nil && previous.hasPart(part) {
 				return true
 			}
 			if previous == nil && incomingDistinct {
 				return false // added parts come from incoming, which has no repeats
 			}
-			var added []prepareTurnMemoryFormPart
+			var added []*prepareTurnMemoryFormPart
 			if len(row.Parts) > previousParts {
 				added = row.Parts[previousParts:]
 			}
@@ -1512,7 +1541,7 @@ func prepareTurnMemoryCandidateRow(c prepareTurnPriorityMemoryCandidate, order i
 	return prepareTurnMemoryCandidateRowWithPlain(c, order, ref, "- "+c.RenderedText)
 }
 
-func prepareTurnMemoryCandidateRowWithParts(c prepareTurnPriorityMemoryCandidate, order int, ref, plain string, parts []prepareTurnMemoryFormPart) prepareTurnMemoryReadingRow {
+func prepareTurnMemoryCandidateRowWithParts(c prepareTurnPriorityMemoryCandidate, order int, ref, plain string, parts []*prepareTurnMemoryFormPart) prepareTurnMemoryReadingRow {
 	row := prepareTurnMemoryReadingRow{Order: order, FactID: c.CanonicalFactID, Plain: plain}
 	if c.Minimum != nil {
 		row.Group, row.Header, row.Parts, row.Ref = c.Minimum.Group, strings.TrimSpace(prepareTurnMemorySourceHeading(c, true)+" "+c.Minimum.Heading), parts, ref
@@ -1522,13 +1551,32 @@ func prepareTurnMemoryCandidateRowWithParts(c prepareTurnPriorityMemoryCandidate
 
 // Project only at final assembly, before layout merging and char accounting.
 // Summary forms copy these same parts, preserving their delivery overrides.
-func prepareTurnMemoryDeliveryParts(parts []prepareTurnMemoryFormPart) []prepareTurnMemoryFormPart {
-	out := make([]prepareTurnMemoryFormPart, 0, len(parts))
+func prepareTurnMemoryDeliveryParts(parts []*prepareTurnMemoryFormPart) []*prepareTurnMemoryFormPart {
+	return prepareTurnMemoryDeliveryPartsWith(parts, nil)
+}
+
+// prepareTurnMemoryDeliveryPartsWith is prepareTurnMemoryDeliveryParts.
+// Parts are shared and never changed, so a part delivered with other text
+// is a copy; delivered, when set, gives each part one copy for all forms.
+func prepareTurnMemoryDeliveryPartsWith(parts []*prepareTurnMemoryFormPart, delivered map[*prepareTurnMemoryFormPart]*prepareTurnMemoryFormPart) []*prepareTurnMemoryFormPart {
+	out := make([]*prepareTurnMemoryFormPart, 0, len(parts))
 	for _, part := range parts {
 		if part.DeliveryText != nil {
-			part.Text = *part.DeliveryText
-			if part.Text == "" {
+			text := *part.DeliveryText
+			if text == "" {
 				continue
+			}
+			if text != part.Text {
+				copied := delivered[part]
+				if copied == nil {
+					value := *part
+					value.Text = text
+					copied = &value
+					if delivered != nil {
+						delivered[part] = copied
+					}
+				}
+				part = copied
 			}
 		}
 		out = append(out, part)
