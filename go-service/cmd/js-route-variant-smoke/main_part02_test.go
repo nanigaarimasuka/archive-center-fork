@@ -1045,6 +1045,7 @@ let sharedFinalityStatus = "preserved";
 let rejectRouting = false;
 const _risuHookLifecycle = {output: "registration_requested_unconfirmed"};
 function debugLog() {}
+function forkMarkRequestOutputCommitted() {}
 function warnLog() {}
 function requestBackendSessionRoutingTurnResolution(sessionId, mode, facts) {
   routed.push({sessionId, mode, facts});
