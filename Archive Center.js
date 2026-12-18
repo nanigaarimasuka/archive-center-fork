@@ -1,8 +1,8 @@
 //@name Archive Center Fork
-//@display-name Archive Center Fork 4.9.0.22
+//@display-name Archive Center Fork 4.9.0.23
 //@author memory-scaffold
 //@api 3.0
-//@version 4.9.0.22
+//@version 4.9.0.23
 //@update-url https://raw.githubusercontent.com/nanigaarimasuka/archive-center-fork/custom/release/Archive%20Center.js
 
 // ════════════════════════════════════════════════════════════════
@@ -39,7 +39,7 @@
   const LOG_PREFIX = "[MemOrch]";
   // The upstream release this fork is based on, then the fork revision.
   // Risu offers an update when the @version above grows.
-  const VERSION = "4.9.0.22";
+  const VERSION = "4.9.0.23";
   const BUILD_ID = VERSION;
   const BUILD_CHANNEL = "stable";
   const BUILD_TIME = "2026-09-27 KST";
@@ -1612,6 +1612,8 @@
       "sessionDiagnose.review": "원문이 달라 확인이 필요한 턴",
       "sessionDiagnose.vectorReembed": "검색용 벡터 전체를 다시 만들어야 합니다",
       "sessionDiagnose.vectorMissing": "검색용 벡터가 없는 항목",
+      "sessionDiagnose.forkFailedQueue": "다시 보낼 턴 저장 {count}개 (다음 응답이 끝나면 다시 보냅니다)",
+      "sessionDiagnose.forkHudErrors": "최근 진행 표시 오류 (새로고침하면 지워집니다)",
       "sessionDiagnose.vectorOrphans": "더 이상 쓰지 않는 벡터",
       "sessionDiagnose.notLive": "지금 열린 채팅이 아니어서 Risu 채팅과의 비교는 건너뛰었습니다.",
       "sessionDiagnose.vectorUnchecked": "검색용 벡터는 확인하지 못했습니다.",
@@ -3168,6 +3170,8 @@
       "sessionDiagnose.review": "Turns whose text differs and needs review",
       "sessionDiagnose.vectorReembed": "All search vectors need rebuilding",
       "sessionDiagnose.vectorMissing": "Items without a search vector",
+      "sessionDiagnose.forkFailedQueue": "{count} turn saves waiting to be sent again (after the next reply)",
+      "sessionDiagnose.forkHudErrors": "Recent progress HUD errors (cleared on reload)",
       "sessionDiagnose.vectorOrphans": "Search vectors no longer used",
       "sessionDiagnose.notLive": "Not the open chat, so the comparison with the Risu chat was skipped.",
       "sessionDiagnose.vectorUnchecked": "Search vectors could not be checked.",
@@ -4722,6 +4726,8 @@
       "sessionDiagnose.review": "原文が異なり確認が必要なターン",
       "sessionDiagnose.vectorReembed": "検索用ベクトルをすべて作り直す必要があります",
       "sessionDiagnose.vectorMissing": "検索用ベクトルがない項目",
+      "sessionDiagnose.forkFailedQueue": "再送待ちのターン保存 {count}件（次の応答の後に再送します）",
+      "sessionDiagnose.forkHudErrors": "最近の進行表示エラー（再読み込みで消えます）",
       "sessionDiagnose.vectorOrphans": "使われなくなったベクトル",
       "sessionDiagnose.notLive": "現在開いているチャットではないため、Risuチャットとの比較は省略しました。",
       "sessionDiagnose.vectorUnchecked": "検索用ベクトルは確認できませんでした。",
@@ -16866,6 +16872,8 @@
 
   async function applyTurnWorkflowHUDStack(root, currentView = _turnWorkflowHUDLastView) {
     const previousView = _turnWorkflowHUDPreviousLastView;
+    // Fork hook; test fixtures that lift this function alone run without it.
+    if (typeof forkRecordHudErrors === "function") forkRecordHudErrors(currentView, previousView);
     const stack = buildTurnWorkflowHUDStackPresentation(
       currentView,
       previousView,
@@ -22089,7 +22097,7 @@
         ? snapshot.chatIndex
         : -1;
       const chat = snapshot && snapshot.chat && typeof snapshot.chat === "object" ? snapshot.chat : null;
-      if (chat) forkMarkRequestOutputCommitted(chat.id);
+      if (chat) forkOnRisuOutputCommitted(chat.id);
       if (chat && !Array.isArray(chat.message) && characterIndex >= 0 && chatIndex >= 0) {
         // Registered for ids only: read the chat through the kept copy without
         // holding Risu, then observe it as a full snapshot.
@@ -56698,6 +56706,7 @@ button:disabled,input:disabled,select:disabled,textarea:disabled{opacity:.45;cur
         await loadFailedQueueFromStorage();
         if (_failedQueue.length > 0) {
           console.log(LOG_PREFIX, `Failed queue restored: ${_failedQueue.length} items`);
+          forkDrainFailedQueueOnHostSignal("plugin_load");
         }
       } catch (err) {
         warnLog("Failed queue restore failed (non-fatal):", err.message);
@@ -56807,6 +56816,77 @@ button:disabled,input:disabled,select:disabled,textarea:disabled{opacity:.45;cur
     const outputChatId = String(hostChatId || "").trim();
     if (contextChatId && outputChatId && contextChatId !== outputChatId) return;
     active.forkOutputCommitted = true;
+  }
+
+  // The output listener fires once a reply, streamed or not, is committed.
+  function forkOnRisuOutputCommitted(hostChatId) {
+    forkMarkRequestOutputCommitted(hostChatId);
+    forkDrainFailedQueueOnHostSignal("risu_output");
+  }
+
+  // Failed complete-turn sends wait in the failed queue, which was retried only
+  // from afterRequest. Risu never calls afterRequest for a streamed reply, so
+  // with streaming on they waited until session normalize. The output
+  // listener and plugin load are host signals too; each retries the queue
+  // once, one run at a time (no timer: items in flight leave the queue).
+  function forkDrainFailedQueueOnHostSignal(reason) {
+    if (forkDrainFailedQueueOnHostSignal.running) return;
+    if (!settings.enabled || !settings.dbEnabled) return;
+    if (!_failedQueue.some(function(item) {
+      return item && String(item.state || "") !== "terminal" && item.retryBlocked !== true;
+    })) return;
+    forkDrainFailedQueueOnHostSignal.running = true;
+    debugLog("[fork] failed queue retry on host signal:", reason);
+    Promise.resolve().then(function forkDrainOnHostSignal() {
+      return drainFailedQueue();
+    }).catch(function(err) {
+      warnLog("failed queue retry on host signal failed:", err && err.message);
+    }).finally(function() {
+      forkDrainFailedQueueOnHostSignal.running = false;
+    });
+  }
+
+  // The progress HUD shows an error, then the next revision paints over it.
+  // Keep the last few in memory so session diagnose can show what they were.
+  function forkRecordHudErrors(currentView, previousView) {
+    const log = forkRecordHudErrors.log || (forkRecordHudErrors.log = []);
+    [currentView, previousView].forEach(function(view) {
+      if (!view || typeof view !== "object") return;
+      const error = view.error && typeof view.error === "object" ? view.error : null;
+      if (!error && view.severity !== "error" && view.status !== "failed") return;
+      const requestId = String(view.request_id || "");
+      const code = String(error && error.code || view.code || view.status || "");
+      const key = String(error && error.message_key || view.message_key || "");
+      if (log.some(function(entry) {
+        return entry.requestId === requestId && entry.code === code && entry.key === key;
+      })) return;
+      log.push({ at: Date.now(), requestId, code, key });
+      if (log.length > 10) log.splice(0, log.length - 10);
+    });
+  }
+
+  function forkSessionDiagnoseExtraHtml() {
+    let html = "";
+    const pending = _failedQueue.filter(function(item) {
+      return item && item.type === "complete_turn" && String(item.state || "") !== "terminal";
+    }).length;
+    if (pending > 0) {
+      html += '<div class="mo-reindex-row" style="font-size:11px;color:#f59e0b">' +
+        escapeAttr(tf("sessionDiagnose.forkFailedQueue", { count: pending })) + '</div>';
+    }
+    const log = forkRecordHudErrors.log || [];
+    if (log.length > 0) {
+      html += '<div class="mo-reindex-row" style="font-size:11px;color:#a0a0b0">' +
+        escapeAttr(t("sessionDiagnose.forkHudErrors")) + '</div>';
+      html += log.slice().reverse().map(function(entry) {
+        const label = entry.key ? t(entry.key) : "";
+        const message = label && label !== entry.key ? label : (entry.code || entry.key);
+        const time = new Date(entry.at).toLocaleTimeString();
+        return '<div class="mo-reindex-row" style="font-size:11px;color:#f87171">' +
+          escapeAttr(time + " · " + message + (entry.code && entry.code !== message ? " (" + entry.code + ")" : "")) + '</div>';
+      }).join("");
+    }
+    return html;
   }
 
   // Whether a reply is still being generated, which would race a chat edit.
@@ -57910,6 +57990,8 @@ button:disabled,input:disabled,select:disabled,textarea:disabled{opacity:.45;cur
     const summaryRows = _summaryFailureState && String(_summaryFailureState.sessionId || "") === String(sessionId || "")
       ? summaryFailureRows(_summaryFailureState.report)
       : [];
+    // Fork rows; test fixtures that lift this function alone run without them.
+    const forkExtraHtml = typeof forkSessionDiagnoseExtraHtml === "function" ? forkSessionDiagnoseExtraHtml() : "";
     const notes = [];
     if (!r.live) notes.push(t("sessionDiagnose.notLive"));
     if (!r.vectorChecked) notes.push(t("sessionDiagnose.vectorUnchecked"));
@@ -57917,12 +57999,14 @@ button:disabled,input:disabled,select:disabled,textarea:disabled{opacity:.45;cur
       return '<div class="mo-reindex-row" style="font-size:11px;color:#a0a0b0">' + escapeAttr(note) + '</div>';
     }).join("");
     if (rows.length === 0 && summaryRows.length === 0) {
-      return '<div class="mo-reindex-row" style="font-size:11px;color:#4ade80">✓ ' + escapeAttr(t("sessionDiagnose.clean")) + '</div>' + notesHtml;
+      return '<div class="mo-reindex-row" style="font-size:11px;color:#4ade80">✓ ' + escapeAttr(t("sessionDiagnose.clean")) + '</div>' + notesHtml +
+        forkExtraHtml;
     }
     return rows.map(function(row) {
       return '<div class="mo-reindex-row" style="font-size:11px;color:#f59e0b">' + escapeAttr(row) + '</div>';
     }).join("") + notesHtml +
-      '<div class="mo-reindex-row" style="font-size:11px;color:#a0a0b0">' + escapeAttr(t("sessionDiagnose.hint")) + '</div>';
+      '<div class="mo-reindex-row" style="font-size:11px;color:#a0a0b0">' + escapeAttr(t("sessionDiagnose.hint")) + '</div>' +
+      forkExtraHtml;
   }
 
   // Failed ranges have no row of their own, so the list shows them above the

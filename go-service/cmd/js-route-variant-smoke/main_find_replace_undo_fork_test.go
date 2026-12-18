@@ -159,7 +159,7 @@ func TestFindReplaceAllowedOnceAStreamedReplyIsCommitted(t *testing.T) {
 	for _, want := range []string{
 		`if (forkResponseBeingGenerated()) {
       return { error: t("findReplace.busy") };`,
-		`if (chat) forkMarkRequestOutputCommitted(chat.id);`,
+		`if (chat) forkOnRisuOutputCommitted(chat.id);`,
 	} {
 		if !strings.Contains(src, want) {
 			t.Fatalf("missing from the plugin: %s", want)
@@ -190,5 +190,90 @@ process.stdout.write("ok");
 	out, err := cmd.CombinedOutput()
 	if err != nil || strings.TrimSpace(string(out)) != "ok" {
 		t.Fatalf("streamed reply fixture failed: %v\n%s", err, out)
+	}
+}
+
+// Failed complete-turn sends are retried on the output listener and on
+// plugin load (streamed replies never reach afterRequest), one run at a time;
+// HUD errors are kept for session diagnose.
+func TestFailedQueueRetriesOnHostSignalsAndHudErrorsAreKept(t *testing.T) {
+	nodePath := strings.TrimSpace(os.Getenv("ARCHIVE_CENTER_NODE_BINARY"))
+	if nodePath == "" {
+		var err error
+		nodePath, err = exec.LookPath("node")
+		if err != nil {
+			t.Skip("node is required for the fixture")
+		}
+	}
+	src := readArchiveCenterJS(t)
+	for _, want := range []string{
+		`if (typeof forkRecordHudErrors === "function") forkRecordHudErrors(currentView, previousView);`,
+		`forkDrainFailedQueueOnHostSignal("plugin_load");`,
+	} {
+		if !strings.Contains(src, want) {
+			t.Fatalf("missing from the plugin: %s", want)
+		}
+	}
+	script := `
+function assert(condition, message) { if (!condition) throw new Error(message); }
+const settings = {enabled: true, dbEnabled: true};
+let _failedQueue = [];
+let drains = 0, release;
+async function drainFailedQueue() { drains++; await new Promise(r => { release = r; }); }
+function debugLog() {} function warnLog() {}
+const t = key => ({"x.msg": "Bad thing"}[key] || key);
+const tf = (key, v) => key + ":" + v.count;
+const escapeAttr = s => String(s);
+let _activeFinalConfirmationRequestContext = null;
+` + extractArchiveCenterJSFunction(t, src, "finalConfirmationRequestContextOwnsPendingResponse") + "\n" +
+		extractArchiveCenterJSFunction(t, src, "forkMarkRequestOutputCommitted") + "\n" +
+		extractArchiveCenterJSFunction(t, src, "forkOnRisuOutputCommitted") + "\n" +
+		extractArchiveCenterJSFunction(t, src, "forkDrainFailedQueueOnHostSignal") + "\n" +
+		extractArchiveCenterJSFunction(t, src, "forkRecordHudErrors") + "\n" +
+		extractArchiveCenterJSFunction(t, src, "forkSessionDiagnoseExtraHtml") + `
+(async () => {
+  forkOnRisuOutputCommitted("c");
+  await Promise.resolve();
+  assert(drains === 0, "empty queue is not drained");
+  _failedQueue = [{type: "complete_turn", state: "terminal"}];
+  forkOnRisuOutputCommitted("c");
+  await Promise.resolve();
+  assert(drains === 0, "terminal items are not retried");
+  _failedQueue.push({type: "complete_turn", state: "retryable"});
+  forkOnRisuOutputCommitted("c");
+  forkDrainFailedQueueOnHostSignal("plugin_load");
+  await new Promise(r => setImmediate(r));
+  assert(drains === 1, "one run at a time, got " + drains);
+  release(); await new Promise(r => setImmediate(r));
+  forkOnRisuOutputCommitted("c");
+  await new Promise(r => setImmediate(r));
+  assert(drains === 2, "runs again after the first ends");
+  release(); await new Promise(r => setImmediate(r));
+  settings.dbEnabled = false;
+  forkOnRisuOutputCommitted("c");
+  await new Promise(r => setImmediate(r));
+  assert(drains === 2, "not while the DB is off");
+
+  forkRecordHudErrors({request_id: "r1", status: "running"}, null);
+  assert(!forkRecordHudErrors.log || forkRecordHudErrors.log.length === 0, "no error, nothing kept");
+  const failed = {request_id: "r1", status: "failed", error: {code: "complete_turn_transport_unavailable", message_key: "x.msg"}};
+  forkRecordHudErrors(failed, null);
+  forkRecordHudErrors(failed, failed);
+  assert(forkRecordHudErrors.log.length === 1, "same error kept once");
+  for (let i = 0; i < 15; i++) forkRecordHudErrors({request_id: "q" + i, status: "failed"}, null);
+  assert(forkRecordHudErrors.log.length === 10, "at most ten kept");
+  forkRecordHudErrors.log = [forkRecordHudErrors.log[9], {at: 0, requestId: "r1", code: "complete_turn_transport_unavailable", key: "x.msg"}];
+  const html = forkSessionDiagnoseExtraHtml();
+  assert(html.includes("sessionDiagnose.forkFailedQueue:1"), "pending count " + html);
+  assert(html.includes("Bad thing (complete_turn_transport_unavailable)"), "message and code " + html);
+  assert(html.indexOf("Bad thing") < html.indexOf("· failed"), "newest first " + html);
+  process.stdout.write("ok");
+})().catch(err => { console.error(err.message); process.exit(1); });
+`
+	cmd := exec.Command(nodePath, "-")
+	cmd.Stdin = strings.NewReader(script)
+	out, err := cmd.CombinedOutput()
+	if err != nil || strings.TrimSpace(string(out)) != "ok" {
+		t.Fatalf("host signal retry fixture failed: %v\n%s", err, out)
 	}
 }
