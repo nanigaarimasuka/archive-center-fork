@@ -265,6 +265,9 @@ func TestMemoryVectorProcessorRecordsRetryAfterVectorFailure(t *testing.T) {
 }
 
 func TestMemoryWorkerReservesDeleteServiceBehindOlderUpserts(t *testing.T) {
+	// Only the first lane takes deletes; the others would claim upserts at the
+	// same time and the fake store records one order.
+	withEmbeddingLimits(t, 1, embeddingBatchSizeDefault)
 	items := make([]*store.MemoryVectorOutboxItem, 0, 13)
 	for id := int64(1); id <= 12; id++ {
 		document := verifiedMemoryVectorProcessorDocument(vector.VectorDocument{

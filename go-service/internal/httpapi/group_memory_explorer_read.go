@@ -336,7 +336,7 @@ func (s *Server) handleExplorerMemories(w http.ResponseWriter, r *http.Request) 
 				_ = json.Unmarshal([]byte(m.SummaryJSON), &summary)
 				importSource := mapFromAny(summary["hypamemory_import"])
 				embeddingModel := strings.TrimSpace(m.EmbeddingModel)
-				if len(parseFloat32JSONList(m.Embedding)) == 0 {
+				if !hasEmbeddingValues(m.Embedding) {
 					embeddingModel = ""
 				}
 				switch strings.ToLower(embeddingModel) {

@@ -487,7 +487,7 @@ func (s *Server) runAdminReindexJob(ctx context.Context, sid string, req map[str
 	}
 	publicMemories := make([]store.Memory, 0, len(memories))
 	for _, mem := range memories {
-		if strings.TrimSpace(reindexMemoryDocumentText(mem)) != "" {
+		if memoryHasDocumentText(checkCtx, mem) {
 			publicMemories = append(publicMemories, mem)
 		}
 	}
@@ -730,7 +730,7 @@ func (s *Server) runAdminReindexJob(ctx context.Context, sid string, req map[str
 		if refreshedWorldRules, err := s.Store.ListWorldRules(ctx, sid); err == nil {
 			allWorldRules = refreshedWorldRules
 		}
-		postIntegrity = s.adminReindexIntegrityReport(ctx, sid, allMemories, allEvidence, allWorldRules, strings.TrimSpace(cfg.Embedder.Model))
+		postIntegrity = s.adminReindexIntegrityReport(withVectorListing(ctx, sid), sid, allMemories, allEvidence, allWorldRules, strings.TrimSpace(cfg.Embedder.Model))
 		integrityReport = postIntegrity
 	}
 	if vectorReplaysQueued > 0 {
@@ -862,7 +862,7 @@ func (s *Server) adminReindexIntegrityReport(ctx context.Context, sid string, me
 	observedModels := map[string]int{}
 	eligibleMemoryCount := 0
 	for _, mem := range memories {
-		if strings.TrimSpace(reindexMemoryDocumentText(mem)) == "" {
+		if !memoryHasDocumentText(ctx, mem) {
 			continue
 		}
 		eligibleMemoryCount++
@@ -870,8 +870,7 @@ func (s *Server) adminReindexIntegrityReport(ctx context.Context, sid string, me
 		if model != "" {
 			observedModels[model]++
 		}
-		embedding := parseFloat32JSONList(strings.TrimSpace(mem.Embedding))
-		if len(embedding) == 0 {
+		if !hasEmbeddingValues(mem.Embedding) {
 			if mem.ID > 0 {
 				missingEmbeddingIDs = append(missingEmbeddingIDs, mem.ID)
 			}

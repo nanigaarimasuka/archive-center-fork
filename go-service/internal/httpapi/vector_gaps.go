@@ -70,12 +70,12 @@ func (s *Server) adminVectorGaps(ctx context.Context, sid string) (adminVectorGa
 		return gaps, err
 	}
 	for _, item := range memories {
-		if item.ID <= 0 || strings.TrimSpace(reindexMemoryDocumentText(item)) == "" {
+		if item.ID <= 0 || !memoryHasDocumentText(ctx, item) {
 			continue
 		}
 		// A row without an embedding is replayed like a row without a vector.
 		hasVector := has(memoryVectorDocumentID(sid, item), rollbackVectorDocumentAlias("memory", sid, item.ID), rollbackVectorDocumentLegacyAlias("memory", item.ID))
-		if !hasVector || len(parseFloat32JSONList(strings.TrimSpace(item.Embedding))) == 0 {
+		if !hasVector || !hasEmbeddingValues(item.Embedding) {
 			gaps.MissingTurns[item.TurnIndex] = true
 			gaps.MissingCount++
 		}

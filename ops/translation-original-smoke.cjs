@@ -104,7 +104,8 @@ async function flush(){await new Promise(resolve=>setImmediate(resolve));}
       _nextInputFinalizations.set('translation-fixture',{...context(kind+language),markerId:kind+language,inFlight:false});
       const count=requests.length;
       assert(beginNextInputFinalizationPipeline('translation-fixture',{userMessageIndex:2,userMessageChatId:'user-2'},{}).started);
-      for(let i=0;i<100 && requests.length===count;i++) await flush();
+      // The request body is unpacked first, which takes a varying few milliseconds.
+      for(const until=Date.now()+2000;Date.now()<until && requests.length===count;) await flush();
       assert.equal(requests.length,count+1,'previous turn did not reach actual request body');
       const previous=requests.at(-1);
       assert.equal(previous.assistant_content,original);

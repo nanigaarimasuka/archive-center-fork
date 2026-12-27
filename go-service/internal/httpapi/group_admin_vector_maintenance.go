@@ -465,7 +465,7 @@ func (s *Server) adminCanonicalVectorReferences(ctx context.Context, sid string)
 		return nil, nil, err
 	}
 	for _, item := range memories {
-		if strings.TrimSpace(reindexMemoryDocumentText(item)) != "" {
+		if memoryHasDocumentText(ctx, item) {
 			add("memories", "memory", item.ID, memoryVectorDocumentID(sid, item))
 		}
 	}
