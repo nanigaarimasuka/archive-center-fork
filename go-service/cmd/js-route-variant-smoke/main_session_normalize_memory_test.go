@@ -41,6 +41,8 @@ buildActiveChatRescanDryRunRows(pairs, raw, derived).forEach(function(row) { sta
 assert(status[394] === "present", "a turn with its memory was flagged");
 assert(status[395] === "missing_suspected", "the episode ending on a turn hid its missing memory");
 assert(status[396] === "missing_suspected", "relations hid a missing memory");
+const counted = buildActiveChatRescanDerivedMap([{type: "memory", turn_index: 7, count: 1}, {type: "evidence", turn_index: 7, count: 12}]).get(7);
+assert(counted.memory === 1 && counted.evidence === 12 && counted.derivedTotal === 13, "per-turn counts were not added up");
 process.stdout.write("ok");
 `
 	cmd := exec.Command(nodePath, "-")

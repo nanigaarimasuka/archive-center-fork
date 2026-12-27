@@ -402,7 +402,9 @@ func (s *Server) runAdminReindexJob(ctx context.Context, sid string, req map[str
 	}
 	allEvidence := append([]store.DirectEvidence(nil), evidence...)
 	allWorldRules := append([]store.WorldRule(nil), worldRules...)
-	preIntegrity := s.adminReindexIntegrityReport(ctx, sid, allMemories, allEvidence, allWorldRules, strings.TrimSpace(cfg.Embedder.Model))
+	// The checks before anything is changed share one listing of the vectors.
+	checkCtx := withVectorListing(ctx, sid)
+	preIntegrity := s.adminReindexIntegrityReport(checkCtx, sid, allMemories, allEvidence, allWorldRules, strings.TrimSpace(cfg.Embedder.Model))
 	if !dryRun && !force && boolFromAny(preIntegrity["vector_index_current"]) {
 		result := map[string]any{
 			"status":                 "ok",
@@ -450,10 +452,13 @@ func (s *Server) runAdminReindexJob(ctx context.Context, sid string, req map[str
 	// A memory row without an embedding is a gap of its own turn. A changed
 	// embedding model still embeds everything.
 	var gaps *adminVectorGaps
+	vectorGapsError := ""
 	reembedReasons, _ := preIntegrity["reembed_reasons"].([]string)
 	if !dryRun && !force && !reembedNeedsWholeSession(reembedReasons) {
-		if found, gapErr := s.adminVectorGaps(ctx, sid); gapErr == nil {
+		if found, gapErr := s.adminVectorGaps(checkCtx, sid); gapErr == nil {
 			gaps = &found
+		} else {
+			vectorGapsError = gapErr.Error()
 		}
 	}
 	orphanVectorsDeleted := 0
@@ -472,8 +477,10 @@ func (s *Server) runAdminReindexJob(ctx context.Context, sid string, req map[str
 	// A dry run lists what a repair would touch, without changing anything.
 	vectorGapPreview := map[string]any(nil)
 	if dryRun {
-		if found, gapErr := s.adminVectorGaps(ctx, sid); gapErr == nil {
+		if found, gapErr := s.adminVectorGaps(checkCtx, sid); gapErr == nil {
 			vectorGapPreview = found.preview()
+		} else {
+			vectorGapsError = gapErr.Error()
 		}
 	} else if gaps != nil {
 		vectorGapPreview = gaps.preview()
@@ -799,6 +806,7 @@ func (s *Server) runAdminReindexJob(ctx context.Context, sid string, req map[str
 		"vector_gap_repair":           gaps != nil,
 		"orphan_vectors_deleted":      orphanVectorsDeleted,
 		"vector_gaps":                 vectorGapPreview,
+		"vector_gaps_error":           vectorGapsError,
 		"vector_delivery_pending":     vectorReplaysQueued > 0,
 		"post_integrity_status":       postIntegrityStatus,
 		"skipped":                     skipped,
@@ -957,7 +965,7 @@ func (s *Server) adminReindexIntegrityReport(ctx context.Context, sid string, me
 		}
 		if canonicalInventoryAvailable {
 			if lister, ok := s.Vector.(vector.DocumentLister); ok {
-				docs, err := lister.ListDocuments(ctx, sid)
+				docs, err := listSessionVectors(ctx, lister, sid)
 				if err != nil {
 					managedVectorListingError = err.Error()
 				} else {

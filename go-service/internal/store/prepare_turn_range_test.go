@@ -86,8 +86,8 @@ func TestMariaPrepareTurnRangeQueriesBoundHistoryAndKeepExplicitOldRows(t *testi
 		"id", "chat_session_id", "character_name", "appearance_json", "personality_json",
 		"status_json", "relationships_json", "speech_style_json", "field_provenance_json", "turn_index", "created_at", "updated_at",
 	})
-	mock.ExpectQuery(`(?s)FROM character_states state.*COALESCE\(state.turn_index, 0\) < \?.*NOT EXISTS.*character_states newer.*COALESCE\(newer.turn_index, 0\) < \?`).
-		WithArgs("range-session", 451, 451, 451, 451).
+	mock.ExpectQuery(`(?s)PARTITION BY character_name.*FROM character_states.*COALESCE\(turn_index, 0\) < \?.*ranked.recency = 1`).
+		WithArgs("range-session", 451, 451).
 		WillReturnRows(characterRows)
 	expectNoCharacterManualEdits(mock, "range-session", "")
 	if _, err := st.ListCharacterStatesCurrentBefore(ctx, "range-session", 451); err != nil {

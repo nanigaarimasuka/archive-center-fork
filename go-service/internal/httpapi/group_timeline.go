@@ -15,6 +15,7 @@ import (
 func (s *Server) registerTimelineRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /timeline", s.handleTimeline)
 	mux.HandleFunc("GET /timeline-item", s.handleTimelineItem)
+	mux.HandleFunc("GET /timeline/derived-turns", s.handleTimelineDerivedTurns)
 }
 
 // timelineItem is a unified read-only entry for the timeline view.

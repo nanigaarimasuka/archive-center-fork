@@ -1937,7 +1937,7 @@ func TestArchiveCenterJSActiveChatRescanDryRunMarkers(t *testing.T) {
 		"function runActiveChatRecentRebuild",
 		"function computeActiveChatRescanDryRunPlan",
 		"function explorerFetchTimelineItemsForSessionDryRun",
-		"const seenBeforeTurns = new Set()",
+		"/timeline/derived-turns?sessionId=",
 		"function buildActiveChatRescanDryRunRows",
 		"function buildActiveChatRescanPairsFromDbRawFallback",
 		"function isLikelyRisuMemorySummaryRecord",

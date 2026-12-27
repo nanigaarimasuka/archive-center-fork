@@ -39,7 +39,7 @@ func (s *Server) adminVectorGaps(ctx context.Context, sid string) (adminVectorGa
 	if !ok {
 		return gaps, store.ErrNotEnabled
 	}
-	docs, err := lister.ListDocuments(ctx, sid)
+	docs, err := listSessionVectors(ctx, lister, sid)
 	if err != nil {
 		return gaps, err
 	}

@@ -40430,40 +40430,18 @@
     return { items, limited };
   }
 
-  // Pages go from the last turn back; a range reads only the pages that hold it.
-  async function explorerFetchTimelineItemsForSessionDryRun(sessionId, turnRange = null) {
+  // How many memories, evidence rows, relations and episodes each turn has.
+  // Failing is an error: an empty answer would read as "every memory is missing".
+  async function explorerFetchTimelineItemsForSessionDryRun(sessionId) {
     const sid = String(sessionId || "").trim();
-    if (!sid) return { items: [], limited: false };
-
-    const items = [];
-    const fromTurn = Number(turnRange && turnRange.fromTurn) || 0;
-    const toTurn = Number(turnRange && turnRange.toTurn) || 0;
-    let beforeTurn = toTurn > 0 ? toTurn + 1 : 0;
-    let limited = false;
-    const seenBeforeTurns = new Set();
-
-    while (true) {
-      const params = new URLSearchParams();
-      params.set("sessionId", sid);
-      params.set("limit", "200");
-      if (beforeTurn > 0) params.set("beforeTurn", String(beforeTurn));
-      const result = await safeCall(
-        () => bridgeFetch("/timeline?" + params.toString(), { method: "GET", timeoutMs: getRequestTimeoutSettingMs() }),
-        null,
-        "explorerFetchTimelineItemsForSessionDryRun"
-      );
-      if (!result || result.status !== "ok" || !Array.isArray(result.items) || result.items.length === 0) break;
-      items.push(...result.items);
-      const nextBeforeTurn = Number((result.meta || {}).next_before_turn || 0);
-      if (!nextBeforeTurn || nextBeforeTurn <= 0 || nextBeforeTurn <= fromTurn) break;
-      if (seenBeforeTurns.has(nextBeforeTurn) || (beforeTurn > 0 && nextBeforeTurn >= beforeTurn)) {
-        limited = true;
-        break;
-      }
-      seenBeforeTurns.add(nextBeforeTurn);
-      beforeTurn = nextBeforeTurn;
-    }
-    return { items, limited };
+    if (!sid) return { items: [], total: 0, limited: false };
+    const result = await safeCall(
+      () => bridgeFetch("/timeline/derived-turns?sessionId=" + encodeURIComponent(sid), { method: "GET", timeoutMs: getRequestTimeoutSettingMs() }),
+      null,
+      "explorerFetchTimelineItemsForSessionDryRun"
+    );
+    if (!result || result.status !== "ok" || !Array.isArray(result.items)) throw new Error("timeline_derived_turns_unavailable");
+    return { items: result.items, total: Number(result.total || 0), limited: false };
   }
 
   function normalizeActiveChatRescanCompareText(text) {
@@ -40515,9 +40493,10 @@
       const type = String(item && item.type || "").trim().toLowerCase();
       if (isNaN(turnIndex) || turnIndex < 1 || !derivedTypes.has(type)) continue;
       const entry = byTurn.get(turnIndex) || { turnIndex, memory: 0, evidence: 0, kg: 0, episode: 0, episodeRanges: [], derivedTotal: 0 };
-      if (type === "memory") entry.memory += 1;
-      else if (type === "evidence" || type === "direct_evidence") entry.evidence += 1;
-      else if (type === "kg_triple") entry.kg += 1;
+      const count = Number(item.count) || 1;
+      if (type === "memory") entry.memory += count;
+      else if (type === "evidence" || type === "direct_evidence") entry.evidence += count;
+      else if (type === "kg_triple") entry.kg += count;
       else if (type === "episode") {
         entry.episode += 1;
         const fromTurn = parseInt(item && item.from_turn, 10);
@@ -40526,7 +40505,7 @@
           entry.episodeRanges.push(String(fromTurn) + "-" + String(toTurn));
         }
       }
-      entry.derivedTotal += 1;
+      entry.derivedTotal += count;
       byTurn.set(turnIndex, entry);
     }
     return byTurn;
@@ -40657,7 +40636,10 @@
     }
   }
 
-  async function computeActiveChatRescanDryRunPlan(sessionId, hostContext = null, turnRange = null) {
+  // rawOnly compares only the text of the turns: callers that do not ask which
+  // memories or world rules are missing skip those reads.
+  async function computeActiveChatRescanDryRunPlan(sessionId, hostContext = null, options = null) {
+    const rawOnly = !!(options && options.rawOnly);
     const sid = String(sessionId || "").trim();
     if (!sid) throw new Error("missing session id");
     const fixedHostContext = hostContext && typeof hostContext === "object"
@@ -40675,10 +40657,10 @@
     const rawShape = summarizeActiveChatRawMessageShape(resolvedActiveChat.chat, messages);
     const dbResult = await explorerFetchAllChatLogsForSession(sid);
     const dbRows = Array.isArray(dbResult.items) ? dbResult.items : [];
-    const timelineResult = await explorerFetchTimelineItemsForSessionDryRun(sid, turnRange);
+    const timelineResult = rawOnly ? { items: [], total: 0, limited: false } : await explorerFetchTimelineItemsForSessionDryRun(sid);
     let worldRulesResult = { items: [], count: 0, fetched: false };
     try {
-      worldRulesResult = await fetchWorldRules(sid);
+      if (!rawOnly) worldRulesResult = await fetchWorldRules(sid);
     } catch (err) {
       debugLog("active chat rescan world rule count failed:", err && err.message);
     }
@@ -40835,9 +40817,9 @@
     const rows = buildActiveChatRescanDryRunRows(pairs, dbRawMap, derivedMap);
     const rawMissingTurns = rows.filter(row => row.raw_status === "missing").map(row => row.turn_index);
     const rawMismatchTurns = rows.filter(row => row.raw_status === "mismatch_or_partial").map(row => row.turn_index);
-    const derivedMissingTurns = rows.filter(row => row.derived_status === "missing_suspected").map(row => row.turn_index);
+    const derivedMissingTurns = rawOnly ? [] : rows.filter(row => row.derived_status === "missing_suspected").map(row => row.turn_index);
     const worldRuleCount = Number(worldRulesResult && (worldRulesResult.count ?? (Array.isArray(worldRulesResult.items) ? worldRulesResult.items.length : 0)) || 0);
-    const worldRuleMissingTurns = worldRuleCount === 0
+    const worldRuleMissingTurns = !rawOnly && worldRuleCount === 0
       ? rows.filter(row => row.raw_status === "present").map(row => row.turn_index)
       : [];
     const processableTurns = Array.from(new Set(rawMissingTurns.concat(rawMismatchTurns, derivedMissingTurns, worldRuleMissingTurns))).sort((a, b) => a - b);
@@ -40923,7 +40905,7 @@
         assistant_content_issues: plan.assistantContentIssues,
         db_chat_log_rows_checked: plan.dbRows.length,
         db_raw_turns_checked: plan.dbRawMap.size,
-        timeline_items_checked: plan.timelineResult.items.length,
+        timeline_items_checked: Number(plan.timelineResult.total || 0),
         scan_limited: !!plan.timelineResult.limited || !!plan.dbScanLimited,
         raw_missing_count: plan.rawMissingTurns.length,
         raw_mismatch_or_partial_count: plan.rawMismatchTurns.length,
@@ -41199,7 +41181,7 @@
           hostLifecycleObservation: "cold_start_observed",
         });
         await preflightActiveChatBackfillIdentity(sid, { hostContext: normalizeHostContext });
-        const fullPlan = await computeActiveChatRescanDryRunPlan(sid, normalizeHostContext, ranged ? opts : null);
+        const fullPlan = await computeActiveChatRescanDryRunPlan(sid, normalizeHostContext);
         const plan = ranged ? forkNarrowNormalizePlan(fullPlan, opts) : fullPlan;
         if (plan && plan.ok) {
           repairEntries = buildSessionNormalizeRepairEntriesFromDryRunPlan(plan);
@@ -57096,7 +57078,7 @@ button:disabled,input:disabled,select:disabled,textarea:disabled{opacity:.45;cur
   // (fields), and the chat's text of turns not stored yet (unstored), or null
   // when either cannot be read in full.
   async function forkFindReplaceTurnFields(sessionId, hostContext) {
-    const plan = await computeActiveChatRescanDryRunPlan(sessionId, hostContext);
+    const plan = await computeActiveChatRescanDryRunPlan(sessionId, hostContext, { rawOnly: true });
     if (!plan || !plan.ok) return null;
     const logs = await explorerFetchAllChatLogsForSession(sessionId);
     if (!logs || logs.limited) return null;
@@ -57419,7 +57401,7 @@ button:disabled,input:disabled,select:disabled,textarea:disabled{opacity:.45;cur
     }
     let plan = null;
     try {
-      plan = await computeActiveChatRescanDryRunPlan(sid, hostContext);
+      plan = await computeActiveChatRescanDryRunPlan(sid, hostContext, { rawOnly: true });
     } catch (err) {
       report(tf("findReplace.textOnlyFailed", { detail: err && err.message ? err.message : String(err) }), true);
       return;
@@ -57918,7 +57900,7 @@ button:disabled,input:disabled,select:disabled,textarea:disabled{opacity:.45;cur
             result.rollbackFromTurn = Number(decision.from_turn);
           }
         }
-        const plan = await computeActiveChatRescanDryRunPlan(sid, hostContext);
+        const plan = await computeActiveChatRescanDryRunPlan(sid, hostContext, { rawOnly: true });
         if (plan && plan.ok) {
           result.missingTurns = plan.rawMissingTurns;
           result.editedTurns = buildSessionNormalizeEditedTurnsFromDryRunPlan(plan);
@@ -57940,7 +57922,7 @@ button:disabled,input:disabled,select:disabled,textarea:disabled{opacity:.45;cur
       if (reindex && reindex.status === "ok") {
         const gaps = reindex.vector_gaps && typeof reindex.vector_gaps === "object" ? reindex.vector_gaps : {};
         const integrity = reindex.pre_reindex_integrity && typeof reindex.pre_reindex_integrity === "object" ? reindex.pre_reindex_integrity : {};
-        result.vectorChecked = true;
+        result.vectorChecked = !reindex.vector_gaps_error;
         result.vectorMissing = Number(gaps.missing_count || 0);
         result.vectorOrphans = Number(gaps.orphan_count || 0);
         result.vectorReembed = Array.isArray(integrity.reembed_reasons) && integrity.reembed_reasons.length > 0;
@@ -58124,7 +58106,8 @@ button:disabled,input:disabled,select:disabled,textarea:disabled{opacity:.45;cur
       return '<div class="mo-reindex-row" style="font-size:11px;color:#a0a0b0">' + escapeAttr(note) + '</div>';
     }).join("");
     if (rows.length === 0 && summaryRows.length === 0) {
-      return '<div class="mo-reindex-row" style="font-size:11px;color:#4ade80">✓ ' + escapeAttr(t("sessionDiagnose.clean")) + '</div>' + notesHtml +
+      // Unchecked vectors may still need fixing, so only the note is shown.
+      return (r.vectorChecked ? '<div class="mo-reindex-row" style="font-size:11px;color:#4ade80">✓ ' + escapeAttr(t("sessionDiagnose.clean")) + '</div>' : "") + notesHtml +
         forkExtraHtml;
     }
     return rows.map(function(row) {
@@ -59102,7 +59085,7 @@ button:disabled,input:disabled,select:disabled,textarea:disabled{opacity:.45;cur
     }
     let plan = null;
     try {
-      plan = await computeActiveChatRescanDryRunPlan(sid, hostContext);
+      plan = await computeActiveChatRescanDryRunPlan(sid, hostContext, { rawOnly: true });
     } catch (err) {
       plan = { ok: false, error: err && err.message ? err.message : String(err || "") };
     }

@@ -1066,7 +1066,7 @@ func TestMariaDBListWorldRulesReadsOnlyLatestTurnVersion(t *testing.T) {
 
 	m := &mariadbStore{db: db}
 	now := time.Date(2026, 8, 8, 15, 10, 0, 0, time.UTC)
-	mock.ExpectQuery("FROM world_rules AS current_rule .*ORDER BY COALESCE\\(candidate.source_turn, 0\\) DESC, candidate.id DESC").
+	mock.ExpectQuery("(?s)PARTITION BY scope, `key`, scope_name.*ORDER BY COALESCE\\(source_turn, 0\\) DESC, id DESC.*FROM world_rules.*ranked.recency = 1").
 		WithArgs("sess-world").
 		WillReturnRows(sqlmock.NewRows([]string{
 			"id", "chat_session_id", "scope", "scope_name", "category", "key", "value_json", "genre", "source_turn",

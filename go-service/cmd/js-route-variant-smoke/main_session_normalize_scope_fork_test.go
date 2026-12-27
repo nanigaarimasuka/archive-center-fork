@@ -71,7 +71,7 @@ process.stdout.write("ok");
 	normalize := extractJSFunctionBlockForTest(t, src, "async function normalizeSession(sessionId, maxItems, options = {})")
 	for _, required := range []string{
 		"if (!ranged) await reconcileRollbackFromHostSignal(",
-		"computeActiveChatRescanDryRunPlan(sid, normalizeHostContext, ranged ? opts : null)",
+		"computeActiveChatRescanDryRunPlan(sid, normalizeHostContext)",
 		"if (ranged) editsCovered = false;",
 		"from_turn: Number(opts.fromTurn) || 0, to_turn: Number(opts.toTurn) || 0",
 		"redo_turns: true",
@@ -83,52 +83,41 @@ process.stdout.write("ok");
 	}
 }
 
-// Reading what every turn has took a minute and a half in a long session, so a
-// range must not read the pages outside it.
-func TestNormalizeRangeReadsOnlyItsTimelinePages(t *testing.T) {
+// The plan learns which turns have memories in one request, and a failed
+// request is an error instead of "every memory is missing".
+func TestRescanPlanReadsDerivedTurnsOnce(t *testing.T) {
 	nodePath, err := exec.LookPath("node")
 	if err != nil {
-		t.Skip("node is required for the timeline range fixture")
+		t.Skip("node is required for the derived turns fixture")
 	}
 	src := readArchiveCenterJS(t)
-	if !strings.Contains(extractArchiveCenterJSAsyncFunction(t, src, "computeActiveChatRescanDryRunPlan"), "explorerFetchTimelineItemsForSessionDryRun(sid, turnRange)") {
-		t.Fatal("the plan does not pass its range to the timeline")
+	plan := extractArchiveCenterJSAsyncFunction(t, src, "computeActiveChatRescanDryRunPlan")
+	for _, marker := range []string{"rawOnly ? { items: [], total: 0, limited: false } : await explorerFetchTimelineItemsForSessionDryRun(sid)", "if (!rawOnly) worldRulesResult = await fetchWorldRules(sid)", "derivedMissingTurns = rawOnly ? [] :"} {
+		if !strings.Contains(plan, marker) {
+			t.Fatalf("the plan lacks %q", marker)
+		}
+	}
+	if !strings.Contains(extractArchiveCenterJSAsyncFunction(t, src, "diagnoseSession"), "computeActiveChatRescanDryRunPlan(sid, hostContext, { rawOnly: true })") {
+		t.Fatal("diagnose still reads what it does not show")
 	}
 	script := `
 function assert(condition, message) { if (!condition) throw new Error(message); }
 function getRequestTimeoutSettingMs() { return 1000; }
-async function safeCall(fn) { return fn(); }
-const last = 1000, pageTurns = 10;
-let requests = 0;
-async function bridgeFetch(path) {
-  requests++;
-  const before = Number(new URLSearchParams(path.split("?")[1]).get("beforeTurn")) || last + 1;
-  const items = [];
-  for (let turn = Math.min(before - 1, last); turn >= 1 && items.length < pageTurns; turn--) items.push({ turn_index: turn, type: "memory" });
-  const lowest = items.length ? items[items.length - 1].turn_index : 0;
-  return { status: "ok", items, meta: { next_before_turn: lowest > 1 ? lowest : 0 } };
-}
+async function safeCall(fn, fallback) { try { return await fn(); } catch (err) { return fallback; } }
+const paths = [];
+let answer = async () => ({ status: "ok", total: 3, items: [{ type: "memory", turn_index: 1, count: 3 }] });
+async function bridgeFetch(path) { paths.push(path); return answer(); }
 ` + extractArchiveCenterJSAsyncFunction(t, src, "explorerFetchTimelineItemsForSessionDryRun") + `
 (async () => {
-  const run = async range => {
-    requests = 0;
-    const result = await explorerFetchTimelineItemsForSessionDryRun("sid", range);
-    assert(!result.limited, "limited");
-    return new Set(result.items.map(item => item.turn_index));
-  };
-  const check = async (range, from, to, most) => {
-    const turns = await run(range);
-    for (let turn = from; turn <= to; turn++) assert(turns.has(turn), JSON.stringify(range) + " misses " + turn);
-    assert(requests <= most, JSON.stringify(range) + " took " + requests + " requests");
-  };
-  await check({ fromTurn: 500, toTurn: 505 }, 500, 505, 1);
-  await check({ fromTurn: 500, toTurn: 500 }, 500, 500, 1);
-  await check({ fromTurn: 491, toTurn: 510 }, 491, 510, 2);
-  await check({ fromTurn: 995, toTurn: 0 }, 995, 1000, 1);
-  await check({ fromTurn: 1, toTurn: 12 }, 1, 12, 2);
-  await check({ fromTurn: 0, toTurn: 12 }, 1, 12, 2);
-  await check({ fromTurn: 990, toTurn: 5000 }, 990, 1000, 2);
-  await check(null, 1, 1000, 100);
+  const result = await explorerFetchTimelineItemsForSessionDryRun("a b");
+  assert(result.total === 3 && result.items.length === 1, JSON.stringify(result));
+  assert(JSON.stringify(paths) === JSON.stringify(["/timeline/derived-turns?sessionId=a%20b"]), JSON.stringify(paths));
+  for (const bad of [async () => null, async () => ({ status: "error" }), async () => { throw new Error("timeout"); }]) {
+    answer = bad;
+    let failed = false;
+    try { await explorerFetchTimelineItemsForSessionDryRun("sid"); } catch (err) { failed = true; }
+    assert(failed, "a failed read passed as an empty one");
+  }
   process.stdout.write("ok");
 })().catch(err => { console.error(err.message); process.exit(1); });
 `
@@ -136,7 +125,7 @@ async function bridgeFetch(path) {
 	cmd.Stdin = strings.NewReader(script)
 	out, err := cmd.CombinedOutput()
 	if err != nil || strings.TrimSpace(string(out)) != "ok" {
-		t.Fatalf("timeline range fixture failed: %v\n%s", err, out)
+		t.Fatalf("derived turns fixture failed: %v\n%s", err, out)
 	}
 }
 

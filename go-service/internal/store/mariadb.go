@@ -381,13 +381,7 @@ func mariaListStorylines(ctx context.Context, q mariaQueryer, chatSessionID stri
 }
 
 func mariaListCharacterStates(ctx context.Context, q mariaQueryer, chatSessionID string) ([]CharacterState, error) {
-	rows, err := q.QueryContext(ctx, `
-		SELECT id, chat_session_id, character_name, appearance_json, personality_json, status_json,
-			   relationships_json, speech_style_json, field_provenance_json, turn_index, created_at, updated_at
-		FROM character_states
-		WHERE chat_session_id = ?
-		ORDER BY turn_index DESC, id DESC
-	`, chatSessionID)
+	rows, err := q.QueryContext(ctx, latestCharacterStatesSQL, chatSessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -471,23 +465,7 @@ func mariaListCharacterStateHistory(ctx context.Context, q mariaQueryer, chatSes
 }
 
 func mariaListWorldRules(ctx context.Context, q mariaQueryer, chatSessionID string) ([]WorldRule, error) {
-	rows, err := q.QueryContext(ctx, `
-		SELECT id, chat_session_id, scope, scope_name, category, `+"`key`"+`, value_json, genre, source_turn,
-			   pinned, suppressed, user_corrected, created_at, updated_at
-		FROM world_rules AS current_rule
-		WHERE current_rule.chat_session_id = ?
-		  AND current_rule.id = (
-			SELECT candidate.id
-			FROM world_rules AS candidate
-			WHERE candidate.chat_session_id = current_rule.chat_session_id
-			  AND candidate.scope = current_rule.scope
-			  AND candidate.`+"`key`"+` = current_rule.`+"`key`"+`
-			  AND candidate.scope_name <=> current_rule.scope_name
-			ORDER BY COALESCE(candidate.source_turn, 0) DESC, candidate.id DESC
-			LIMIT 1
-		  )
-		ORDER BY current_rule.scope, current_rule.category, current_rule.`+"`key`"+`
-	`, chatSessionID)
+	rows, err := q.QueryContext(ctx, latestWorldRulesSQL(""), chatSessionID)
 	if err != nil {
 		return nil, err
 	}

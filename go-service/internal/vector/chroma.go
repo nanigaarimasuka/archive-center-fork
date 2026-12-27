@@ -386,36 +386,53 @@ func (s *chromaStore) GetDocuments(ctx context.Context, ids []string) ([]VectorD
 	return docs, nil
 }
 
+// chromaListPageSize is how many documents ListDocuments asks for at once.
+const chromaListPageSize = 10000
+
 func (s *chromaStore) ListDocuments(ctx context.Context, sessionID string) ([]VectorDocument, error) {
 	ref, err := s.ensureCollection(ctx)
 	if err != nil {
 		return nil, err
 	}
-	body := map[string]any{
-		"include": []string{"metadatas", "documents"},
-	}
-	if sessionID = strings.TrimSpace(sessionID); sessionID != "" {
-		body["where"] = map[string]any{"chat_session_id": sessionID}
-	}
-	var out struct {
-		IDs       []string         `json:"ids"`
-		Documents []string         `json:"documents"`
-		Metadatas []map[string]any `json:"metadatas"`
-	}
-	if _, err := s.doJSON(ctx, http.MethodPost, s.collectionOperationPath(ref, "get"), body, &out, http.StatusOK); err != nil {
-		return nil, err
-	}
-	docs := make([]VectorDocument, 0, len(out.IDs))
-	for i, id := range out.IDs {
-		meta := map[string]any{}
-		if i < len(out.Metadatas) && out.Metadatas[i] != nil {
-			meta = out.Metadatas[i]
+	// Chroma binds one SQL variable per listed document and SQLite allows
+	// 32766 of them, so a long session has to be read in pages.
+	docs := []VectorDocument{}
+	seen := map[string]bool{}
+	for offset := 0; ; offset += chromaListPageSize {
+		body := map[string]any{
+			"include": []string{"metadatas", "documents"},
+			"limit":   chromaListPageSize,
+			"offset":  offset,
 		}
-		text := ""
-		if i < len(out.Documents) {
-			text = out.Documents[i]
+		if sessionID = strings.TrimSpace(sessionID); sessionID != "" {
+			body["where"] = map[string]any{"chat_session_id": sessionID}
 		}
-		docs = append(docs, vectorDocumentFromChroma(id, text, meta))
+		var out struct {
+			IDs       []string         `json:"ids"`
+			Documents []string         `json:"documents"`
+			Metadatas []map[string]any `json:"metadatas"`
+		}
+		if _, err := s.doJSON(ctx, http.MethodPost, s.collectionOperationPath(ref, "get"), body, &out, http.StatusOK); err != nil {
+			return nil, err
+		}
+		for i, id := range out.IDs {
+			if seen[id] {
+				continue
+			}
+			seen[id] = true
+			meta := map[string]any{}
+			if i < len(out.Metadatas) && out.Metadatas[i] != nil {
+				meta = out.Metadatas[i]
+			}
+			text := ""
+			if i < len(out.Documents) {
+				text = out.Documents[i]
+			}
+			docs = append(docs, vectorDocumentFromChroma(id, text, meta))
+		}
+		if len(out.IDs) < chromaListPageSize {
+			break
+		}
 	}
 	return docs, nil
 }

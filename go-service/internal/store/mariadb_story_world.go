@@ -352,23 +352,7 @@ func (m *mariadbStore) ListWorldRules(ctx context.Context, chatSessionID string)
 	if err := m.ensureDB(); err != nil {
 		return nil, err
 	}
-	rows, err := m.db.QueryContext(ctx, `
-		SELECT id, chat_session_id, scope, scope_name, category, `+"`key`"+`, value_json, genre, source_turn,
-			   pinned, suppressed, user_corrected, created_at, updated_at
-		FROM world_rules AS current_rule
-		WHERE current_rule.chat_session_id = ?
-		  AND current_rule.id = (
-			SELECT candidate.id
-			FROM world_rules AS candidate
-			WHERE candidate.chat_session_id = current_rule.chat_session_id
-			  AND candidate.scope = current_rule.scope
-			  AND candidate.`+"`key`"+` = current_rule.`+"`key`"+`
-			  AND candidate.scope_name <=> current_rule.scope_name
-			ORDER BY COALESCE(candidate.source_turn, 0) DESC, candidate.id DESC
-			LIMIT 1
-		  )
-		ORDER BY current_rule.scope, current_rule.category, current_rule.`+"`key`"+`
-	`, chatSessionID)
+	rows, err := m.db.QueryContext(ctx, latestWorldRulesSQL(""), chatSessionID)
 	if err != nil {
 		return nil, err
 	}
@@ -419,24 +403,7 @@ func (m *mariadbStore) ListInheritedWorldRules(ctx context.Context, chatSessionI
 		chainOrder[scope] = i
 	}
 
-	query := `
-		SELECT id, chat_session_id, scope, scope_name, category, ` + "`key`" + `, value_json, genre, source_turn,
-			   pinned, suppressed, user_corrected, created_at, updated_at
-		FROM world_rules AS current_rule
-		WHERE current_rule.chat_session_id = ?
-		  AND current_rule.id = (
-			SELECT candidate.id
-			FROM world_rules AS candidate
-			WHERE candidate.chat_session_id = current_rule.chat_session_id
-			  AND candidate.scope = current_rule.scope
-			  AND candidate.` + "`key`" + ` = current_rule.` + "`key`" + `
-			  AND candidate.scope_name <=> current_rule.scope_name
-			ORDER BY COALESCE(candidate.source_turn, 0) DESC, candidate.id DESC
-			LIMIT 1
-		  )
-		  AND current_rule.suppressed = FALSE
-		ORDER BY current_rule.scope, current_rule.category, current_rule.` + "`key`" + `
-	`
+	query := latestWorldRulesSQL(" AND current_rule.suppressed = FALSE")
 	rows, err := m.db.QueryContext(ctx, query, chatSessionID)
 	if err != nil {
 		return nil, err

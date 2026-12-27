@@ -86,6 +86,11 @@ async function bridgeFetch(path, options) {
   assert(JSON.stringify(requests) === JSON.stringify(["/admin/reindex"]), "a closed chat was compared with Risu: " + JSON.stringify(requests));
   const clean = renderSessionDiagnoseHtml(_sessionDiagnoseState, "other");
   assert(clean.includes("sessionDiagnose.clean") && clean.includes("sessionDiagnose.notLive"), "clean result: " + clean);
+
+  bridgeFetch = async function() { return {status: "ok", vector_gaps: null, vector_gaps_error: "too many SQL variables", pre_reindex_integrity: {}}; };
+  assert(await diagnoseSession("other") === true, "diagnose without a vector listing failed");
+  const unchecked = renderSessionDiagnoseHtml(_sessionDiagnoseState, "other");
+  assert(unchecked.includes("sessionDiagnose.vectorUnchecked") && !unchecked.includes("sessionDiagnose.clean"), "unchecked vectors read as clean: " + unchecked);
   process.stdout.write("ok");
 })().catch(function(err) {
   console.error(err && err.stack || err);
