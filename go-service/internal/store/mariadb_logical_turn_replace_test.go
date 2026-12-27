@@ -267,7 +267,7 @@ func TestMariaDBRollbackCanonicalTailIsAtomicAndIdempotent(t *testing.T) {
 			WithArgs("session-1", 4).
 			WillReturnRows(sqlmock.NewRows([]string{"source_revision"}))
 		expectCanonicalTailCleanup44(mock, "session-1", 4, false, true, 0)
-		mock.ExpectExec("(?s)INSERT INTO status_current_values.*JOIN memory_source_revisions source_revision.*source_revision.lifecycle_state = 'active'.*NOT EXISTS").
+		mock.ExpectExec("(?s)INSERT INTO status_current_values.*JOIN memory_source_revisions source_revision.*source_revision.lifecycle_state = 'active'.*recency = 1").
 			WithArgs("session-1").
 			WillReturnResult(sqlmock.NewResult(0, 0))
 		expectNarrativePendingSnapshots46(mock, "session-1")

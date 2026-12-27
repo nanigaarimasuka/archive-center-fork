@@ -916,120 +916,21 @@ func anySlice(value any) []any {
 // from surviving accepted source history. It runs inside the same transaction
 // that removes the canonical tail, so readers never observe a stale projection.
 func restoreActiveStatusCurrentValuesTx(ctx context.Context, tx *sql.Tx, chatSessionID string) error {
-	_, err := tx.ExecContext(ctx, `
-		INSERT INTO status_current_values (
-			chat_session_id, registry_id, status_key, owner_scope, owner_id,
-			owner_label, value_kind, value_json, evidence_json, source_turn,
-			write_state, created_at, updated_at
-		)
-		SELECT event.chat_session_id, event.registry_id, event.status_key,
-		       event.owner_scope, event.owner_id,
-		       COALESCE(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(event.new_value_json, '$.subject_label')), ''), registry.label),
-		       registry.value_kind, event.new_value_json, event.evidence_json,
-		       event.source_turn, 'current', event.created_at, CURRENT_TIMESTAMP(3)
-		FROM status_change_events event
-		JOIN status_schema_registry registry ON registry.id = event.registry_id
-		LEFT JOIN memory_source_revisions source_revision
-		  ON source_revision.chat_session_id = event.chat_session_id
-		 AND source_revision.source_revision = JSON_UNQUOTE(JSON_EXTRACT(event.evidence_json, '$.source_revision'))
-		 AND source_revision.lifecycle_state = 'active'
-		WHERE event.chat_session_id = ?
-		  AND `+statusProjectionSourceSQL("event", "source_revision")+`
-		  AND event.new_value_json IS NOT NULL
-		  AND JSON_UNQUOTE(JSON_EXTRACT(event.evidence_json, '$.current_projection')) = 'true'
-		  AND COALESCE(JSON_UNQUOTE(JSON_EXTRACT(event.evidence_json, '$.projection_action')), '') <> 'remove'
-		  AND NOT EXISTS (
-			SELECT 1
-			FROM status_change_events newer
-			LEFT JOIN memory_source_revisions newer_source
-			  ON newer_source.chat_session_id = newer.chat_session_id
-			 AND newer_source.source_revision = JSON_UNQUOTE(JSON_EXTRACT(newer.evidence_json, '$.source_revision'))
-			 AND newer_source.lifecycle_state = 'active'
-			WHERE newer.chat_session_id = event.chat_session_id
-			  AND `+statusProjectionSourceSQL("newer", "newer_source")+`
-			  AND newer.status_key = event.status_key
-			  AND newer.owner_scope = event.owner_scope
-			  AND newer.owner_id = event.owner_id
-			  AND JSON_UNQUOTE(JSON_EXTRACT(newer.evidence_json, '$.current_projection')) = 'true'
-			  AND (`+statusObservationTurnSQL("newer")+` > `+statusObservationTurnSQL("event")+` OR (`+statusObservationTurnSQL("newer")+` = `+statusObservationTurnSQL("event")+` AND newer.id > event.id))
-		  )
-		ON DUPLICATE KEY UPDATE
-			owner_label = VALUES(owner_label), value_kind = VALUES(value_kind),
-			value_json = VALUES(value_json), evidence_json = VALUES(evidence_json),
-			source_turn = VALUES(source_turn), write_state = 'current',
-			updated_at = CURRENT_TIMESTAMP(3)
-	`, chatSessionID)
-	if err != nil {
+	if _, err := tx.ExecContext(ctx, restoreStatusCurrentValuesSQL(), chatSessionID); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `
-		DELETE current_value FROM status_current_values current_value
-		WHERE current_value.chat_session_id = ? AND EXISTS (
-			SELECT 1 FROM status_change_events event
-			LEFT JOIN memory_source_revisions source_revision
-			  ON source_revision.chat_session_id = event.chat_session_id
-			 AND source_revision.source_revision = JSON_UNQUOTE(JSON_EXTRACT(event.evidence_json, '$.source_revision'))
-			WHERE event.chat_session_id = current_value.chat_session_id
-			  AND event.status_key = current_value.status_key AND event.owner_scope = current_value.owner_scope AND event.owner_id = current_value.owner_id
-			  AND `+statusProjectionSourceSQL("event", "source_revision")+`
-			  AND JSON_UNQUOTE(JSON_EXTRACT(event.evidence_json, '$.current_projection')) = 'true'
-			  AND JSON_UNQUOTE(JSON_EXTRACT(event.evidence_json, '$.projection_action')) = 'remove'
-			  AND NOT EXISTS (
-				SELECT 1 FROM status_change_events newer
-				LEFT JOIN memory_source_revisions newer_source
-				  ON newer_source.chat_session_id = newer.chat_session_id
-				 AND newer_source.source_revision = JSON_UNQUOTE(JSON_EXTRACT(newer.evidence_json, '$.source_revision'))
-				WHERE newer.chat_session_id = event.chat_session_id AND newer.status_key = event.status_key
-				  AND newer.owner_scope = event.owner_scope AND newer.owner_id = event.owner_id
-				  AND `+statusProjectionSourceSQL("newer", "newer_source")+`
-				  AND JSON_UNQUOTE(JSON_EXTRACT(newer.evidence_json, '$.current_projection')) = 'true'
-				  AND (`+statusObservationTurnSQL("newer")+` > `+statusObservationTurnSQL("event")+` OR (`+statusObservationTurnSQL("newer")+` = `+statusObservationTurnSQL("event")+` AND newer.id > event.id))
-			  )
-		)
-	`, chatSessionID); err != nil {
+	if _, err := tx.ExecContext(ctx, deleteRemovedStatusCurrentValuesSQL(), chatSessionID); err != nil {
 		return err
 	}
-	rows, err := tx.QueryContext(ctx, `
-		SELECT current_value.value_json
-		FROM status_current_values current_value
-		LEFT JOIN memory_source_revisions source_revision
-		  ON source_revision.chat_session_id = current_value.chat_session_id
-		 AND source_revision.source_revision = JSON_UNQUOTE(JSON_EXTRACT(current_value.evidence_json, '$.source_revision'))
-		 AND source_revision.lifecycle_state = 'active'
-		WHERE current_value.chat_session_id = ?
-		  AND `+statusProjectionSourceSQL("current_value", "source_revision")+`
-		  AND current_value.status_key = 'narrative_state'
-		  AND current_value.write_state = 'current'
-		  AND JSON_EXTRACT(current_value.value_json, '$.pending_thread') IS NOT NULL
-		UNION ALL
-		SELECT event.new_value_json FROM status_change_events event
-		LEFT JOIN memory_source_revisions source_revision
-		  ON source_revision.chat_session_id = event.chat_session_id
-		 AND source_revision.source_revision = JSON_UNQUOTE(JSON_EXTRACT(event.evidence_json, '$.source_revision'))
-		WHERE event.chat_session_id = ? AND event.status_key = 'narrative_state'
-		  AND `+statusProjectionSourceSQL("event", "source_revision")+`
-		  AND JSON_UNQUOTE(JSON_EXTRACT(event.evidence_json, '$.current_projection')) = 'true'
-		  AND JSON_UNQUOTE(JSON_EXTRACT(event.evidence_json, '$.projection_action')) = 'remove'
-		  AND JSON_EXTRACT(event.new_value_json, '$.pending_thread') IS NOT NULL
-		  AND NOT EXISTS (
-			SELECT 1 FROM status_change_events newer
-			LEFT JOIN memory_source_revisions newer_source
-			  ON newer_source.chat_session_id = newer.chat_session_id
-			 AND newer_source.source_revision = JSON_UNQUOTE(JSON_EXTRACT(newer.evidence_json, '$.source_revision'))
-			WHERE newer.chat_session_id = event.chat_session_id AND newer.status_key = event.status_key
-			  AND newer.owner_scope = event.owner_scope AND newer.owner_id = event.owner_id
-			  AND `+statusProjectionSourceSQL("newer", "newer_source")+`
-			  AND JSON_UNQUOTE(JSON_EXTRACT(newer.evidence_json, '$.current_projection')) = 'true'
-			  AND (`+statusObservationTurnSQL("newer")+` > `+statusObservationTurnSQL("event")+` OR (`+statusObservationTurnSQL("newer")+` = `+statusObservationTurnSQL("event")+` AND newer.id > event.id))
-		  )
-	`, chatSessionID, chatSessionID)
+	rows, err := tx.QueryContext(ctx, narrativePendingSnapshotsSQL(), chatSessionID, chatSessionID)
 	if err != nil {
 		return err
 	}
 	var snapshots []string
 	for rows.Next() {
 		var snapshot string
-		if err := rows.Scan(&snapshot); err != nil {
+		var removed, rowID int64
+		if err := rows.Scan(&snapshot, &removed, &rowID); err != nil {
 			rows.Close()
 			return err
 		}

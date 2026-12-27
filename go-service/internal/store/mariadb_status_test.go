@@ -28,9 +28,9 @@ var reversibleStatusEventColumns = []string{
 
 func expectNarrativePendingSnapshots46(mock sqlmock.Sqlmock, sid string, snapshots ...string) {
 	mock.ExpectExec("(?s)DELETE current_value FROM status_current_values.*projection_action.*remove").WithArgs(sid).WillReturnResult(sqlmock.NewResult(0, 0))
-	rows := sqlmock.NewRows([]string{"value_json"})
-	for _, snapshot := range snapshots {
-		rows.AddRow(snapshot)
+	rows := sqlmock.NewRows([]string{"value_json", "removed", "row_id"})
+	for i, snapshot := range snapshots {
+		rows.AddRow(snapshot, 0, i+1)
 	}
 	mock.ExpectQuery("(?s)SELECT current_value.value_json.*JOIN memory_source_revisions source_revision.*source_revision.chat_session_id = current_value.chat_session_id.*source_revision.lifecycle_state = 'active'.*current_value.chat_session_id = \\?.*current_value.status_key = 'narrative_state'.*pending_thread").
 		WithArgs(sid, sid).WillReturnRows(rows)
@@ -107,7 +107,7 @@ func TestMariaDBNarrativePendingRollbackRestoresSurvivingOccurrence46(t *testing
 	mock.ExpectQuery("SELECT turn_index FROM chat_logs").WithArgs(p.ChatSessionID).WillReturnRows(sqlmock.NewRows([]string{"turn_index"}).AddRow(5))
 	mock.ExpectQuery("SELECT source_revision").WithArgs(p.ChatSessionID, 5).WillReturnRows(sqlmock.NewRows([]string{"source_revision"}))
 	expectCanonicalTailCleanup44(mock, p.ChatSessionID, 5, false, true, 1)
-	mock.ExpectExec("(?s)INSERT INTO status_current_values.*source_revision.lifecycle_state = 'active'.*NOT EXISTS").WithArgs(p.ChatSessionID).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec("(?s)INSERT INTO status_current_values.*source_revision.lifecycle_state = 'active'.*recency = 1").WithArgs(p.ChatSessionID).WillReturnResult(sqlmock.NewResult(0, 1))
 	expectNarrativePendingSnapshots46(mock, p.ChatSessionID, narrativePendingSnapshot46(t, p))
 	mock.ExpectQuery("SELECT id FROM pending_threads").WithArgs(p.ChatSessionID, p.ThreadKey).WillReturnError(sql.ErrNoRows)
 	mock.ExpectExec("INSERT INTO pending_threads").WithArgs(p.ChatSessionID, p.ThreadKey, p.Description, "open", p.CreatedTurn, 0, p.SourceTurn, 0, p.HookType, p.HookMetadataJSON, false, false, false, p.CreatedAt, p.UpdatedAt).WillReturnResult(sqlmock.NewResult(99, 1))
