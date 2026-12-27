@@ -20,6 +20,7 @@ import (
 // registerHealthRoutes mounts health, readiness, and static probe endpoints.
 func (s *Server) registerHealthRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /health", s.handleHealth)
+	mux.HandleFunc("GET /upstream-failures", s.handleUpstreamFailures)
 	mux.HandleFunc("GET /ready", s.handleReady)
 	mux.HandleFunc("GET /version", s.handleVersion)
 	mux.HandleFunc("GET /wakeup", s.handleWakeup)

@@ -1,8 +1,8 @@
 //@name Archive Center Fork
-//@display-name Archive Center Fork 4.9.0.25
+//@display-name Archive Center Fork 4.9.0.27
 //@author memory-scaffold
 //@api 3.0
-//@version 4.9.0.25
+//@version 4.9.0.27
 //@update-url https://raw.githubusercontent.com/nanigaarimasuka/archive-center-fork/custom/release/Archive%20Center.js
 
 // ════════════════════════════════════════════════════════════════
@@ -39,7 +39,7 @@
   const LOG_PREFIX = "[MemOrch]";
   // The upstream release this fork is based on, then the fork revision.
   // Risu offers an update when the @version above grows.
-  const VERSION = "4.9.0.25";
+  const VERSION = "4.9.0.27";
   const BUILD_ID = VERSION;
   const BUILD_CHANNEL = "stable";
   const BUILD_TIME = "2026-09-27 KST";
@@ -1367,6 +1367,11 @@
       "turn_hud.error.host_generation": "본문 요청 오류가 표시되었습니다.",
       "turn_hud.error.host_generation_stopped": "출력이 중단되었습니다.",
       "turn_hud.tap_to_dismiss": "눌러서 닫기",
+      "upstreamFailure.llm": "LLM 호출이 계속 실패하고 있습니다",
+      "upstreamFailure.embedding": "임베딩 호출이 계속 실패하고 있습니다",
+      "upstreamFailure.count": "연속 {count}번 실패",
+      "upstreamFailure.since": "{time}부터",
+      "upstreamFailure.effectEmbedding": "새 기억이 검색용 벡터 없이 저장됩니다. 고친 뒤 ‘벡터만 정상화’로 채울 수 있습니다.",
       "turn_hud.retryable": "다시 시도할 수 있음",
       "turn_hud.not_retryable": "자동 재시도 불가",
       "turn_hud.elapsed_seconds": "{n}초",
@@ -2949,6 +2954,11 @@
       "turn_hud.error.host_generation": "The host reported a response error.",
       "turn_hud.error.host_generation_stopped": "Response generation stopped.",
       "turn_hud.tap_to_dismiss": "Tap to dismiss",
+      "upstreamFailure.llm": "LLM calls keep failing",
+      "upstreamFailure.embedding": "Embedding calls keep failing",
+      "upstreamFailure.count": "{count} failures in a row",
+      "upstreamFailure.since": "since {time}",
+      "upstreamFailure.effectEmbedding": "New memories are saved without search vectors. Once fixed, “Normalize vectors only” fills them in.",
       "turn_hud.retryable": "Retry is available",
       "turn_hud.not_retryable": "Automatic retry unavailable",
       "turn_hud.elapsed_seconds": "{n}s",
@@ -4529,6 +4539,11 @@
       "turn_hud.error.host_generation": "本文リクエストのエラーが表示されました。",
       "turn_hud.error.host_generation_stopped": "応答の生成が中断されました。",
       "turn_hud.tap_to_dismiss": "タップして閉じる",
+      "upstreamFailure.llm": "LLMの呼び出しが失敗し続けています",
+      "upstreamFailure.embedding": "埋め込みの呼び出しが失敗し続けています",
+      "upstreamFailure.count": "{count}回連続で失敗",
+      "upstreamFailure.since": "{time}から",
+      "upstreamFailure.effectEmbedding": "新しい記憶は検索用ベクトルなしで保存されます。直したあと「ベクトルだけ正常化」で補えます。",
       "turn_hud.retryable": "再試行できます",
       "turn_hud.not_retryable": "自動再試行はできません",
       "turn_hud.elapsed_seconds": "{n}秒",
@@ -6203,6 +6218,7 @@
     }
     _memoryTransportBodyInterceptorRegistration = null;
     try {
+      if (typeof forkPaintUpstreamFailures === "function") await forkPaintUpstreamFailures([]);
       await unloadTurnWorkflowHUD();
     } catch (err) {
       debugLog("[unload] turn workflow HUD cleanup failed:", err && err.message);
@@ -15680,6 +15696,8 @@
       return null;
     } finally {
       if (timeoutTimer !== null) clearTimeout(timeoutTimer);
+      // Fork hook; test fixtures that lift this function alone run without it.
+      if (typeof forkAfterBridgeFetch === "function") forkAfterBridgeFetch(path);
     }
   }
 
@@ -40412,12 +40430,15 @@
     return { items, limited };
   }
 
-  async function explorerFetchTimelineItemsForSessionDryRun(sessionId) {
+  // Pages go from the last turn back; a range reads only the pages that hold it.
+  async function explorerFetchTimelineItemsForSessionDryRun(sessionId, turnRange = null) {
     const sid = String(sessionId || "").trim();
     if (!sid) return { items: [], limited: false };
 
     const items = [];
-    let beforeTurn = 0;
+    const fromTurn = Number(turnRange && turnRange.fromTurn) || 0;
+    const toTurn = Number(turnRange && turnRange.toTurn) || 0;
+    let beforeTurn = toTurn > 0 ? toTurn + 1 : 0;
     let limited = false;
     const seenBeforeTurns = new Set();
 
@@ -40434,7 +40455,7 @@
       if (!result || result.status !== "ok" || !Array.isArray(result.items) || result.items.length === 0) break;
       items.push(...result.items);
       const nextBeforeTurn = Number((result.meta || {}).next_before_turn || 0);
-      if (!nextBeforeTurn || nextBeforeTurn <= 0) break;
+      if (!nextBeforeTurn || nextBeforeTurn <= 0 || nextBeforeTurn <= fromTurn) break;
       if (seenBeforeTurns.has(nextBeforeTurn) || (beforeTurn > 0 && nextBeforeTurn >= beforeTurn)) {
         limited = true;
         break;
@@ -40636,7 +40657,7 @@
     }
   }
 
-  async function computeActiveChatRescanDryRunPlan(sessionId, hostContext = null) {
+  async function computeActiveChatRescanDryRunPlan(sessionId, hostContext = null, turnRange = null) {
     const sid = String(sessionId || "").trim();
     if (!sid) throw new Error("missing session id");
     const fixedHostContext = hostContext && typeof hostContext === "object"
@@ -40654,7 +40675,7 @@
     const rawShape = summarizeActiveChatRawMessageShape(resolvedActiveChat.chat, messages);
     const dbResult = await explorerFetchAllChatLogsForSession(sid);
     const dbRows = Array.isArray(dbResult.items) ? dbResult.items : [];
-    const timelineResult = await explorerFetchTimelineItemsForSessionDryRun(sid);
+    const timelineResult = await explorerFetchTimelineItemsForSessionDryRun(sid, turnRange);
     let worldRulesResult = { items: [], count: 0, fetched: false };
     try {
       worldRulesResult = await fetchWorldRules(sid);
@@ -41178,7 +41199,7 @@
           hostLifecycleObservation: "cold_start_observed",
         });
         await preflightActiveChatBackfillIdentity(sid, { hostContext: normalizeHostContext });
-        const fullPlan = await computeActiveChatRescanDryRunPlan(sid, normalizeHostContext);
+        const fullPlan = await computeActiveChatRescanDryRunPlan(sid, normalizeHostContext, ranged ? opts : null);
         const plan = ranged ? forkNarrowNormalizePlan(fullPlan, opts) : fullPlan;
         if (plan && plan.ok) {
           repairEntries = buildSessionNormalizeRepairEntriesFromDryRunPlan(plan);
@@ -59231,6 +59252,101 @@ button:disabled,input:disabled,select:disabled,textarea:disabled{opacity:.45;cur
     }), failed > 0 ? "" : "#9dafd1");
     if (errors.length > 0) html += line(tf("sessionNormalize.vector.error", { error: String(errors[0]) }));
     return html;
+  }
+
+  // A card floats over RisuAI while a model keeps failing. The backend counts;
+  // the plugin asks after the calls that use models, so no timer is needed.
+  const FORK_FAILURE_ROOT_CLASS = "mo-upstream-failure-root";
+  const FORK_FAILURE_SNOOZE_MS = 60 * 60 * 1000;
+  const FORK_FAILURE_ROOT_STYLE = "position:fixed;top:max(8px,env(safe-area-inset-top));left:50%;transform:translateX(-50%);z-index:1001;display:flex;flex-direction:column;gap:7px;width:min(340px,calc(100vw - 16px));pointer-events:none;font-family:Pretendard Variable,Pretendard,Inter,system-ui,-apple-system,sans-serif";
+  const _forkFailures = { checking: false, checkedAt: 0, painted: "", snoozed: new Map(), listener: null };
+
+  function forkAfterBridgeFetch(path) {
+    const route = String(path || "").split("?")[0];
+    const usesModels = route === "/prepare-turn" || route === "/complete-turn";
+    // A job is polled many times a second at worst; its failures can wait.
+    if (!usesModels && !(route.startsWith("/admin/jobs/") && Date.now() - _forkFailures.checkedAt > 5000)) return;
+    forkCheckUpstreamFailures().catch(function(err) {
+      debugLog("upstream failure check failed:", err && err.message);
+    });
+  }
+
+  async function forkCheckUpstreamFailures() {
+    if (_forkFailures.checking) return;
+    _forkFailures.checking = true;
+    _forkFailures.checkedAt = Date.now();
+    try {
+      const data = await bridgeFetch("/upstream-failures", { method: "GET", timeoutMs: 5000 });
+      if (data && Array.isArray(data.failing)) await forkPaintUpstreamFailures(data.failing);
+    } finally {
+      _forkFailures.checking = false;
+    }
+  }
+
+  function forkUpstreamFailureKey(item) {
+    return [item.kind, item.provider, item.model].join("|");
+  }
+
+  function forkUpstreamFailuresHtml(items) {
+    const line = function(text, style) { return '<div style="' + style + '">' + escapeTurnWorkflowHUDHTML(text) + '</div>'; };
+    return items.map(function(item) {
+      const embedding = item.kind === "embedding";
+      const since = new Date(item.first_failed_at);
+      return line(t(embedding ? "upstreamFailure.embedding" : "upstreamFailure.llm"), TURN_WORKFLOW_HUD_TITLE_STYLE) +
+        line([item.model || item.provider, tf("upstreamFailure.count", { count: Number(item.count || 0) }),
+          Number.isNaN(since.getTime()) ? "" : tf("upstreamFailure.since", { time: since.toLocaleString([], { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }) }),
+        ].filter(Boolean).join(" · "), TURN_WORKFLOW_HUD_STAGE_REASON_STYLE) +
+        line(item.error || "", "margin-top:5px;font-size:11px;line-height:1.4;color:#F4F5F7;overflow-wrap:anywhere") +
+        (embedding ? line(t("upstreamFailure.effectEmbedding"), TURN_WORKFLOW_HUD_STAGE_REASON_STYLE) : "");
+    }).join('<div style="' + TURN_WORKFLOW_HUD_DIVIDER_STYLE + '"></div>');
+  }
+
+  // Shows the failing models, or removes the card when none is left. A model
+  // whose card was closed stays quiet for an hour, or until it works again.
+  async function forkPaintUpstreamFailures(failing) {
+    const now = Date.now();
+    const keys = failing.map(forkUpstreamFailureKey);
+    Array.from(_forkFailures.snoozed.keys()).forEach(function(key) {
+      if (!keys.includes(key) || _forkFailures.snoozed.get(key) <= now) _forkFailures.snoozed.delete(key);
+    });
+    const shown = failing.filter(function(item) { return !_forkFailures.snoozed.has(forkUpstreamFailureKey(item)); });
+    const html = shown.length > 0 ? forkUpstreamFailuresHtml(shown) : "";
+    if (html === _forkFailures.painted) return;
+    const rootDocument = await getTurnWorkflowHUDMainDocument();
+    if (!rootDocument) return;
+    if (_forkFailures.listener) {
+      const old = _forkFailures.listener;
+      _forkFailures.listener = null;
+      await old.target.removeEventListener("click", old.id);
+    }
+    let root = await rootDocument.querySelector("." + FORK_FAILURE_ROOT_CLASS);
+    if (!html) {
+      if (root) await root.remove();
+      _forkFailures.painted = "";
+      return;
+    }
+    if (!root) {
+      const body = await rootDocument.querySelector("body");
+      if (!body) return;
+      root = await rootDocument.createElement("div");
+      await root.addClass(FORK_FAILURE_ROOT_CLASS);
+      await body.appendChild(root);
+    }
+    await root.setInnerHTML('<div role="alert" style="' + FORK_FAILURE_ROOT_STYLE + '"><div style="' +
+      TURN_WORKFLOW_HUD_CARD_STYLE + TURN_WORKFLOW_HUD_ERROR_STYLE + '">' + turnWorkflowHUDDismissButtonHTML() + html + '</div></div>');
+    _forkFailures.painted = html;
+    const button = await rootDocument.querySelector("." + FORK_FAILURE_ROOT_CLASS + " button");
+    if (!button) return;
+    const id = await button.addEventListener("click", async function(event) {
+      // SafeElement listeners see clicks on the whole Host page.
+      const rect = await button.getBoundingClientRect();
+      const x = Number(event && event.clientX);
+      const y = Number(event && event.clientY);
+      if (!(x >= rect.left - 6 && x <= rect.right + 6 && y >= rect.top - 6 && y <= rect.bottom + 6)) return;
+      shown.forEach(function(item) { _forkFailures.snoozed.set(forkUpstreamFailureKey(item), Date.now() + FORK_FAILURE_SNOOZE_MS); });
+      await forkPaintUpstreamFailures(shown);
+    });
+    if (id !== null && id !== undefined) _forkFailures.listener = { target: button, id };
   }
 
   // Embeds a short text with the values now in the settings form, saved or not.

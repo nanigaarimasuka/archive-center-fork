@@ -24,8 +24,8 @@ func TestDefault(t *testing.T) {
 	if cfg.VectorMode != VectorModeFallback {
 		t.Errorf("VectorMode = %q, want %q", cfg.VectorMode, VectorModeFallback)
 	}
-	if cfg.BuildVersion != "4.9.0.25" {
-		t.Errorf("BuildVersion = %q, want %q", cfg.BuildVersion, "4.9.0.25")
+	if cfg.BuildVersion != "4.9.0.27" {
+		t.Errorf("BuildVersion = %q, want %q", cfg.BuildVersion, "4.9.0.27")
 	}
 	if cfg.Readiness.MariaDBConfigured {
 		t.Error("MariaDBConfigured should be false by default")

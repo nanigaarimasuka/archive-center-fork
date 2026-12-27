@@ -42,12 +42,12 @@ func (s *Server) handleEmbeddingTest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	started := time.Now()
-	embedding, model, err := callQueryEmbedding(r.Context(), cfg, "Archive Center embedding test")
+	embedding, model, err := callQueryEmbedding(withoutUpstreamFailureTracking(r.Context()), cfg, "Archive Center embedding test")
 	result := map[string]any{"elapsed_ms": time.Since(started).Milliseconds(), "model": strings.TrimSpace(cfg.Model)}
 	dimensions := len(parseFloat32JSONList(embedding))
 	switch {
 	case err != nil:
-		result["status"], result["code"], result["error"] = "error", "embedding_call_failed", err.Error()
+		result["status"], result["code"], result["error"] = "error", "embedding_call_failed", scrubProxySecret(err.Error(), cfg.APIKey)
 	case dimensions == 0:
 		result["status"], result["code"], result["error"] = "error", "embedding_call_failed", "embedding_data_empty"
 	default:

@@ -233,6 +233,7 @@ func callEmbeddingInputs(ctx context.Context, cfg completeTurnEmbeddingConfig, i
 	for retry := 0; ; retry++ {
 		results, model, err := callEmbeddingInputsOnce(ctx, cfg, timeout, inputs, inputType)
 		if err == nil || retry >= cfg.RetryCount || ctx.Err() != nil || !embeddingErrorRetryable(err) {
+			recordEmbeddingOutcome(ctx, cfg, err)
 			return results, model, err
 		}
 		select {

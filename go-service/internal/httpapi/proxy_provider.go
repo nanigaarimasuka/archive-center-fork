@@ -89,7 +89,9 @@ func callProxyProvider(ctx context.Context, req dto.ProxyPluginMainRequest) (map
 }
 
 func callProxyProviderWithPolicy(ctx context.Context, req dto.ProxyPluginMainRequest, policy proxyRequestPolicy, retryBudget *llmRetryBudget) (map[string]any, int, error) {
-	return callProxyProviderWithBackup(ctx, req, policy, retryBudget)
+	result, status, err := callProxyProviderWithBackup(ctx, req, policy, retryBudget)
+	recordLLMOutcome(ctx, req, policy, err)
+	return result, status, err
 }
 
 func callProxyProviderOnce(ctx context.Context, req dto.ProxyPluginMainRequest, policy proxyRequestPolicy, retryBudget *llmRetryBudget) (result map[string]any, status int, callErr error) {

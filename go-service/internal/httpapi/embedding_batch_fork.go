@@ -61,6 +61,12 @@ func (l *embeddingRequestLimiter) batchSize() int {
 	return l.batch
 }
 
+func (l *embeddingRequestLimiter) maxInFlight() int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.limit
+}
+
 // acquire waits for a slot and returns its release.
 func (l *embeddingRequestLimiter) acquire(ctx context.Context) (func(), error) {
 	l.mu.Lock()

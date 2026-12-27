@@ -201,30 +201,8 @@ func (s *Server) processMemoryWorkerWake(
 		}
 		reprocessingProcessed++
 	}
-	vectorGroupsProcessed := 0
-	for ctx.Err() == nil && vectorGroupsProcessed < memoryVectorGroupsPerWake {
-		preferredOperation := "upsert"
-		if vectorGroupsProcessed%memoryVectorDeleteEvery == 0 {
-			preferredOperation = "delete"
-		}
-		results, err := s.processMemoryVectorOutboxGroupPreferred(
-			ctx, owner+":vector", time.Now().UTC(), leaseDuration, preferredOperation,
-		)
-		if (err == nil || errors.Is(err, store.ErrNotFound)) && len(results) == 0 {
-			results, err = s.processMemoryVectorOutboxGroupPreferred(
-				ctx, owner+":vector", time.Now().UTC(), leaseDuration, "",
-			)
-		}
-		if err != nil {
-			slog.ErrorContext(ctx, "memory worker operation failed", "worker", owner, "operation", "vector_outbox",
-				"errors", s.completeTurnPersistenceDiagnostics([]string{"processMemoryVectorOutboxGroupPreferred: " + err.Error()}))
-		}
-		if err != nil || len(results) == 0 {
-			break
-		}
-		vectorGroupsProcessed++
-	}
-	if reprocessingProcessed == memoryReprocessingPerWake || vectorGroupsProcessed == memoryVectorGroupsPerWake {
+	vectorsLeft := s.processMemoryVectorLanes(ctx, owner, leaseDuration)
+	if reprocessingProcessed == memoryReprocessingPerWake || vectorsLeft {
 		s.wakeMemoryWorkers()
 	}
 	if schedule, ok := s.Store.(store.MemoryReprocessingWakeScheduleStore); ok {
