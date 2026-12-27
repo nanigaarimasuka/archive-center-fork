@@ -184,7 +184,7 @@ func Default() Config {
 		ReferenceChromaCollection: "archive_center_reference_vectors",
 		ChromaAPIPath:             "/api/v2",
 		PromptDir:                 "",
-		BuildVersion:              "4.9.0.23", // upstream 4.9.0, fork revision 23
+		BuildVersion:              "4.9.0.25", // upstream 4.9.0, fork revision 25
 		BuildCommit:               "unknown",
 		BuildTime:                 time.Now().UTC().Format(time.RFC3339),
 		Readiness: ReadinessConfig{

@@ -1042,6 +1042,7 @@ const _summaryFailureState = {sessionId: ""};
 function renderSummaryFailureListHtml() { return ""; } // The failed-summary list has its own tests.
 function renderSessionDiagnoseHtml() { return ""; } // Session diagnose has its own test.
 function renderSessionNormalizeRestartHtml() { return ""; } // Restart from a turn has its own test.
+function forkNormalizeRangeHtml() { return ""; } // So have the turn range fields.
 function renderSessionQueueHtml() { return ""; } // The queue panel has its own test.
 function renderFindReplacePendingHtml() { return ""; } // So has the find-and-replace notice.
 const _explorer = {

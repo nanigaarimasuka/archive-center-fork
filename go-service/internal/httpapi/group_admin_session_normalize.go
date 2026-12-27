@@ -41,6 +41,12 @@ type adminSessionNormalizeRequest struct {
 	// ReplayFromTurn derives this turn and every later one again; see
 	// clearDerivedForReplay.
 	ReplayFromTurn int `json:"replay_from_turn,omitempty"`
+	// FromTurn and ToTurn keep the repair to those turns; RedoTurns derives
+	// them again; VectorOnly repairs only the vectors. See scoped.
+	FromTurn   int  `json:"from_turn,omitempty"`
+	ToTurn     int  `json:"to_turn,omitempty"`
+	RedoTurns  bool `json:"redo_turns,omitempty"`
+	VectorOnly bool `json:"vector_only,omitempty"`
 }
 
 func (s *Server) handleAdminSessionNormalize(w http.ResponseWriter, r *http.Request) {
@@ -59,6 +65,11 @@ func (s *Server) handleAdminSessionNormalize(w http.ResponseWriter, r *http.Requ
 		writeBadRequest(w, "chat_session_id is required")
 		return
 	}
+	if problem := req.scopeError(); problem != "" {
+		writeBadRequest(w, problem)
+		return
+	}
+	req = req.scoped()
 	if s.AdminJobs == nil {
 		s.AdminJobs = newAdminJobManager()
 	}
@@ -79,6 +90,10 @@ func (s *Server) runAdminSessionNormalize(ctx context.Context, sid string, req a
 	if req.StateRepairs != nil || req.CharacterProvenanceRepairs != nil || req.CharacterProvenanceUndo != nil {
 		return s.runAdminStateRepair(ctx, sid, req, progress)
 	}
+	if problem := req.scopeError(); problem != "" {
+		return nil, errors.New(problem)
+	}
+	req = req.scoped()
 	if progress != nil {
 		progress(map[string]any{
 			"status":           "running",
@@ -93,7 +108,7 @@ func (s *Server) runAdminSessionNormalize(ctx context.Context, sid string, req a
 	entries := adminSessionNormalizeRepairEntries(req)
 	before, warnings := s.adminSessionNormalizeSnapshot(ctx, sid)
 	plan := adminSessionNormalizePlan(req, entries, before)
-	initialReviewNeededTurns := adminSessionNormalizeConflictTurns(before)
+	initialReviewNeededTurns := req.reviewTurns(adminSessionNormalizeConflictTurns(before))
 
 	var repairResult map[string]any
 	if !req.SkipRepair && len(entries) > 0 {
@@ -144,8 +159,14 @@ func (s *Server) runAdminSessionNormalize(ctx context.Context, sid string, req a
 		intSliceFromAny(repairResult["conflict_turns"])...,
 	)
 	reviewNeededTurns = append(reviewNeededTurns, intSliceFromAny(repairResult["failed_turn_indices"])...)
-	reviewNeededTurns = uniqueSortedInts(reviewNeededTurns)
-	turnEditResult := s.applyNormalizeTurnEdits(ctx, sid, req, entries, intSliceFromAny(repairResult["conflict_turns"]))
+	reviewNeededTurns = req.reviewTurns(uniqueSortedInts(reviewNeededTurns))
+	turnEditResult, err := s.normalizeTurnEdits(ctx, sid, req, entries, intSliceFromAny(repairResult["conflict_turns"]), progress)
+	if err != nil {
+		return nil, err
+	}
+	if req.RedoTurns && (turnEditResult["status"] != "ok" || len(adminSessionNormalizeMapItems(turnEditResult["skipped"])) > 0) {
+		warnings = append(warnings, "turn_redo_incomplete")
+	}
 	editedTurns := intSliceFromAny(turnEditResult["edited_turns"])
 	if len(editedTurns) > 0 {
 		editedSet := intsToSet(editedTurns)
@@ -169,6 +190,11 @@ func (s *Server) runAdminSessionNormalize(ctx context.Context, sid string, req a
 		req.MaxItems = 0
 	}
 	requestedRescanTurns := uniqueSortedNonNegativeInts(append(append(append([]int{}, req.TurnIndices...), editedTurns...), replayTurns...))
+	if req.turnRange().active() && !req.SkipRescan && len(requestedRescanTurns) == 0 {
+		if requestedRescanTurns, err = s.storedTurnsInRange(ctx, sid, req.turnRange()); err != nil {
+			return nil, err
+		}
+	}
 	rescanTurns := append([]int{}, requestedRescanTurns...)
 	if len(reviewNeededTurns) > 0 && len(rescanTurns) > 0 {
 		reviewSet := map[int]bool{}
@@ -188,7 +214,14 @@ func (s *Server) runAdminSessionNormalize(ctx context.Context, sid string, req a
 	rescanTurns = uniqueSortedNonNegativeInts(append(rescanTurns, replayTurns...))
 
 	var rescanResult map[string]any
-	if !req.SkipRescan && len(requestedRescanTurns) > 0 && len(rescanTurns) == 0 {
+	if req.turnRange().active() && !req.SkipRescan && len(requestedRescanTurns) == 0 {
+		rescanResult = map[string]any{
+			"status":          "skipped",
+			"chat_session_id": sid,
+			"dry_run":         req.DryRun,
+			"reason":          "no_stored_turns_in_range",
+		}
+	} else if !req.SkipRescan && len(requestedRescanTurns) > 0 && len(rescanTurns) == 0 {
 		rescanResult = map[string]any{
 			"status":              "skipped",
 			"chat_session_id":     sid,
@@ -252,7 +285,10 @@ func (s *Server) runAdminSessionNormalize(ctx context.Context, sid string, req a
 			"destructive":      false,
 		})
 	}
-	identityRepairResult := s.repairMissingCharacterIdentities(ctx, sid, req.DryRun)
+	identityRepairResult := map[string]any{"status": "skipped", "reason": "vector_only"}
+	if !req.VectorOnly {
+		identityRepairResult = s.repairMissingCharacterIdentities(ctx, sid, req.DryRun)
+	}
 	if intFromAny(identityRepairResult["failed"], 0) > 0 {
 		warnings = append(warnings, "character_identity_repair_partial")
 	}
@@ -268,6 +304,8 @@ func (s *Server) runAdminSessionNormalize(ctx context.Context, sid string, req a
 			"dry_run":         req.DryRun,
 			"background":      true,
 			"client_meta":     adminSessionNormalizeClientMeta(req.ClientMeta),
+			"from_turn":       req.FromTurn,
+			"to_turn":         req.ToTurn,
 		}
 		res, err := s.runAdminReindexJob(ctx, sid, reindexReq, adminSessionNormalizeProgressAdapter(progress, "vector_reindex", 72, 23))
 		if err != nil {
@@ -376,6 +414,7 @@ func (s *Server) runAdminSessionNormalize(ctx context.Context, sid string, req a
 		"generated_at":              time.Now().UTC(),
 		"note":                      "session normalize repaired canonical raw logs, rebuilt derived artifacts from canonical backend state, and reported vector reindex separately without rollback or destructive trim",
 	}
+	req.addScope(result)
 	if pendingTurnsAvailable {
 		result["pending_turns"] = pendingTurns
 	} else {
@@ -929,7 +968,7 @@ func adminSessionNormalizeJobRequest(sid string, req adminSessionNormalizeReques
 			"skip_rescan":                       true, "skip_reindex": true,
 		}
 	}
-	return map[string]any{
+	out := map[string]any{
 		"chat_session_id":       sid,
 		"max_items":             req.MaxItems,
 		"batch_size":            req.BatchSize,
@@ -949,6 +988,8 @@ func adminSessionNormalizeJobRequest(sid string, req adminSessionNormalizeReques
 		"destructive":           false,
 		"rollback_delete_scope": "never",
 	}
+	req.addScope(out)
+	return out
 }
 
 func adminSessionNormalizeEntryTurns(entries []dto.ChatLogRepairEntryRequest, limit int) []int {

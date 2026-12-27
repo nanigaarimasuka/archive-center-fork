@@ -1,8 +1,8 @@
 //@name Archive Center Fork
-//@display-name Archive Center Fork 4.9.0.23
+//@display-name Archive Center Fork 4.9.0.25
 //@author memory-scaffold
 //@api 3.0
-//@version 4.9.0.23
+//@version 4.9.0.25
 //@update-url https://raw.githubusercontent.com/nanigaarimasuka/archive-center-fork/custom/release/Archive%20Center.js
 
 // ════════════════════════════════════════════════════════════════
@@ -39,7 +39,7 @@
   const LOG_PREFIX = "[MemOrch]";
   // The upstream release this fork is based on, then the fork revision.
   // Risu offers an update when the @version above grows.
-  const VERSION = "4.9.0.23";
+  const VERSION = "4.9.0.25";
   const BUILD_ID = VERSION;
   const BUILD_CHANNEL = "stable";
   const BUILD_TIME = "2026-09-27 KST";
@@ -1670,6 +1670,8 @@
       "findReplace.summary": "{messages}개 메시지에서 {matches}곳 · 선택 {selected}개 메시지",
       "findReplace.moreMatches": "외 {count}곳",
       "findReplace.role.user": "입력",
+      "findReplace.turnNumber": "{turn}턴",
+      "findReplace.messageNumber": "메시지 {index}",
       "findReplace.role.char": "출력",
       "findReplace.busy": "응답을 만드는 중에는 바꿀 수 없습니다. 응답이 끝난 뒤 다시 시도하세요.",
       "findReplace.chatChanged": "미리 본 뒤 열린 대화가 바뀌었습니다. 다시 미리 보세요.",
@@ -1759,6 +1761,28 @@
       "sessionNormalize.confirmReplay": "{from}턴부터 다시 처리할까요?\n\n{from}턴~{last}턴({count}턴)의 파생 기록을 지우고 평론가로 처음부터 다시 만듭니다. 턴마다 평론가를 한 번씩 부르고, 에피소드부터 사가까지 요약도 다시 만들기 때문에 턴 수만큼 오래 걸립니다.\n\n원문은 그대로입니다. 고정하거나 직접 고친 세계 규칙·떡밥·스토리라인은 유지합니다.",
       "sessionNormalize.replayed": "{from}턴부터 {count}턴을 다시 처리했습니다",
       "sessionNormalize.restart.label": "다시 시작할 턴",
+      "settings.btn.testEmbeddingCall": "🧬 임베딩 테스트",
+      "embeddingTest.missing": "❌ 임베딩 설정이 비어 있습니다: {fields}",
+      "embeddingTest.loading": "⏳ 임베딩 호출 테스트 중...",
+      "embeddingTest.ok": "✅ 임베딩 호출 성공 — 모델: {model} / 벡터 크기: {dimensions} / {ms}ms",
+      "embeddingTest.failed": "❌ 임베딩 호출 실패 — {error}",
+      "sessionNormalize.range.label": "정상화할 턴",
+      "sessionNormalize.range.hint": "비워 두면 전체. 기억은 지우지 않고 빠진 것만 채웁니다.",
+      "sessionNormalize.range.invalid": "턴 번호는 1 이상이어야 하고, 끝 턴은 시작 턴보다 작을 수 없습니다.",
+      "sessionNormalize.range.first": "처음",
+      "sessionNormalize.range.last": "끝",
+      "sessionNormalize.range.confirm": "{from}~{to}턴만 정상화할까요?\n\n이 턴들의 빠진 원문·기억·요약·벡터만 채웁니다. 있는 기억은 지우지 않고, 다른 턴은 건드리지 않습니다. RisuAI에서 원문이 바뀐 턴은 그 원문으로 기억을 다시 만듭니다.",
+      "sessionNormalize.range.confirmEdits": "이 구간에 RisuAI에서 내용이 바뀐 턴이 {count}개 있습니다 ({turns}).\n\n원문을 RisuAI의 내용으로 바꾸고 기억을 다시 만들까요? 취소하면 이 턴들은 바꾸지 않습니다.",
+      "sessionNormalize.vector.button": "벡터만 정상화",
+      "sessionNormalize.vector.confirm": "벡터만 정상화할까요?\n\n대상: {range}\n\n검색용 벡터가 없는 항목은 새로 만들고, 더 이상 쓰지 않는 벡터는 지웁니다. 원문·기억·요약은 바꾸지 않고, 평론가를 부르지 않습니다.",
+      "sessionNormalize.vector.range": "{from}~{to}턴",
+      "sessionNormalize.vector.all": "세션 전체",
+      "sessionNormalize.vector.result": "벡터: 다시 만듦 {saved}, 실패 {failed}, 지움 {removed}",
+      "sessionNormalize.vector.error": "벡터 실패 이유: {error}",
+      "sessionNormalize.restart.endLabel": "끝낼 턴",
+      "sessionNormalize.restart.endHint": "비우면 마지막 턴까지",
+      "sessionNormalize.restart.invalidEnd": "끝낼 턴은 다시 시작할 턴보다 작을 수 없습니다.",
+      "sessionNormalize.restart.confirmRange": "{from}~{to}턴의 기억을 지우고 다시 만들까요?\n\n이 {count}턴의 기억, 직접 근거, 관계 지식, 세계 규칙, 상태 등 이 턴들에서 나온 기록만 지우고, Risu 채팅의 원문으로 순서대로 다시 만듭니다. 이 턴들이 들어 있는 요약도 다시 만듭니다. 턴마다 평론가를 부르기 때문에 턴 수만큼 오래 걸립니다.\n\n{next}턴부터의 기억은 그대로 둡니다. 다른 턴과 함께 만든 떡밥·스토리라인과, 고정하거나 직접 고친 세계 규칙·떡밥·스토리라인도 그대로 둡니다.\n\n되돌릴 수 없습니다.",
       "sessionNormalize.restart.button": "이 턴부터 다시 시작",
       "sessionNormalize.restart.invalidTurn": "1 이상의 턴 번호를 넣어 주세요.",
       "sessionNormalize.restart.notActive": "지금 Risu에 열려 있는 채팅의 세션에서만 다시 시작할 수 있습니다. 지운 원문을 Risu 채팅에서 다시 가져오기 때문입니다.",
@@ -3228,6 +3252,8 @@
       "findReplace.summary": "{matches} matches in {messages} messages · {selected} messages selected",
       "findReplace.moreMatches": "{count} more",
       "findReplace.role.user": "Input",
+      "findReplace.turnNumber": "Turn {turn}",
+      "findReplace.messageNumber": "Message {index}",
       "findReplace.role.char": "Output",
       "findReplace.busy": "A response is being generated. Try again when it is done.",
       "findReplace.chatChanged": "The open chat changed after the preview. Preview again.",
@@ -3317,6 +3343,28 @@
       "sessionNormalize.confirmReplay": "Replay from turn {from}?\n\nWhat was derived from turns {from}-{last} ({count} turns) is cleared and the Critic builds it again from scratch. The Critic runs once per turn and the summaries from episodes to sagas are rebuilt, so this takes as long as that many turns.\n\nThe raw text stays. World rules, threads, and storylines you pinned or corrected are kept.",
       "sessionNormalize.replayed": "Replayed {count} turns from turn {from}",
       "sessionNormalize.restart.label": "Restart from turn",
+      "settings.btn.testEmbeddingCall": "🧬 Embedding Test",
+      "embeddingTest.missing": "❌ Embedding settings are empty: {fields}",
+      "embeddingTest.loading": "⏳ Testing the embedding call...",
+      "embeddingTest.ok": "✅ Embedding call succeeded — model: {model} / vector size: {dimensions} / {ms}ms",
+      "embeddingTest.failed": "❌ Embedding call failed — {error}",
+      "sessionNormalize.range.label": "Turns to normalize",
+      "sessionNormalize.range.hint": "Empty means all. Memories are kept; only what is missing is filled in.",
+      "sessionNormalize.range.invalid": "Turn numbers must be 1 or more, and the last turn can't be before the first.",
+      "sessionNormalize.range.first": "first",
+      "sessionNormalize.range.last": "last",
+      "sessionNormalize.range.confirm": "Normalize turns {from}-{to} only?\n\nOnly missing raw text, memories, summaries, and vectors of these turns are filled in. Existing memories are not deleted and other turns are left alone. A turn whose text changed in RisuAI has its memories rebuilt from that text.",
+      "sessionNormalize.range.confirmEdits": "{count} turns in this range now read differently in RisuAI ({turns}).\n\nReplace their stored text with RisuAI's and rebuild their memories? Cancel leaves these turns unchanged.",
+      "sessionNormalize.vector.button": "Normalize vectors only",
+      "sessionNormalize.vector.confirm": "Normalize vectors only?\n\nTarget: {range}\n\nItems without a search vector get one, and vectors no longer used are deleted. Raw text, memories, and summaries stay as they are, and the Critic is not called.",
+      "sessionNormalize.vector.range": "turns {from}-{to}",
+      "sessionNormalize.vector.all": "the whole session",
+      "sessionNormalize.vector.result": "Vectors: {saved} rebuilt, {failed} failed, {removed} removed",
+      "sessionNormalize.vector.error": "Why vectors failed: {error}",
+      "sessionNormalize.restart.endLabel": "End turn",
+      "sessionNormalize.restart.endHint": "empty: through the last turn",
+      "sessionNormalize.restart.invalidEnd": "The end turn can't be before the turn to restart from.",
+      "sessionNormalize.restart.confirmRange": "Delete and rebuild the memories of turns {from}-{to}?\n\nOnly what came from these {count} turns is deleted (memories, direct evidence, knowledge, world rules, states, and the rest), then rebuilt in order from the Risu chat's text. Summaries that contain these turns are rebuilt too. The Critic runs once per turn, so this takes as long as that many turns.\n\nMemories from turn {next} on are kept. So are threads and storylines shared with other turns, and world rules, threads, and storylines you pinned or corrected.\n\nThis can't be undone.",
       "sessionNormalize.restart.button": "Restart from this turn",
       "sessionNormalize.restart.invalidTurn": "Enter a turn number of 1 or more.",
       "sessionNormalize.restart.notActive": "Restarting works only on the session of the chat open in Risu now, because the deleted text is taken again from that chat.",
@@ -4784,6 +4832,8 @@
       "findReplace.summary": "{messages}件のメッセージで{matches}箇所 · 選択 {selected}件",
       "findReplace.moreMatches": "ほか{count}箇所",
       "findReplace.role.user": "入力",
+      "findReplace.turnNumber": "ターン{turn}",
+      "findReplace.messageNumber": "メッセージ {index}",
       "findReplace.role.char": "出力",
       "findReplace.busy": "応答の生成中は置換できません。応答が終わってから再度お試しください。",
       "findReplace.chatChanged": "プレビュー後に開いているチャットが変わりました。もう一度プレビューしてください。",
@@ -4873,6 +4923,28 @@
       "sessionNormalize.confirmReplay": "ターン{from}から再処理しますか？\n\nターン{from}〜{last}（{count}ターン）の派生記録を消し、評論家で最初から作り直します。ターンごとに評論家を1回呼び、エピソードからサーガまでの要約も作り直すため、ターン数に応じて時間がかかります。\n\n原文はそのままです。固定または直接修正した世界ルール・伏線・ストーリーラインは残ります。",
       "sessionNormalize.replayed": "ターン{from}から{count}ターンを再処理しました",
       "sessionNormalize.restart.label": "再開するターン",
+      "settings.btn.testEmbeddingCall": "🧬 埋め込みテスト",
+      "embeddingTest.missing": "❌ 埋め込み設定が空です: {fields}",
+      "embeddingTest.loading": "⏳ 埋め込み呼び出しをテスト中...",
+      "embeddingTest.ok": "✅ 埋め込み呼び出し成功 — モデル: {model} / ベクトルサイズ: {dimensions} / {ms}ms",
+      "embeddingTest.failed": "❌ 埋め込み呼び出し失敗 — {error}",
+      "sessionNormalize.range.label": "正常化するターン",
+      "sessionNormalize.range.hint": "空欄なら全体。記憶は消さず、足りないものだけ補います。",
+      "sessionNormalize.range.invalid": "ターン番号は1以上で、終了ターンは開始ターンより前にできません。",
+      "sessionNormalize.range.first": "最初",
+      "sessionNormalize.range.last": "最後",
+      "sessionNormalize.range.confirm": "ターン{from}〜{to}だけを正常化しますか？\n\nこれらのターンの足りない原文・記憶・要約・ベクトルだけを補います。既存の記憶は消さず、他のターンには触れません。RisuAIで原文が変わったターンは、その原文で記憶を作り直します。",
+      "sessionNormalize.range.confirmEdits": "この範囲にRisuAIで内容が変わったターンが{count}件あります（{turns}）。\n\n原文をRisuAIの内容に置き換えて記憶を作り直しますか？ キャンセルすると、これらのターンは変更しません。",
+      "sessionNormalize.vector.button": "ベクトルだけ正常化",
+      "sessionNormalize.vector.confirm": "ベクトルだけを正常化しますか？\n\n対象: {range}\n\n検索用ベクトルがない項目は新しく作り、使われなくなったベクトルは削除します。原文・記憶・要約は変更せず、評論家も呼びません。",
+      "sessionNormalize.vector.range": "ターン{from}〜{to}",
+      "sessionNormalize.vector.all": "セッション全体",
+      "sessionNormalize.vector.result": "ベクトル: 作り直し {saved}、失敗 {failed}、削除 {removed}",
+      "sessionNormalize.vector.error": "ベクトルの失敗理由: {error}",
+      "sessionNormalize.restart.endLabel": "終了するターン",
+      "sessionNormalize.restart.endHint": "空欄なら最後まで",
+      "sessionNormalize.restart.invalidEnd": "終了するターンは再開するターンより前にできません。",
+      "sessionNormalize.restart.confirmRange": "ターン{from}〜{to}の記憶を消して作り直しますか？\n\nこの{count}ターンから生まれた記録（記憶、直接根拠、関係知識、世界ルール、状態など）だけを消し、Risuのチャットの原文から順に作り直します。これらのターンを含む要約も作り直します。ターンごとに評論家を呼ぶため、ターン数に応じて時間がかかります。\n\nターン{next}以降の記憶は残します。他のターンと一緒に作られた伏線・ストーリーラインと、固定または直接修正した世界ルール・伏線・ストーリーラインも残ります。\n\n元に戻せません。",
       "sessionNormalize.restart.button": "このターンから再開",
       "sessionNormalize.restart.invalidTurn": "1以上のターン番号を入力してください。",
       "sessionNormalize.restart.notActive": "いまRisuで開いているチャットのセッションでのみ再開できます。消した原文をRisuのチャットから取り直すためです。",
@@ -40978,6 +41050,8 @@
         '</div>';
     }
     html += renderSessionNormalizeReviewHtml(result);
+    // Fork rows; test fixtures that lift this function alone run without them.
+    if (typeof forkNormalizeVectorResultHtml === "function") html += forkNormalizeVectorResultHtml(result);
     if (failures.length > 0) {
       html += '<div class="mo-session-normalize-failures">';
       failures.slice(0, 3).forEach(function(failure) {
@@ -41059,9 +41133,13 @@
     const limit = Number.isFinite(requestedLimit) && requestedLimit > 0 ? requestedLimit : 0;
     const shortId = sid.length > 30 ? sid.slice(0, 15) + "…" + sid.slice(-10) : sid;
     const normalizeHostContext = captureSessionHostContextFromCache(sid);
+    // A run narrowed to some turns, or to the vectors, leaves the rest alone.
+    const ranged = Number(opts.fromTurn) > 0 || Number(opts.toTurn) > 0;
+    const vectorOnly = opts.vectorOnly === true;
     // skipConfirm: the caller already asked (find and replace).
     const confirmed = opts.skipConfirm === true || await showConfirmModal(
       "Session Normalize",
+      ranged || vectorOnly ? forkNormalizeScopeConfirmText(opts) :
       "[Session Normalize]\n\n" +
       "대상 세션: " + shortId + "\n" +
       "max_items: " + (limit > 0 ? String(limit) : "all") + "\n\n" +
@@ -41092,18 +41170,28 @@
     // the find-and-replace changes waiting for memory are covered.
     let editsCovered = false;
     try {
-      if (normalizeHostContext) {
-        await reconcileRollbackFromHostSignal(sid, normalizeHostContext, {
+      if (vectorOnly) {
+        planMeta = { active_chat_plan_status: "skipped_vector_only" };
+      } else if (normalizeHostContext) {
+        if (!ranged) await reconcileRollbackFromHostSignal(sid, normalizeHostContext, {
           reason: "cold_start_full_active_chat_observed",
           hostLifecycleObservation: "cold_start_observed",
         });
         await preflightActiveChatBackfillIdentity(sid, { hostContext: normalizeHostContext });
-        const plan = await computeActiveChatRescanDryRunPlan(sid, normalizeHostContext);
+        const fullPlan = await computeActiveChatRescanDryRunPlan(sid, normalizeHostContext);
+        const plan = ranged ? forkNarrowNormalizePlan(fullPlan, opts) : fullPlan;
         if (plan && plan.ok) {
           repairEntries = buildSessionNormalizeRepairEntriesFromDryRunPlan(plan);
           turnIndices = buildSessionNormalizeTargetTurnsFromDryRunPlan(plan);
           applyTurnEdits = buildSessionNormalizeEditedTurnsFromDryRunPlan(plan);
-          if (applyTurnEdits.length >= SESSION_NORMALIZE_EDIT_CONFIRM_TURNS && opts.acceptEdits !== true) {
+          if (opts.redoTurns === true) {
+            // Every turn of the range is redone from its RisuAI text already.
+            applyTurnEdits = [];
+          } else if (ranged && applyTurnEdits.length >= SESSION_NORMALIZE_EDIT_CONFIRM_TURNS) {
+            if (!await showConfirmModal("Session Normalize", tf("sessionNormalize.range.confirmEdits", {
+              count: applyTurnEdits.length, turns: formatTurnIndexPreview(applyTurnEdits, 12),
+            }))) applyTurnEdits = [];
+          } else if (applyTurnEdits.length >= SESSION_NORMALIZE_EDIT_CONFIRM_TURNS && opts.acceptEdits !== true) {
             const firstEdited = Math.min.apply(null, applyTurnEdits);
             const choice = await showChoiceModal("Session Normalize", tf("sessionNormalize.confirmEdits", {
               count: applyTurnEdits.length,
@@ -41117,9 +41205,10 @@
             else if (choice !== "apply") applyTurnEdits = [];
           }
           editsCovered = applyTurnEdits.length > 0 || !(Array.isArray(plan.rawMismatchTurns) && plan.rawMismatchTurns.length > 0);
+          if (ranged) editsCovered = false;
           const health = await loadSummaryFailures(sid);
           const rebuild = health && health.report && Array.isArray(health.report.rebuild) ? health.report.rebuild : [];
-          if (rebuild.length > 0 && opts.askRebuild !== false && replayFromTurn <= 0) {
+          if (rebuild.length > 0 && opts.askRebuild !== false && !ranged && replayFromTurn <= 0) {
             rebuildHierarchy = await showConfirmModal("Session Normalize", tf("sessionNormalize.confirmRebuild", {
               items: formatHierarchyRebuildTargets(rebuild),
             }));
@@ -41158,6 +41247,9 @@
             apply_turn_edits: applyTurnEdits,
             rebuild_hierarchy: rebuildHierarchy,
             replay_from_turn: replayFromTurn,
+            ...(ranged ? { from_turn: Number(opts.fromTurn) || 0, to_turn: Number(opts.toTurn) || 0 } : {}),
+            ...(opts.redoTurns === true ? { redo_turns: true } : {}),
+            ...(vectorOnly ? { vector_only: true } : {}),
             force_reindex: false,
             resume_existing: true,
             dry_run: false,
@@ -46662,6 +46754,9 @@
             escapeAttr(t("sessionNormalize.description")) +
           '</div>' +
           '<div class="mo-reindex-row">' +
+            forkNormalizeRangeHtml() +
+          '</div>' +
+          '<div class="mo-reindex-row">' +
             '<label>max_items (0=all): <input type="number" id="mo-session-normalize-max" value="0" min="0" style="width:80px"></label>' +
             ' <label><input type="checkbox" id="mo-session-normalize-skip-rescan"> skip_rescan</label>' +
             '<button class="mo-btn" id="mo-session-diagnose-btn"' +
@@ -46675,6 +46770,10 @@
               (_sessionNormalizeState.loading
                 ? '⏳ ' + escapeAttr(t("sessionNormalize.normalizing"))
                 : '▶ ' + escapeAttr(t("sessionNormalize.execute"))) +
+            '</button> ' +
+            '<button class="mo-btn" id="mo-session-normalize-vector-btn"' +
+              (_sessionNormalizeState.loading ? ' disabled' : '') + '>🧬 ' +
+              escapeAttr(t("sessionNormalize.vector.button")) +
             '</button>' +
           '</div>' +
           renderSessionNormalizeRestartHtml() +
@@ -48196,11 +48295,13 @@
           const sid = _explorer.selectedSessionId;
           const maxEl = document.getElementById("mo-session-normalize-max");
           const skipRescanEl = document.getElementById("mo-session-normalize-skip-rescan");
-          if (sid) {
-            await normalizeSession(sid, maxEl ? maxEl.value : 0, { skipRescan: !!(skipRescanEl && skipRescanEl.checked) });
+          const range = forkReadNormalizeRange();
+          if (sid && range) {
+            await normalizeSession(sid, maxEl ? maxEl.value : 0, Object.assign({ skipRescan: !!(skipRescanEl && skipRescanEl.checked) }, range));
           }
         });
       }
+      forkBindNormalizeScope();
       bindSessionNormalizeRestart();
 
       // ── Sprint 3-D: Reindex 버튼 ──
@@ -54345,6 +54446,7 @@ button:disabled,input:disabled,select:disabled,textarea:disabled{opacity:.45;cur
         <div class="mo-inline-actions">
           <button class="mo-btn mo-btn-info" id="mo-test-call-publisher">${t('settings.btn.testPublisherCall')}</button>
           <button class="mo-btn mo-btn-warn" id="mo-test-call-critic">${t('settings.btn.testCriticCall')}</button>
+          <button class="mo-btn mo-btn-info" id="mo-test-call-embedding">${t('settings.btn.testEmbeddingCall')}</button>
         </div>
       </div>
       <div>
@@ -56461,6 +56563,8 @@ button:disabled,input:disabled,select:disabled,textarea:disabled{opacity:.45;cur
         }
       });
 
+      $("mo-test-call-embedding")?.addEventListener("click", () => forkTestEmbeddingCall(withUiBridgeSettings));
+
       // /wakeup 테스트
       $("mo-test-wakeup")?.addEventListener("click", async () => {
         const resultEl = $("mo-test-result");
@@ -58451,7 +58555,7 @@ button:disabled,input:disabled,select:disabled,textarea:disabled{opacity:.45;cur
             ? '<div class="mo-fr-snippet mo-note">' + escapeAttr(tf("findReplace.moreMatches", { count: entry.matches.length - FIND_REPLACE_SNIPPETS_PER_MESSAGE })) + '</div>'
             : "";
           return '<div class="mo-fr-item"><label class="mo-fr-item-head"><input type="checkbox" data-fr-entry="' + i + '"' + (entry.selected ? " checked" : "") + '>' +
-            '#' + (entry.index + 1) + ' · ' + escapeAttr(t("findReplace.role." + entry.role)) + ' · ' + entry.matches.length + '</label>' + shown + more + '</div>';
+            escapeAttr(entry.turn > 0 ? tf("findReplace.turnNumber", { turn: entry.turn }) : tf("findReplace.messageNumber", { index: entry.index + 1 })) + ' · ' + escapeAttr(t("findReplace.role." + entry.role)) + ' · ' + entry.matches.length + '</label>' + shown + more + '</div>';
         }).join("") + '</div>';
     }
     const summary = preview
@@ -58565,6 +58669,37 @@ button:disabled,input:disabled,select:disabled,textarea:disabled{opacity:.45;cur
     _findReplaceState.error = !!isError;
   }
 
+  // The message span of each turn of the chat, numbered as session normalize
+  // numbers them. Empty when the backend does not say: the preview then names
+  // messages instead of guessing turns.
+  async function resolveFindReplaceTurns(sessionId, chat) {
+    try {
+      const pairs = (await buildSessionNormalizeCompletedTurnPairs(chat)).pairs;
+      if (pairs.length === 0) return [];
+      const resolution = await requestBackendSessionRoutingTurnResolution(sessionId, "batch", pairs);
+      const resolved = resolution && Array.isArray(resolution.resolvedObservations) ? resolution.resolvedObservations : [];
+      if (resolved.length !== pairs.length) return [];
+      return pairs.map(function(pair, index) {
+        const item = resolved[index] || {};
+        const first = pair.userMessageRefs[0];
+        return {
+          turn: item.resolution === "skip_pre_route_visible_pair" ? 0 : Number(item.turn_index) || 0,
+          from: first && Number.isInteger(first.message_index) ? first.message_index : pair.risuUserMessageIndex,
+          to: pair.risuAssistantMessageIndex,
+        };
+      }).filter(function(span) { return span.turn > 0 && Number.isInteger(span.from) && Number.isInteger(span.to); });
+    } catch (err) {
+      debugLog("find and replace turn numbers unavailable:", err && err.message);
+      return [];
+    }
+  }
+
+  // 0 for a message outside every turn: the greeting, or input without a reply.
+  function findReplaceTurnOfMessage(turns, index) {
+    const span = turns.find(function(item) { return index >= item.from && index <= item.to; });
+    return span ? span.turn : 0;
+  }
+
   async function previewFindReplace() {
     const st = _findReplaceState;
     const matcher = buildFindReplaceMatcher(st.query, { regex: st.regex, caseSensitive: st.caseSensitive });
@@ -58584,11 +58719,16 @@ button:disabled,input:disabled,select:disabled,textarea:disabled{opacity:.45;cur
         setFindReplaceStatus(t("findReplace.noSession"), true);
         return;
       }
+      const entries = buildFindReplacePreview(chat.message, matcher.regex, st.replacement, st.regex, st.target);
+      if (entries.length > 0) {
+        const turns = await resolveFindReplaceTurns(where.sessionId, chat);
+        entries.forEach(function(entry) { entry.turn = findReplaceTurnOfMessage(turns, entry.index); });
+      }
       st.preview = Object.assign({}, where, {
         chatId: String(chat.id || ""),
         replacement: st.replacement,
         rule: { query: st.query, replacement: st.replacement, regex: !!st.regex, caseSensitive: !!st.caseSensitive, target: st.target },
-        entries: buildFindReplacePreview(chat.message, matcher.regex, st.replacement, st.regex, st.target),
+        entries,
       });
     } catch (err) {
       setFindReplaceStatus(tf("findReplace.failed", { error: String(err && err.message || err) }), true);
@@ -58816,7 +58956,9 @@ button:disabled,input:disabled,select:disabled,textarea:disabled{opacity:.45;cur
             ' data-session-normalize-replay-count="' + remaining + '"' +
             ' data-session-normalize-replay-sid="' + sid + '">' +
             escapeAttr(tf("sessionNormalize.review.resume", { from: stoppedAt })) + '</button>'
-          : '<button type="button" data-session-normalize-resume="' + sid + '">' +
+          : '<button type="button" data-session-normalize-resume="' + sid + '"' +
+            (Number(result.from_turn) > 0 ? ' data-session-normalize-from="' + Number(result.from_turn) + '"' : '') +
+            (Number(result.to_turn) > 0 ? ' data-session-normalize-to="' + Number(result.to_turn) + '"' : '') + '>' +
             escapeAttr(tf("sessionNormalize.review.resumeNormalize", { from: stoppedAt })) + '</button>') +
         '</div></div>';
       return html;
@@ -58857,7 +58999,12 @@ button:disabled,input:disabled,select:disabled,textarea:disabled{opacity:.45;cur
     document.querySelectorAll("[data-session-normalize-resume]").forEach((button) => {
       button.addEventListener("click", async () => {
         const sid = String(button.getAttribute("data-session-normalize-resume") || "").trim();
-        if (sid) await normalizeSession(sid, 0, { skipConfirm: true, source: "explorer_session_normalize_resume" });
+        if (sid) await normalizeSession(sid, 0, {
+          skipConfirm: true,
+          source: "explorer_session_normalize_resume",
+          fromTurn: Number(button.getAttribute("data-session-normalize-from")) || 0,
+          toTurn: Number(button.getAttribute("data-session-normalize-to")) || 0,
+        });
       });
     });
     document.querySelectorAll("[data-session-normalize-review-open]").forEach((button) => {
@@ -58885,12 +59032,16 @@ button:disabled,input:disabled,select:disabled,textarea:disabled{opacity:.45;cur
   // Restarting from turn N deletes turn N and everything after it from Archive
   // Center (the same rollback as deleting those chat logs), then normalizes:
   // normalize takes the raw text again from the open Risu chat and derives the
-  // turns from N in order.
+  // turns from N in order. With an end turn M before the last one, only what
+  // came from turns N to M is cleared and derived again; later turns stay.
   function renderSessionNormalizeRestartHtml() {
     const busy = !!_sessionNormalizeState.loading;
     return '<div class="mo-reindex-row">' +
       '<label>' + escapeAttr(t("sessionNormalize.restart.label")) +
-        ': <input type="number" id="mo-session-normalize-restart-turn" min="1" step="1" style="width:80px"></label> ' +
+        ': <input type="number" id="mo-session-normalize-restart-turn" min="1" step="1" style="width:80px"' + forkNormalizeInputValue("restartFrom") + '></label> ' +
+      '<label>' + escapeAttr(t("sessionNormalize.restart.endLabel")) +
+        ': <input type="number" id="mo-session-normalize-restart-end" min="1" step="1" style="width:80px"' + forkNormalizeInputValue("restartTo") +
+        ' title="' + escapeAttr(t("sessionNormalize.restart.endHint")) + '" placeholder="' + escapeAttr(t("sessionNormalize.range.last")) + '"></label> ' +
       '<button class="mo-btn" id="mo-session-normalize-restart-btn"' + (busy ? ' disabled' : '') + '>⟲ ' +
         escapeAttr(t("sessionNormalize.restart.button")) + '</button>' +
       '</div>';
@@ -58903,16 +59054,23 @@ button:disabled,input:disabled,select:disabled,textarea:disabled{opacity:.45;cur
       e.stopPropagation();
       const sid = _explorer.selectedSessionId;
       const input = document.getElementById("mo-session-normalize-restart-turn");
-      if (sid) await restartSessionFromTurn(sid, input ? input.value : "");
+      const endInput = document.getElementById("mo-session-normalize-restart-end");
+      if (sid) await restartSessionFromTurn(sid, input ? input.value : "", endInput ? endInput.value : "");
     });
   }
 
-  async function restartSessionFromTurn(sessionId, turnValue) {
+  async function restartSessionFromTurn(sessionId, turnValue, endValue) {
     const sid = String(sessionId || "").trim();
     const from = Number(turnValue);
     if (!sid || _sessionNormalizeState.loading) return false;
     if (!Number.isInteger(from) || from < 1) {
       alert(t("sessionNormalize.restart.invalidTurn"));
+      return false;
+    }
+    const endText = String(endValue == null ? "" : endValue).trim();
+    const end = endText === "" ? 0 : Number(endText);
+    if (endText !== "" && (!Number.isInteger(end) || end < from)) {
+      alert(t("sessionNormalize.restart.invalidEnd"));
       return false;
     }
     // The deleted raw text comes back only from the chat open in Risu.
@@ -58939,6 +59097,13 @@ button:disabled,input:disabled,select:disabled,textarea:disabled{opacity:.45;cur
       alert(tf("sessionNormalize.restart.missingTurn", { turn: from, last: last }));
       return false;
     }
+    if (end > 0 && end < last) {
+      const redone = hostTurns.filter(function(turn) { return turn >= from && turn <= end; }).length;
+      if (!await showConfirmModal("Session Normalize", tf("sessionNormalize.restart.confirmRange", { from: from, to: end, next: end + 1, count: redone }))) return false;
+      return normalizeSession(sid, 0, {
+        skipConfirm: true, askRebuild: false, fromTurn: from, toTurn: end, redoTurns: true, source: "explorer_session_normalize_redo_range",
+      });
+    }
     const count = hostTurns.filter(function(turn) { return turn >= from; }).length;
     const confirmed = await showConfirmModal("Session Normalize", tf("sessionNormalize.restart.confirm", { from: from, last: last, count: count }));
     if (!confirmed) return false;
@@ -58954,6 +59119,156 @@ button:disabled,input:disabled,select:disabled,textarea:disabled{opacity:.45;cur
       return false;
     }
     return normalizeSession(sid, 0, { skipConfirm: true, askRebuild: false, source: "explorer_session_normalize_restart" });
+  }
+
+  // The turn numbers typed in the normalize panel, kept while it is redrawn.
+  const _forkNormalizeInputs = { sessionId: "", from: "", to: "", restartFrom: "", restartTo: "" };
+  const FORK_NORMALIZE_INPUT_IDS = {
+    from: "mo-session-normalize-from",
+    to: "mo-session-normalize-to",
+    restartFrom: "mo-session-normalize-restart-turn",
+    restartTo: "mo-session-normalize-restart-end",
+  };
+
+  // Turn numbers belong to one session: another one starts with empty fields.
+  function forkNormalizeInputValue(name) {
+    const sid = String(_explorer.selectedSessionId || "");
+    if (_forkNormalizeInputs.sessionId !== sid) {
+      Object.assign(_forkNormalizeInputs, { sessionId: sid, from: "", to: "", restartFrom: "", restartTo: "" });
+    }
+    return ' value="' + escapeAttr(_forkNormalizeInputs[name]) + '"';
+  }
+
+  function forkNormalizeRangeHtml() {
+    const field = function(name, placeholder) {
+      return '<input type="number" id="' + FORK_NORMALIZE_INPUT_IDS[name] + '" min="1" step="1" style="width:80px"' + forkNormalizeInputValue(name) +
+        ' placeholder="' + escapeAttr(t(placeholder)) + '">';
+    };
+    return '<label>' + escapeAttr(t("sessionNormalize.range.label")) + ': ' + field("from", "sessionNormalize.range.first") + '</label>' +
+      ' ~ ' + field("to", "sessionNormalize.range.last") +
+      ' <span style="font-size:11px;color:#888">' + escapeAttr(t("sessionNormalize.range.hint")) + '</span>';
+  }
+
+  function forkBindNormalizeScope() {
+    Object.keys(FORK_NORMALIZE_INPUT_IDS).forEach(function(name) {
+      const input = document.getElementById(FORK_NORMALIZE_INPUT_IDS[name]);
+      if (input) input.addEventListener("input", function() { _forkNormalizeInputs[name] = input.value; });
+    });
+    const vectorButton = document.getElementById("mo-session-normalize-vector-btn");
+    if (vectorButton) {
+      vectorButton.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const sid = _explorer.selectedSessionId;
+        const range = forkReadNormalizeRange();
+        if (sid && range) {
+          await normalizeSession(sid, 0, Object.assign({ vectorOnly: true, source: "explorer_session_normalize_vector_only" }, range));
+        }
+      });
+    }
+  }
+
+  // The turns typed for normalize as { fromTurn, toTurn }, 0 for an empty
+  // side; null, after saying why, when they are not a range.
+  function forkReadNormalizeRange() {
+    const read = function(name) {
+      const input = document.getElementById(FORK_NORMALIZE_INPUT_IDS[name]);
+      // A number field reads as empty when what was typed is not a number.
+      if (input && input.validity && input.validity.badInput) return NaN;
+      const text = String(input ? input.value : "").trim();
+      return text === "" ? 0 : (Number.isInteger(Number(text)) && Number(text) >= 1 ? Number(text) : NaN);
+    };
+    const from = read("from");
+    const to = read("to");
+    if (Number.isNaN(from) || Number.isNaN(to) || (from > 0 && to > 0 && from > to)) {
+      alert(t("sessionNormalize.range.invalid"));
+      return null;
+    }
+    return { fromTurn: from, toTurn: to };
+  }
+
+  function forkNormalizeScopeConfirmText(opts) {
+    const from = Number(opts.fromTurn) > 0 ? Number(opts.fromTurn) : t("sessionNormalize.range.first");
+    const to = Number(opts.toTurn) > 0 ? Number(opts.toTurn) : t("sessionNormalize.range.last");
+    const ranged = Number(opts.fromTurn) > 0 || Number(opts.toTurn) > 0;
+    if (opts.vectorOnly !== true) return tf("sessionNormalize.range.confirm", { from: from, to: to });
+    return tf("sessionNormalize.vector.confirm", {
+      range: ranged ? tf("sessionNormalize.vector.range", { from: from, to: to }) : t("sessionNormalize.vector.all"),
+    });
+  }
+
+  // Keeps the parts of an active chat plan that are about the asked turns.
+  // Redoing them sends the RisuAI text of every one, not just of missing ones.
+  function forkNarrowNormalizePlan(plan, opts) {
+    if (!plan || !plan.ok) return plan;
+    const from = Number(opts.fromTurn) || 0;
+    const to = Number(opts.toTurn) || 0;
+    const holds = function(turn) { return Number(turn) >= from && (to <= 0 || Number(turn) <= to); };
+    const narrowed = Object.assign({}, plan);
+    ["processableTurns", "rawMissingTurns", "rawMismatchTurns", "derivedMissingTurns"].forEach(function(key) {
+      if (Array.isArray(plan[key])) narrowed[key] = plan[key].filter(holds);
+    });
+    narrowed.pairs = (Array.isArray(plan.pairs) ? plan.pairs : []).filter(function(pair) { return holds(pair && pair.turnIndex); });
+    narrowed.rows = (Array.isArray(plan.rows) ? plan.rows : []).filter(function(row) { return holds(row && row.turn_index); });
+    if (opts.redoTurns === true) narrowed.processableTurns = narrowed.pairs.map(function(pair) { return Number(pair.turnIndex); });
+    return narrowed;
+  }
+
+  // How many vectors a normalize wrote, could not write, and removed, with the
+  // provider's own reason for the first failure.
+  function forkNormalizeVectorResultHtml(result) {
+    const reindex = result && result.reindex && typeof result.reindex === "object" ? result.reindex : {};
+    const delivery = result && result.vector_delivery && typeof result.vector_delivery === "object" ? result.vector_delivery : {};
+    const errors = Array.isArray(reindex.errors) ? reindex.errors : [];
+    const failed = errors.length + Number(delivery.failed || 0);
+    if (!(result && result.vector_only) && failed === 0) return "";
+    const line = function(text, color) {
+      return '<div class="mo-session-normalize-more"' + (color ? ' style="color:' + color + '"' : '') + '>' + escapeAttr(text) + '</div>';
+    };
+    let html = line(tf("sessionNormalize.vector.result", {
+      saved: Number(reindex.upserted || 0) + Number(delivery.completed || 0),
+      failed: failed,
+      removed: Number(reindex.orphan_vectors_deleted || 0),
+    }), failed > 0 ? "" : "#9dafd1");
+    if (errors.length > 0) html += line(tf("sessionNormalize.vector.error", { error: String(errors[0]) }));
+    return html;
+  }
+
+  // Embeds a short text with the values now in the settings form, saved or not.
+  // withUiBridgeSettings lives inside the settings screen, so it is passed in.
+  async function forkTestEmbeddingCall(withUiBridgeSettings) {
+    const resultEl = document.getElementById("mo-test-result");
+    if (!resultEl) return;
+    const value = function(id) { return String((document.getElementById(id) || {}).value || "").trim(); };
+    const show = function(kind, text) {
+      resultEl.innerHTML = '<div class="mo-status mo-status-' + kind + '">' + escapeAttr(text) + '</div>';
+    };
+    const timeoutMs = getEmbeddingTimeoutMs(value("mo-embeddingTimeout"));
+    show("wait", t("embeddingTest.loading"));
+    try {
+      const data = await withUiBridgeSettings(bridgeSettings => bridgeFetch("/embedding/test", {
+        bridgeSettings,
+        method: "POST",
+        timeoutMs: timeoutMs + 5000,
+        body: {
+          provider: normalizeEmbeddingProvider(value("mo-embeddingProvider"), DEFAULT_SETTINGS.embeddingProvider),
+          api_key: value("mo-embeddingApiKey"),
+          endpoint: value("mo-embeddingEndpoint"),
+          model: value("mo-embeddingModel"),
+          timeout_ms: timeoutMs,
+        },
+      }));
+      if (data && data.status === "ok") {
+        show("ok", tf("embeddingTest.ok", { model: data.response_model || data.model, dimensions: Number(data.dimensions || 0), ms: Number(data.elapsed_ms || 0) }));
+      } else if (data && data.code === "embedding_config_incomplete") {
+        show("fail", tf("embeddingTest.missing", { fields: (Array.isArray(data.missing_fields) ? data.missing_fields : []).join(", ") }));
+      } else {
+        show("fail", tf("embeddingTest.failed", {
+          error: data && data.error ? data.error : formatBridgeFailureForDisplay("/embedding/test", "no response"),
+        }));
+      }
+    } catch (err) {
+      show("fail", tf("embeddingTest.failed", { error: err && err.message ? err.message : String(err || "unknown") }));
+    }
   }
 
   // ──────────────────────────────────────────────────────────────

@@ -217,6 +217,7 @@ func (s *Server) adminCanonicalMemoryReplayCandidates(
 	ctx context.Context,
 	sid string,
 	maxItems int,
+	turns normalizeTurnRange,
 ) ([]adminCanonicalMemoryReplayCandidate, []int64, []string, error) {
 	lister, ok := s.Store.(store.ActiveSourceRevisionLister)
 	if !ok {
@@ -240,6 +241,15 @@ func (s *Server) adminCanonicalMemoryReplayCandidates(
 	active, err := lister.ListActiveSourceRevisions(ctx, sid, 0, 0)
 	if err != nil {
 		return nil, nil, nil, err
+	}
+	if turns.active() {
+		inRange := active[:0:0]
+		for _, source := range active {
+			if turns.holds(source.TurnIndex) {
+				inRange = append(inRange, source)
+			}
+		}
+		active = inRange
 	}
 	if maxItems > 0 && len(active) > maxItems {
 		active = active[:maxItems]
@@ -355,6 +365,7 @@ func (s *Server) runAdminReindexJob(ctx context.Context, sid string, req map[str
 	force := completeTurnBoolFromAny(req["force"])
 	dryRun := completeTurnBoolFromAny(req["dry_run"])
 	background := completeTurnBoolFromAny(req["background"])
+	turns := normalizeTurnRange{From: intFromAny(req["from_turn"], 0), To: intFromAny(req["to_turn"], 0)}
 	meta := mapFromAny(req["client_meta"])
 	cfg := s.completeTurnExtractionConfig(meta)
 	staleDeleteOperationsRejected := int64(0)
@@ -457,6 +468,7 @@ func (s *Server) runAdminReindexJob(ctx context.Context, sid string, req map[str
 	if gaps != nil {
 		allWorldRules = gaps.onlyGapWorldRules(allWorldRules)
 	}
+	allWorldRules = turns.keepWorldRules(allWorldRules)
 	// A dry run lists what a repair would touch, without changing anything.
 	vectorGapPreview := map[string]any(nil)
 	if dryRun {
@@ -480,7 +492,7 @@ func (s *Server) runAdminReindexJob(ctx context.Context, sid string, req map[str
 	if !dryRun {
 		var err error
 		canonicalCandidates, invalidSourceTurns, sourceErrors, err =
-			s.adminCanonicalMemoryReplayCandidates(ctx, sid, maxItems)
+			s.adminCanonicalMemoryReplayCandidates(ctx, sid, maxItems, turns)
 		if errors.Is(err, store.ErrNotEnabled) {
 			canonicalOwnerUnavailable = true
 			if len(allMemories) > 0 || len(allEvidence) > 0 {
@@ -504,6 +516,9 @@ func (s *Server) runAdminReindexJob(ctx context.Context, sid string, req map[str
 				reportedTurns[turn] = struct{}{}
 			}
 			markUnmatched := func(turn int64, artifact string, id int64) {
+				if !turns.holds(int(turn)) {
+					return
+				}
 				if _, ok := coveredTurns[turn]; ok {
 					return
 				}
@@ -533,6 +548,9 @@ func (s *Server) runAdminReindexJob(ctx context.Context, sid string, req map[str
 					continue
 				}
 				captureStage := strings.TrimSpace(item.CaptureStage)
+				if !turns.holds(turn) {
+					continue
+				}
 				if captureStage != "" && captureStage != "critic_extract" {
 					sourceErrors = append(sourceErrors, fmt.Sprintf(
 						"evidence:%d has unsupported capture_stage %q for canonical admission replay",
@@ -548,6 +566,9 @@ func (s *Server) runAdminReindexJob(ctx context.Context, sid string, req map[str
 			}
 		}
 	}
+	// Finding none to replay is a problem only when the session has none at
+	// all, not when its gaps or the asked turns leave none.
+	canonicalSourcesFound := len(canonicalCandidates) > 0 || turns.active()
 	if gaps != nil {
 		canonicalCandidates = gaps.onlyGapCandidates(canonicalCandidates)
 	}
@@ -584,7 +605,7 @@ func (s *Server) runAdminReindexJob(ctx context.Context, sid string, req map[str
 	totalCandidates := len(canonicalCandidates) + len(invalidSourceTurns) + derivedWorldRuleCandidates
 	if dryRun {
 		totalCandidates = len(publicMemories) + derivedEvidenceCandidates + derivedWorldRuleCandidates
-	} else if len(canonicalCandidates) == 0 && len(invalidSourceTurns) == 0 &&
+	} else if !canonicalSourcesFound && len(invalidSourceTurns) == 0 &&
 		(len(allMemories) > 0 || len(allEvidence) > 0) {
 		invalidSourceTurns = append(invalidSourceTurns, 0)
 		sourceErrors = append(sourceErrors, "canonical source revision is missing for memory/evidence reindex")

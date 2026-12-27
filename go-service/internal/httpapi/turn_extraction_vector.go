@@ -319,7 +319,7 @@ func callOllamaEmbedding(ctx context.Context, cfg completeTurnEmbeddingConfig, i
 		return "", "", err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", "", &embeddingStatusError{code: resp.StatusCode, message: "embedding upstream returned " + resp.Status}
+		return "", "", newEmbeddingStatusError(resp, raw, cfg.APIKey)
 	}
 	var data map[string]any
 	if err := json.Unmarshal(raw, &data); err != nil {
@@ -368,7 +368,7 @@ func callOpenAICompatibleEmbedding(ctx context.Context, cfg completeTurnEmbeddin
 		return "", "", err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", "", &embeddingStatusError{code: resp.StatusCode, message: "embedding upstream returned " + resp.Status}
+		return "", "", newEmbeddingStatusError(resp, raw, cfg.APIKey)
 	}
 	var data map[string]any
 	if err := json.Unmarshal(raw, &data); err != nil {
@@ -424,7 +424,7 @@ func callVoyageContextualizedEmbeddings(ctx context.Context, cfg completeTurnEmb
 		return nil, "", err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, "", &embeddingStatusError{code: resp.StatusCode, message: "embedding upstream returned " + resp.Status}
+		return nil, "", newEmbeddingStatusError(resp, raw, cfg.APIKey)
 	}
 	var data map[string]any
 	if err := json.Unmarshal(raw, &data); err != nil {

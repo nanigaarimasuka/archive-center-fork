@@ -262,7 +262,7 @@ func callOpenAICompatibleEmbeddingBatch(ctx context.Context, cfg completeTurnEmb
 		return nil, "", err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, "", &embeddingStatusError{code: resp.StatusCode, message: "embedding upstream returned " + resp.Status}
+		return nil, "", newEmbeddingStatusError(resp, raw, cfg.APIKey)
 	}
 	var data map[string]any
 	if err := json.Unmarshal(raw, &data); err != nil {

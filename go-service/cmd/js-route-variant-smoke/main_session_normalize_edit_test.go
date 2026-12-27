@@ -163,12 +163,22 @@ function captureSessionHostContextFromCache() { return hostContext; }
 async function computeActiveChatRescanDryRunPlan() { return {ok: true, pairs: [3, 4, 5, 6].map(n => ({turnIndex: n}))}; }
 async function showConfirmModal(title, text) { calls.push("confirm " + text); return confirmAnswer; }
 async function executeAutoRollback(sid, turn, reason, detail, options) { calls.push("rollback " + sid + " " + turn + " " + options.requestSource); return rollbackOK; }
-async function normalizeSession(sid, max, options) { calls.push("normalize " + sid + " " + options.skipConfirm + " " + options.source); return true; }
-` + extractJSFunctionBlockForTest(t, src, "async function restartSessionFromTurn(sessionId, turnValue)") + `
+async function normalizeSession(sid, max, options) { calls.push("normalize " + sid + " " + options.skipConfirm + " " + options.source + (options.redoTurns ? " redo " + options.fromTurn + "-" + options.toTurn : "")); return true; }
+` + extractJSFunctionBlockForTest(t, src, "async function restartSessionFromTurn(sessionId, turnValue, endValue)") + `
 (async () => {
   assert(await restartSessionFromTurn("sess", "4") === true, "restart ran");
   assert(calls.length === 3 && calls[0].includes('"from":4') && calls[0].includes('"last":6') && calls[0].includes('"count":3'), "confirm first: " + calls[0]);
   assert(calls[1] === "rollback sess 4 manual" && calls[2] === "normalize sess true explorer_session_normalize_restart", "rollback then normalize: " + calls);
+
+  calls.length = 0;
+  assert(await restartSessionFromTurn("sess", "4", "5") === true, "restart with an end turn ran");
+  assert(calls.length === 2 && calls[0].includes("restart.confirmRange") && calls[0].includes('"next":6') && calls[0].includes('"count":2'), "range confirm: " + calls[0]);
+  assert(calls[1] === "normalize sess true explorer_session_normalize_redo_range redo 4-5", "a range is redone without a rollback: " + calls);
+  calls.length = 0;
+  assert(await restartSessionFromTurn("sess", "4", "6") === true && calls[1] === "rollback sess 4 manual", "ending at the last turn is a full restart: " + calls);
+  for (const bad of ["3", "0", "4.5"]) {
+    assert(await restartSessionFromTurn("sess", "4", bad) === false && alerts.at(-1).includes("invalidEnd"), "bad end turn " + bad);
+  }
 
   calls.length = 0;
   for (const bad of ["", "0", "2.5", "-3"]) {
