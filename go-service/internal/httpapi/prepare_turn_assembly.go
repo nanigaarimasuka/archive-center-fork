@@ -85,6 +85,8 @@ type prepareTurnAssemblyInput struct {
 	RawTurnsInRequestFrom        int
 	ResolvedThreads              []store.PendingThread
 	OverflowMinRelevance         *float64
+	// ReuseReadingForms keeps reading forms across requests (not in debug mode).
+	ReuseReadingForms bool
 }
 
 // Immutable source projections shared only by the initial assembly and searches
@@ -199,6 +201,10 @@ func buildPrepareTurnAssembly(input prepareTurnAssemblyInput, assembleDelivery b
 	preparationSpan := input.Measurement.start("assembly.request_preparation")
 	preparation := newPrepareTurnRequestPreparation(common)
 	preparation.metrics = input.Measurement
+	if input.ReuseReadingForms {
+		preparation.sharedReadingForms = keptReadingFormCache()
+		preparation.leanItems = true
+	}
 	preparationSpan.end()
 	generalMemories, publicProjectionTrace := common.GeneralMemories, common.PublicTrace
 	recallLimit := len(memories) + len(kgTriples) + len(evidence) + len(chatLogs) + len(storylines) + len(worldRules) + len(charStates) + len(pendingThreads) + len(canonicalLayers) + len(episodeSums) + len(personaEntries) + len(characterPrivateMemories)
@@ -514,7 +520,7 @@ func buildPrepareTurnAssembly(input prepareTurnAssemblyInput, assembleDelivery b
 			fact := &out.PriorityFactSeeds[i].Fact
 			reading := *fact.Reading
 			reading.fingerprint = [32]byte{}
-			reading.Parts = append(append([]prepareTurnMemoryPart(nil), reading.Parts...), prepareTurnMemoryPart{
+			reading.Parts = append(append([]*prepareTurnMemoryPart(nil), reading.Parts...), &prepareTurnMemoryPart{
 				Key: "@relation_validity", Label: "relation validity",
 				Value: periodStart + " to " + periodEnd + "; historical support, not current-state authority; an unrecorded end does not establish ongoing validity",
 			})
@@ -1376,8 +1382,11 @@ func buildPrepareTurnAssembly(input prepareTurnAssemblyInput, assembleDelivery b
 	// Lifecycle readings depend only on the states and the clock.
 	var temporalParts prepareTurnTemporalParts
 	var lifecycleReadingsOnce sync.Once
-	var lifecycleReadings map[string][]prepareTurnMemoryPart
-	// So do the superseded memories: vector-only facts attach one at a time.
+	var lifecycleReadings map[string][]*prepareTurnMemoryPart
+	// So do the closed threads and the superseded memories: vector-only facts
+	// attach one at a time.
+	var closedThreadsOnce sync.Once
+	var closedThreads []prepareTurnClosedThread
 	var supersessionsOnce sync.Once
 	var supersessions map[int64][]prepareTurnSupersession
 	out.attachSourceContext = func(target *prepareTurnInjectionAssembly) {
@@ -1385,7 +1394,8 @@ func buildPrepareTurnAssembly(input prepareTurnAssemblyInput, assembleDelivery b
 			lifecycleReadings = prepareTurnLifecycleReadings(narrativeCurrentValues, fieldStoryClock)
 		})
 		prepareTurnAttachLifecycleReadings(target, lifecycleReadings)
-		prepareTurnAttachResolvedThreadContext(target, input.ResolvedThreads)
+		closedThreadsOnce.Do(func() { closedThreads = prepareTurnClosedThreads(input.ResolvedThreads) })
+		prepareTurnAttachResolvedThreadContext(target, closedThreads)
 		supersessionsOnce.Do(func() { supersessions = prepareTurnSupersessions(input.Memories) })
 		prepareTurnAttachSupersededMemoryContext(target, supersessions)
 		prepareTurnAttachCurrentStatePlan(target, currentStatePlan(target.PriorityEntityAliases))

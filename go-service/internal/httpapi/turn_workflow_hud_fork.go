@@ -36,3 +36,15 @@ func (l *turnWorkflowHUDLedger) addBackupLLMWarning(requestID string, roles []st
 	entry.view.Severity = turnWorkflowHUDSeverityWarning
 	l.touchLocked(entry, time.Now().UTC())
 }
+
+// dropEndedHistoriesLocked keeps only the last snapshot of every request that
+// has ended. The earlier ones exist so that a progress stream can follow each
+// step; whoever connects after the end needs just the outcome. Without this
+// up to 512 requests keep some fifty snapshots each until a restart.
+func (l *turnWorkflowHUDLedger) dropEndedHistoriesLocked() {
+	for _, entry := range l.entries {
+		if last := len(entry.history) - 1; last > 0 && turnWorkflowHUDTerminal(entry.view.Status) {
+			entry.history = []turnWorkflowHUDViewModel{entry.history[last]}
+		}
+	}
+}

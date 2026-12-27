@@ -211,6 +211,14 @@ type prepareTurnPriorityMemoryCandidate struct {
 	StorylineSurface             string
 	IdentityMetadata             []string
 	RenderedText                 string
+	// renderedPrefix, when renderedLazy, makes RenderedText its prefix and
+	// Minimum.text(): a deferred candidate's long line is not kept.
+	renderedPrefix string
+	renderedLazy   bool
+}
+
+func (t prepareTurnLazyRenderedText) MarshalJSON() ([]byte, error) {
+	return json.Marshal(t.prefix + t.form.text())
 }
 
 type prepareTurnPriorityTurnSummaryCandidate struct {
@@ -938,8 +946,8 @@ func prepareTurnPriorityStructuredMemoryItemFacts(sourceKey string, raw any) []p
 	// The producer defines one structured observation here. Keep its original
 	// expression and explicit qualifiers together, without inferring relations
 	// between different observations in the surrounding turn.
-	readingParts := []prepareTurnMemoryPart{}
-	for _, part := range []prepareTurnMemoryPart{{Key: "subject", Label: "subject", Value: subject}, {Key: "target", Label: "target", Value: target}} {
+	readingParts := []*prepareTurnMemoryPart{}
+	for _, part := range []*prepareTurnMemoryPart{{Key: "subject", Label: "subject", Value: subject}, {Key: "target", Label: "target", Value: target}} {
 		if part.Value != "" && !strings.Contains(detail, part.Value) {
 			readingParts = append(readingParts, part)
 		}
@@ -948,10 +956,10 @@ func prepareTurnPriorityStructuredMemoryItemFacts(sourceKey string, raw any) []p
 	for _, fact := range facts {
 		memberTexts = append(memberTexts, fact.Text)
 	}
-	readingParts = append(readingParts, prepareTurnMemoryPart{Key: "expression", Label: sourceKey, Value: detail, FactTexts: memberTexts})
+	readingParts = append(readingParts, &prepareTurnMemoryPart{Key: "expression", Label: sourceKey, Value: detail, FactTexts: memberTexts})
 	for _, field := range []string{"scope", "scope_name", "condition", "conditions", "exception", "exceptions", "restriction", "restrictions", "when", "unless", "knowledge_scope", "context_expression", "counterpart_expression", "location", "scene_location"} {
 		if text := prepareTurnPriorityScalarText(item[field]); text != "" && !strings.Contains(detail, text) {
-			readingParts = append(readingParts, prepareTurnMemoryPart{Key: field, Label: field, Value: text})
+			readingParts = append(readingParts, &prepareTurnMemoryPart{Key: field, Label: field, Value: text})
 		}
 	}
 	if len(facts) > 1 || len(readingParts) > 1 {
@@ -1055,12 +1063,15 @@ func prepareTurnPriorityFactsFromMemory(item store.Memory) ([]prepareTurnPriorit
 				items[j].SourcePath = fmt.Sprintf("/%s/%d/expression", key, index)
 				if items[j].Reading != nil {
 					reading := *items[j].Reading
-					reading.Parts = append([]prepareTurnMemoryPart(nil), reading.Parts...)
+					reading.Parts = append([]*prepareTurnMemoryPart(nil), reading.Parts...)
 					reading.Path = fmt.Sprintf("/%s/%d", key, index)
 					// Local field names such as "expression" are scoped to their
 					// observed record, never shared with a sibling observation.
+					// Parts are shared between readings: change copies.
 					for k := range reading.Parts {
-						reading.Parts[k].Key = reading.Path + "/" + reading.Parts[k].Key
+						copied := *reading.Parts[k]
+						copied.Key = reading.Path + "/" + copied.Key
+						reading.Parts[k] = &copied
 					}
 					items[j].Reading = &reading
 				}
@@ -1078,7 +1089,7 @@ func prepareTurnPriorityFactsFromMemory(item store.Memory) ([]prepareTurnPriorit
 		}
 		path := fmt.Sprintf("/evidence_excerpts/%d", index)
 		fact := prepareTurnPriorityMemoryFact{Text: excerpt, SourcePath: path, FamilyKey: collapseTextKey(excerpt), ValueKey: collapseTextKey(excerpt), TemporalContext: prepareTurnSourceTemporalContext(temporal, nil)}
-		fact.Reading = &prepareTurnMemoryContext{Path: path, Label: "Recorded source excerpt", Parts: []prepareTurnMemoryPart{{Key: path, Value: excerpt, FactTexts: []string{excerpt}}}}
+		fact.Reading = &prepareTurnMemoryContext{Path: path, Label: "Recorded source excerpt", Parts: []*prepareTurnMemoryPart{{Key: path, Value: excerpt, FactTexts: []string{excerpt}}}}
 		facts = append(facts, fact)
 	}
 	if structuredCount > 0 {
@@ -1139,6 +1150,9 @@ func appendPrepareTurnPriorityMemoryFactSeeds(out *prepareTurnInjectionAssembly,
 	observations := map[int64][]any{}
 	for _, hit := range hits {
 		observations[prepareTurnVectorMemoryRowID(hit)] = sliceFromAny(hit["recall_queries"])
+	}
+	if out.preparation != nil {
+		out.preparation.primePublicMemorySeeds(pool)
 	}
 	seen := map[string]bool{}
 	for _, item := range pool {
@@ -1256,12 +1270,27 @@ type prepareTurnPriorityLexicalTerm struct {
 type prepareTurnPriorityLexicalText struct {
 	terms []prepareTurnPriorityLexicalTerm
 	// termIDs, when set, holds each term's request lexical id (one per term
-	// value), so scorers can remember a term's lookups by id.
+	// value), so scorers can remember a term's lookups by id. The terms are
+	// then lexicon.terms[id] and terms is nil: thousands of readings repeat
+	// the same terms, and a copy of each term per reading took gigabytes.
 	termIDs []int32
+	lexicon *prepareTurnLexicon
 	needle  string
 	// A composed reading keeps its needle as ordered segments instead of one
 	// joined copy; needle is then empty and the needle is their concatenation.
 	needleSegments []prepareTurnNeedleSegment
+}
+
+// termList is the terms in order, whether held or named by id.
+func (t prepareTurnPriorityLexicalText) termList() []prepareTurnPriorityLexicalTerm {
+	if t.termIDs == nil {
+		return t.terms
+	}
+	out := make([]prepareTurnPriorityLexicalTerm, len(t.termIDs))
+	for k, id := range t.termIDs {
+		out[k] = t.lexicon.terms[id]
+	}
+	return out
 }
 
 // id >= 0 marks a segment shared through the request cache (the same id is the
@@ -1274,6 +1303,7 @@ type prepareTurnNeedleSegment struct {
 // Source text analysis is independent of the question. Request preparation can
 // reuse it while each question still computes its own overlap and relevance.
 func prepareTurnPriorityAnalyzeText(text string) prepareTurnPriorityLexicalText {
+	text = prepareTurnMeaningText(text)
 	terms := []prepareTurnPriorityLexicalTerm{}
 	for _, term := range prepareTurnRecallTerms(text) {
 		terms = append(terms, prepareTurnPriorityLexicalTermOf(term))
@@ -1458,13 +1488,23 @@ func prepareTurnPriorityRelevanceScorer(queries []string, fallbackQuery string, 
 				return hit
 			}
 			n := 0
-			for k, term := range analyzed.terms {
+			count := len(analyzed.terms)
+			if analyzed.termIDs != nil {
+				count = len(analyzed.termIDs)
+			}
+			for k := 0; k < count; k++ {
+				var term prepareTurnPriorityLexicalTerm
 				var hit termHit
 				if analyzed.termIDs != nil {
 					id := int(analyzed.termIDs[k])
+					term = analyzed.lexicon.terms[id]
 					hits := *index.hits
 					if id >= len(hits) {
-						hits = append(hits, make([]termHit, id+1-len(hits))...)
+						// Room for every term known so far: growing term by term
+						// copied the table many times over.
+						grown := make([]termHit, max(id+1, len(analyzed.lexicon.terms)))
+						copy(grown, hits)
+						hits = grown
 						*index.hits = hits
 					}
 					if !hits[id].known {
@@ -1472,6 +1512,7 @@ func prepareTurnPriorityRelevanceScorer(queries []string, fallbackQuery string, 
 					}
 					hit = hits[id]
 				} else {
+					term = analyzed.terms[k]
 					hit = lookup(term)
 				}
 				if exactAllowed && hit.exact >= 0 && !seen[hit.exact] {
@@ -1733,7 +1774,7 @@ func prepareTurnPriorityEntityKey(surface string, aliases map[string]any) string
 	return comparableEntityKey(surface)
 }
 
-func prepareTurnPrioritySemanticMatchRank(candidate prepareTurnPriorityMemoryCandidate, semantic prepareTurnPrioritySemanticFact) int {
+func prepareTurnPrioritySemanticMatchRank(candidate *prepareTurnPriorityMemoryCandidate, semantic *prepareTurnPrioritySemanticFact) int {
 	if candidate.SourceTurn > 0 && semantic.SourceTurn > 0 && candidate.SourceTurn != semantic.SourceTurn {
 		return 0
 	}
@@ -1843,13 +1884,19 @@ func prepareTurnPriorityCandidateMap(candidate prepareTurnPriorityMemoryCandidat
 	if len(candidate.IdentityMetadata) > 0 {
 		out["identity_metadata"] = append([]string(nil), candidate.IdentityMetadata...)
 	}
-	if strings.TrimSpace(candidate.RenderedText) != "" && candidate.RenderedText != candidate.CompleteText {
-		out["rendered_text"] = candidate.RenderedText
+	if rendered := candidate.renderedText(); strings.TrimSpace(rendered) != "" && rendered != candidate.CompleteText {
+		if candidate.renderedLazy {
+			// Rendered again only when encoded: normal responses drop it.
+			out["rendered_text"] = prepareTurnLazyRenderedText{candidate.renderedPrefix, candidate.Minimum}
+		} else {
+			out["rendered_text"] = rendered
+		}
 	}
 	if exposeText {
 		out["complete_text"] = candidate.CompleteText
 		if candidate.Minimum != nil {
-			out["minimum_context_text"] = candidate.Minimum.Text
+			// Rendered only when the response is encoded: normal responses drop it.
+			out["minimum_context_text"] = prepareTurnLazyFormText{candidate.Minimum}
 			out["context_refs"] = candidate.Minimum.Refs
 			out["minimum_context_chars"] = candidate.Minimum.Chars
 			out["context_group"] = candidate.Minimum.Group
@@ -1909,7 +1956,8 @@ func prepareTurnBuildPriorityTurnSummaries(resolved []prepareTurnPriorityMemoryC
 	currentScores := map[string]float64{}
 	low, high := 1.0, 0.0
 	if len(currentQuery) > 0 {
-		for _, candidate := range resolved {
+		for index := range resolved {
+			candidate := &resolved[index]
 			if candidate.SourceTable != "memories" || strings.TrimSpace(candidate.ParentLineText) == "" {
 				continue
 			}
@@ -1921,10 +1969,11 @@ func prepareTurnBuildPriorityTurnSummaries(resolved []prepareTurnPriorityMemoryC
 		}
 	}
 	bySource := map[string]*prepareTurnPriorityTurnSummaryCandidate{}
-	linkedBySource := map[string][]prepareTurnPriorityMemoryCandidate{}
+	linkedBySource := map[string][]*prepareTurnPriorityMemoryCandidate{}
 	boundarySeen := map[string]map[string]bool{}
 	order := []string{}
-	for _, candidate := range resolved {
+	for index := range resolved {
+		candidate := &resolved[index]
 		if candidate.SourceTable != "memories" || strings.TrimSpace(candidate.ParentLineText) == "" {
 			continue
 		}
@@ -2009,13 +2058,13 @@ func prepareTurnBuildPriorityTurnSummaries(resolved []prepareTurnPriorityMemoryC
 					continue
 				}
 				if form == nil {
-					form = &prepareTurnMemoryForm{Group: candidate.Minimum.Group, Parts: []prepareTurnMemoryFormPart{{Key: "/@summary", Text: summary.CompleteText}}}
+					form = &prepareTurnMemoryForm{Group: candidate.Minimum.Group, Parts: []*prepareTurnMemoryFormPart{{Key: "/@summary", Text: summary.CompleteText}}}
 					if summary.Minimum != nil {
 						*form = *summary.Minimum
-						form.Parts = append([]prepareTurnMemoryFormPart(nil), summary.Minimum.Parts...)
+						form.Parts = append([]*prepareTurnMemoryFormPart(nil), summary.Minimum.Parts...)
 					} else if summary.CompleteText == candidate.CompleteText {
 						*form = *candidate.Minimum
-						form.Parts = append([]prepareTurnMemoryFormPart(nil), candidate.Minimum.Parts...)
+						form.Parts = append([]*prepareTurnMemoryFormPart(nil), candidate.Minimum.Parts...)
 					}
 					for _, existing := range form.Parts {
 						seen[existing.Key] = true
@@ -2033,6 +2082,7 @@ func prepareTurnBuildPriorityTurnSummaries(resolved []prepareTurnPriorityMemoryC
 				lines = append(lines, part.Text)
 			}
 			form.Text = strings.Join(lines, "\n")
+			form.partsText = false
 			form.Chars = len([]rune(form.Text))
 			summary.Minimum = form
 		}
@@ -2221,13 +2271,19 @@ func prepareTurnBuildPriorityCandidates(out *prepareTurnInjectionAssembly, query
 			SpeakerSurface: fact.SpeakerSurface, LocationSurface: fact.LocationSurface, StorylineSurface: fact.StorylineSurface,
 		}}
 	}
-	appendCandidate := func(seed prepareTurnPriorityFactSeed) {
+	// keys, when given, is the seed's template key computed ahead.
+	appendCandidate := func(seed prepareTurnPriorityFactSeed, keys ...prepareTurnSourceTemplateKey) {
 		if strings.TrimSpace(seed.Fact.Text) == "" {
 			return
 		}
 		var prepared prepareTurnSourceTemplate
 		if out.preparation != nil {
-			key := out.preparation.sourceSeedKey(seed, query)
+			var key prepareTurnSourceTemplateKey
+			if len(keys) > 0 {
+				key = keys[0]
+			} else {
+				key = out.preparation.sourceSeedKey(seed, query)
+			}
 			var found bool
 			prepared, found = out.preparation.seedTemplates[key]
 			if !found {
@@ -2255,12 +2311,17 @@ func prepareTurnBuildPriorityCandidates(out *prepareTurnInjectionAssembly, query
 		candidate.RecallQueries = append([]any{}, seed.RecallQueries...)
 		candidates = append(candidates, candidate)
 	}
-	for _, seed := range out.PriorityFactSeeds {
+	seedKeys := out.preparation.primeFactSeeds(out.PriorityFactSeeds, querySet, query)
+	for index, seed := range out.PriorityFactSeeds {
 		seededParentKeys[seed.SourceTable+"\x1f"+seed.ParentLineKey] = true
 		if seed.RenderedSourceTable != "" {
 			seededParentKeys[seed.RenderedSourceTable+"\x1f"+seed.ParentLineKey] = true
 		}
-		appendCandidate(seed)
+		if seedKeys != nil {
+			appendCandidate(seed, seedKeys[index])
+		} else {
+			appendCandidate(seed)
+		}
 	}
 	for _, input := range prepareTurnPriorityMemoryInputs(out) {
 		for _, line := range prepareTurnDeliveryItems(input.Text) {
@@ -2372,7 +2433,7 @@ func prepareTurnBuildPriorityCandidates(out *prepareTurnInjectionAssembly, query
 			semanticBucketMax = len(possible)
 		}
 		for _, index := range possible {
-			rank := prepareTurnPrioritySemanticMatchRank(candidates[index], semantic)
+			rank := prepareTurnPrioritySemanticMatchRank(&candidates[index], &semantic)
 			if rank > bestRank || (rank > 0 && rank == bestRank && index < bestIndex) {
 				bestRank = rank
 				bestIndex = index
@@ -2655,16 +2716,43 @@ func renderPrepareTurnPriorityMemoryDeliveryPlan(out *prepareTurnInjectionAssemb
 	currentLookup := newPrepareTurnCurrentPartLookup()
 	// A form's delivery parts depend only on the form, which is not changed
 	// while rendering; rows read them without changing them.
-	deliveryPartsByForm := map[*prepareTurnMemoryForm][]prepareTurnMemoryFormPart{}
+	deliveryPartsByForm := map[*prepareTurnMemoryForm][]*prepareTurnMemoryFormPart{}
+	deliveredParts := map[*prepareTurnMemoryFormPart]*prepareTurnMemoryFormPart{}
 	distinctDeliveryParts := map[*prepareTurnMemoryForm]bool{}
-	deliveryParts := func(form *prepareTurnMemoryForm) []prepareTurnMemoryFormPart {
+	deliveryParts := func(form *prepareTurnMemoryForm) []*prepareTurnMemoryFormPart {
 		parts, ok := deliveryPartsByForm[form]
 		if !ok {
-			parts = prepareTurnMemoryDeliveryParts(form.Parts)
+			var distinct, kept bool
+			if parts, distinct, kept = form.keptDelivery(); !kept {
+				parts = prepareTurnMemoryDeliveryPartsWith(form.Parts, deliveredParts)
+				distinct = prepareTurnMemoryPartsDistinct(parts)
+			}
 			deliveryPartsByForm[form] = parts
-			distinctDeliveryParts[form] = prepareTurnMemoryPartsDistinct(parts)
+			distinctDeliveryParts[form] = distinct
 		}
 		return parts
+	}
+	// Nearly every candidate's row is previewed; comparing the parts of their
+	// forms is most of that work and independent of the others.
+	primeDeliveryParts := func() {
+		forms := []*prepareTurnMemoryForm{}
+		for index := range resolved {
+			form := resolved[index].Minimum
+			if form == nil || form.kept != nil {
+				continue
+			}
+			if _, ok := deliveryPartsByForm[form]; !ok {
+				deliveryPartsByForm[form] = prepareTurnMemoryDeliveryPartsWith(form.Parts, deliveredParts)
+				forms = append(forms, form)
+			}
+		}
+		distinct := make([]bool, len(forms))
+		prepareTurnParallelFor(len(forms), func(i int) {
+			distinct[i] = prepareTurnMemoryPartsDistinct(deliveryPartsByForm[forms[i]])
+		})
+		for i, form := range forms {
+			distinctDeliveryParts[form] = distinct[i]
+		}
 	}
 	hasUndeliveredCurrentState := func(form *prepareTurnMemoryForm) bool {
 		if form != nil {
@@ -2697,35 +2785,32 @@ func renderPrepareTurnPriorityMemoryDeliveryPlan(out *prepareTurnInjectionAssemb
 	borrowing := false
 	protectedHasGuard := strings.Contains(out.ProtectedMemoryText, prepareTurnProtectedCardGuard)
 	// A later budget pass must not change the original reading/selection order.
-	lineOrder := map[string]map[string]int{}
-	// Lines are long and mostly repeat; a line whose storage was seen before
-	// is found without hashing it. Writing lineOrder directly clears this.
-	type laneLineStorage struct {
-		lane string
-		line prepareTurnTextStorage
-	}
-	lineOrderByStorage := map[laneLineStorage]int{}
-	rememberLineOrder := func(lane, line string) int {
-		stored := laneLineStorage{lane, prepareTurnStorageOf(line)}
-		if order, ok := lineOrderByStorage[stored]; ok {
-			return order
-		}
+	// Lines are kept by their SHA-256: equal lines share an order as before,
+	// and the long lines of deferred candidates need not be kept.
+	lineOrder := map[string]map[[sha256.Size]byte]int{}
+	rememberLineOrderHash := func(lane string, sum [sha256.Size]byte) int {
 		if lineOrder[lane] == nil {
-			lineOrder[lane] = map[string]int{}
+			lineOrder[lane] = map[[sha256.Size]byte]int{}
 		}
-		if _, exists := lineOrder[lane][line]; !exists {
-			lineOrder[lane][line] = len(lineOrder[lane])
+		if _, exists := lineOrder[lane][sum]; !exists {
+			lineOrder[lane][sum] = len(lineOrder[lane])
 		}
-		order := lineOrder[lane][line]
-		lineOrderByStorage[stored] = order
-		return order
+		return lineOrder[lane][sum]
 	}
-	// Candidates sharing a reading and prefixes share one line string.
-	type candidateLineKey struct {
-		ref, turn string
-		reading   prepareTurnTextStorage
+	rememberLineOrder := func(lane, line string) int {
+		return rememberLineOrderHash(lane, sha256.Sum256([]byte(line)))
 	}
-	candidateLines := map[candidateLineKey]string{}
+	// The hash of a candidate's line, once per form and prefixes.
+	candidateLineHashes := map[prepareTurnCandidateLineKey][sha256.Size]byte{}
+	candidateLineHash := func(ref, turn string, form *prepareTurnMemoryForm) [sha256.Size]byte {
+		key := prepareTurnCandidateLineKey{ref, turn, form}
+		sum, ok := candidateLineHashes[key]
+		if !ok {
+			sum = key.hash()
+			candidateLineHashes[key] = sum
+		}
+		return sum
+	}
 	// The same complete texts are collapsed several times per candidate.
 	collapsedTexts := map[prepareTurnTextStorage]string{}
 	collapsedText := func(text string) string {
@@ -2788,7 +2873,8 @@ func renderPrepareTurnPriorityMemoryDeliveryPlan(out *prepareTurnInjectionAssemb
 	authorityRelevance := prepareTurnAuthorityRelevanceScorer(authorityQuery)
 	hasAuthorityTerms := len(prepareTurnRecallTerms(normalizePrepareTurnEntityNeedle(authorityQuery))) > 0
 	sceneEntities := append(stringsFromAny(out.Counts["directly_referenced_entities"]), stringsFromAny(out.Counts["stored_active_scene_entities"])...)
-	sceneOwner := func(card string) bool {
+	// Sorting asks about the same few cards many times.
+	sceneOwner := memoizedStringCheck(func(card string) bool {
 		for _, field := range strings.Split(card, ";") {
 			key, value, ok := strings.Cut(strings.TrimSpace(field), "=")
 			if ok && (key == "owner" || key == "subject") {
@@ -2806,7 +2892,7 @@ func renderPrepareTurnPriorityMemoryDeliveryPlan(out *prepareTurnInjectionAssemb
 			}
 		}
 		return false
-	}
+	})
 	secretCandidates, secretCandidateChars, secretUnrelated, secretBudgetDeferred := 0, 0, 0, 0
 	appendAuthority := func(lane string, items []string, preserveDistinctSourceOccurrences bool) []string {
 		relevance := make(map[string]float64, len(items))
@@ -3029,6 +3115,18 @@ func renderPrepareTurnPriorityMemoryDeliveryPlan(out *prepareTurnInjectionAssemb
 		}
 	}
 	identityMetadataApplied := map[string]bool{}
+	linePrefixes := func(candidate *prepareTurnPriorityMemoryCandidate) (refPrefix, turnPrefix string) {
+		if candidate.SourceTurn > 0 {
+			turnPrefix = "[source turn " + strconv.Itoa(candidate.SourceTurn) + "] "
+			if candidate.SourceTable == "character_states" && !strings.HasSuffix(candidate.ProjectionSource, ":field_provenance") {
+				turnPrefix = "[state snapshot turn " + strconv.Itoa(candidate.SourceTurn) + "; fields may be older] "
+			}
+		}
+		if ref := preprocessingRefs[candidate.CanonicalFactID]; ref != "" && out.Preprocessing.usesAI(candidate.Lane) {
+			refPrefix = "[" + ref + "] "
+		}
+		return refPrefix, turnPrefix
+	}
 	appendFact := func(index int) {
 		candidate := &resolved[index]
 		lane := budgetLane(*candidate)
@@ -3054,31 +3152,33 @@ func renderPrepareTurnPriorityMemoryDeliveryPlan(out *prepareTurnInjectionAssemb
 			quotaEligible[candidate.Lane]++
 		}
 		// The long reading text is copied once, with all its prefixes.
-		turnPrefix, refPrefix := "", ""
-		if candidate.SourceTurn > 0 {
-			turnPrefix = "[source turn " + strconv.Itoa(candidate.SourceTurn) + "] "
-			if candidate.SourceTable == "character_states" && !strings.HasSuffix(candidate.ProjectionSource, ":field_provenance") {
-				turnPrefix = "[state snapshot turn " + strconv.Itoa(candidate.SourceTurn) + "; fields may be older] "
+		refPrefix, turnPrefix := linePrefixes(candidate)
+		// A row with a reading is previewed from its parts, so its line is
+		// rendered only when the candidate is delivered.
+		line := ""
+		var order int
+		if candidate.Minimum != nil && candidate.Minimum.partsText {
+			candidate.RenderedText = ""
+			candidate.renderedPrefix, candidate.renderedLazy = refPrefix+turnPrefix, true
+			order = rememberLineOrderHash(lane, candidateLineHash(refPrefix, turnPrefix, candidate.Minimum))
+		} else {
+			line = "- " + refPrefix + turnPrefix + prepareTurnMemoryReadingText(*candidate)
+			candidate.RenderedText = line[len("- "):]
+			candidate.renderedLazy = false
+			order = rememberLineOrder(lane, line)
+		}
+		renderLine := func() {
+			if candidate.renderedLazy {
+				candidate.RenderedText, candidate.renderedLazy = candidate.renderedText(), false
+				line = "- " + candidate.RenderedText
 			}
 		}
-		if ref := preprocessingRefs[candidate.CanonicalFactID]; aiSelected && ref != "" {
-			refPrefix = "[" + ref + "] "
-		}
-		reading := prepareTurnMemoryReadingText(*candidate)
-		lineKey := candidateLineKey{refPrefix, turnPrefix, prepareTurnStorageOf(reading)}
-		line, ok := candidateLines[lineKey]
-		if !ok {
-			line = "- " + refPrefix + turnPrefix + reading
-			candidateLines[lineKey] = line
-		}
-		candidate.RenderedText = line[len("- "):]
-		order := rememberLineOrder(lane, line)
 		extraGuidance := guidanceForCandidate(candidate)
 		ref := ""
 		if aiSelected {
 			ref = preprocessingRefs[candidate.CanonicalFactID]
 		}
-		var rowParts []prepareTurnMemoryFormPart
+		var rowParts []*prepareTurnMemoryFormPart
 		if candidate.Minimum != nil {
 			rowParts = deliveryParts(candidate.Minimum)
 		}
@@ -3090,7 +3190,7 @@ func renderPrepareTurnPriorityMemoryDeliveryPlan(out *prepareTurnInjectionAssemb
 		// an already delivered original from this exact stored source. Linked
 		// state and additional qualifiers remain independent reading material.
 		if summary := selectedSummariesBySource[candidate.SourceRef]; summary != nil && strings.TrimSpace(summary.CompleteText) == strings.TrimSpace(candidate.CompleteText) {
-			remaining := []prepareTurnMemoryFormPart{}
+			remaining := []*prepareTurnMemoryFormPart{}
 			for _, part := range row.Parts {
 				if strings.HasPrefix(part.Key, "@") || !strings.Contains(summary.CompleteText, part.Text) {
 					remaining = append(remaining, part)
@@ -3103,7 +3203,7 @@ func renderPrepareTurnPriorityMemoryDeliveryPlan(out *prepareTurnInjectionAssemb
 				}
 				row.Group = "summary-reference:" + candidate.CanonicalFactID
 				row.Header, row.Ref = prepareTurnMemorySourceHeading(*candidate, true), ref
-				row.Parts = append([]prepareTurnMemoryFormPart{{Key: "/@original", Text: "Original already included in " + original + "."}}, remaining...)
+				row.Parts = append([]*prepareTurnMemoryFormPart{{Key: "/@original", Text: "Original already included in " + original + "."}}, remaining...)
 			}
 		}
 		edit := layoutFor(lane).preview(row)
@@ -3128,19 +3228,18 @@ func renderPrepareTurnPriorityMemoryDeliveryPlan(out *prepareTurnInjectionAssemb
 				metadataText = append(metadataText, text)
 			}
 			if len(metadataText) > 0 {
-				enrichedText := candidate.RenderedText + " | identity_metadata: " + strings.Join(metadataText, "; ")
+				enrichedText := candidate.renderedText() + " | identity_metadata: " + strings.Join(metadataText, "; ")
 				enrichedRow := row
 				enrichedRow.Plain = "- " + enrichedText
 				if candidate.Minimum != nil {
-					enrichedRow.Parts = append(append([]prepareTurnMemoryFormPart(nil), row.Parts...), prepareTurnMemoryFormPart{Key: "identity_metadata", Text: "identity_metadata: " + strings.Join(metadataText, "; ")})
+					enrichedRow.Parts = append(append([]*prepareTurnMemoryFormPart(nil), row.Parts...), &prepareTurnMemoryFormPart{Key: "identity_metadata", Text: "identity_metadata: " + strings.Join(metadataText, "; ")})
 				}
 				enrichedEdit := layoutFor(lane).preview(enrichedRow)
 				enrichedChars := appendedChars(lane, enrichedEdit.delta, extraGuidance)
 				enrichedDelta, enrichedReason := budgetReason(lane, enrichedChars)
 				if enrichedReason == "" {
-					candidate.RenderedText = enrichedText
-					lineOrder[lane]["- "+enrichedText] = order
-					clear(lineOrderByStorage)
+					candidate.RenderedText, candidate.renderedLazy = enrichedText, false
+					lineOrder[lane][sha256.Sum256([]byte("- "+enrichedText))] = order
 					candidate.IdentityMetadata = append([]string(nil), metadataText...)
 					line = "- " + enrichedText
 					newChars = enrichedChars
@@ -3159,6 +3258,7 @@ func renderPrepareTurnPriorityMemoryDeliveryPlan(out *prepareTurnInjectionAssemb
 			guidanceByLane[lane] = append(guidanceByLane[lane], extraGuidance...)
 			guidanceSourceApplied[candidate.SourceTable] = true
 		}
+		renderLine()
 		selected[lane] = append(selected[lane], line)
 		candidate.RenderedText = strings.TrimPrefix(layoutFor(lane).apply(edit), "- ")
 		if candidate.Minimum != nil {
@@ -3264,6 +3364,16 @@ func renderPrepareTurnPriorityMemoryDeliveryPlan(out *prepareTurnInjectionAssemb
 			appendItem(item)
 		}
 	}
+	lineKeys := []prepareTurnCandidateLineKey{}
+	for index := range resolved {
+		candidate := &resolved[index]
+		if candidate.Minimum != nil && candidate.Minimum.partsText && multiAgentWants(out.Preprocessing, candidate.Lane, candidate.CanonicalFactID, false) {
+			ref, turn := linePrefixes(candidate)
+			lineKeys = append(lineKeys, prepareTurnCandidateLineKey{ref, turn, candidate.Minimum})
+		}
+	}
+	candidateLineHashes = prepareTurnCandidateLineHashes(lineKeys)
+	primeDeliveryParts()
 	selectPriorityItems()
 	if budgetMode != "custom" {
 		borrowing = true
@@ -3384,7 +3494,7 @@ func renderPrepareTurnPriorityMemoryDeliveryPlan(out *prepareTurnInjectionAssemb
 	resolvedItems := make([]map[string]any, len(resolved))
 	prepareTurnParallelFor(len(resolved), func(i int) {
 		exposeText := resolved[i].SourceTable != "protagonist_entity_memories" || resolved[i].SelectionStatus == "selected"
-		resolvedItems[i] = prepareTurnPriorityCandidateMap(resolved[i], exposeText)
+		resolvedItems[i] = out.preparation.candidateMap(resolved[i], exposeText)
 	})
 	for index, candidate := range resolved {
 		if budgetLane(candidate) == "body_tracking" {
@@ -3414,7 +3524,7 @@ func renderPrepareTurnPriorityMemoryDeliveryPlan(out *prepareTurnInjectionAssemb
 		priorityCandidateChars += candidate.Chars
 		projectionCounts[candidate.ProjectionSource]++
 		exposeText := candidate.SourceTable != "protagonist_entity_memories"
-		priorityItems = append(priorityItems, prepareTurnPriorityCandidateMap(candidate, exposeText))
+		priorityItems = append(priorityItems, out.preparation.candidateMap(candidate, exposeText))
 		exclusionReasons[candidate.SelectionReason]++
 	}
 	turnSummaryItems := make([]map[string]any, 0, len(turnSummaries))

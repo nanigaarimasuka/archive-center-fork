@@ -101,9 +101,9 @@ func refAttachCurrentStateContext(out *prepareTurnInjectionAssembly, values []st
 		if origin.SourceTurn > 0 {
 			observation = fmt.Sprintf("source turn %d", origin.SourceTurn)
 		}
-		parts := []prepareTurnMemoryPart{{Key: prefix, Label: fmt.Sprintf("linked stored state [%s; status_current_values:%d]", observation, view.Value.ID), DeliveryLabel: fmt.Sprintf("linked stored state [%s]", observation), Value: view.Subject + " · " + view.Slot + ": " + view.Current}}
+		parts := []*prepareTurnMemoryPart{{Key: prefix, Label: fmt.Sprintf("linked stored state [%s; status_current_values:%d]", observation, view.Value.ID), DeliveryLabel: fmt.Sprintf("linked stored state [%s]", observation), Value: view.Subject + " · " + view.Slot + ": " + view.Current}}
 		if excerpt := stringFromMap(evidence, "evidence_excerpt"); excerpt != "" {
-			parts = append(parts, prepareTurnMemoryPart{Key: prefix + "/evidence", Label: "state evidence", Value: excerpt})
+			parts = append(parts, &prepareTurnMemoryPart{Key: prefix + "/evidence", Label: "state evidence", Value: excerpt})
 		}
 		for _, field := range []string{"observed_at", "occurrence_time", "effective_time", "validity"} {
 			if value, exists := view.Payload[field]; exists {
@@ -112,11 +112,11 @@ func refAttachCurrentStateContext(out *prepareTurnInjectionAssembly, values []st
 		}
 		for _, field := range []string{"source_revision", "direct_evidence_ids", "observed_at", "occurrence_time", "effective_time", "validity", "repair_source_revision", "repair_recorded_turn"} {
 			if value := evidence[field]; value != nil {
-				parts = append(parts, prepareTurnMemoryPart{Key: prefix + "/" + field, Label: "state " + field, Value: prepareTurnPriorityScalarText(value)})
+				parts = append(parts, &prepareTurnMemoryPart{Key: prefix + "/" + field, Label: "state " + field, Value: prepareTurnPriorityScalarText(value)})
 			}
 		}
 		if temporal := prepareTurnSourceTemporalContext(evidence, view.Payload); len(temporal) > 0 {
-			parts = append(parts, prepareTurnMemoryPart{Key: prefix + "/time", Label: "state time (read only)", Value: mustCompactJSON(buildStoryTimeReading(temporal, clock))})
+			parts = append(parts, &prepareTurnMemoryPart{Key: prefix + "/time", Label: "state time (read only)", Value: mustCompactJSON(buildStoryTimeReading(temporal, clock))})
 		}
 		for _, i := range mentioning {
 			if out.PriorityFactSeeds[i].SourceTable == "character_states" {
@@ -125,10 +125,10 @@ func refAttachCurrentStateContext(out *prepareTurnInjectionAssembly, values []st
 			fact := &out.PriorityFactSeeds[i].Fact
 			reading := owned[i]
 			if reading == nil {
-				reading = &prepareTurnMemoryContext{Path: fact.SourcePath, Parts: []prepareTurnMemoryPart{{Key: fact.SourcePath, Value: fact.Text, FactTexts: []string{fact.Text}}}}
+				reading = &prepareTurnMemoryContext{Path: fact.SourcePath, Parts: []*prepareTurnMemoryPart{{Key: fact.SourcePath, Value: fact.Text, FactTexts: []string{fact.Text}}}}
 				if fact.Reading != nil {
 					*reading = *fact.Reading
-					reading.Parts = append([]prepareTurnMemoryPart(nil), fact.Reading.Parts...)
+					reading.Parts = append([]*prepareTurnMemoryPart(nil), fact.Reading.Parts...)
 				}
 				reading.fingerprint = [32]byte{}
 				owned[i] = reading
@@ -144,8 +144,9 @@ func refAttachCurrentStateContext(out *prepareTurnInjectionAssembly, values []st
 				}
 			}
 			for _, part := range parts {
-				part.ReferenceOnly = !linked
-				reading.Parts = append(reading.Parts, part)
+				copied := *part
+				copied.ReferenceOnly = !linked
+				reading.Parts = append(reading.Parts, &copied)
 			}
 			fact.Reading = reading
 		}
@@ -179,7 +180,7 @@ func TestAttachCurrentStateContextMatchesReference(t *testing.T) {
 				}
 			}
 			if r.Intn(3) == 0 {
-				fact.Reading = &prepareTurnMemoryContext{Path: "/p", Parts: []prepareTurnMemoryPart{{Key: "/a", Value: sentence()}, {Key: "@b", Value: sentence()}}}
+				fact.Reading = &prepareTurnMemoryContext{Path: "/p", Parts: []*prepareTurnMemoryPart{{Key: "/a", Value: sentence()}, {Key: "@b", Value: sentence()}}}
 			}
 			seeds[i] = prepareTurnPriorityFactSeed{SourceTable: []string{"memories", "world_rules", "character_states"}[r.Intn(3)], Fact: fact}
 		}
@@ -202,7 +203,7 @@ func TestAttachCurrentStateContextMatchesReference(t *testing.T) {
 			for i := range out {
 				if out[i].Fact.Reading != nil {
 					reading := *out[i].Fact.Reading
-					reading.Parts = append([]prepareTurnMemoryPart(nil), reading.Parts...)
+					reading.Parts = append([]*prepareTurnMemoryPart(nil), reading.Parts...)
 					out[i].Fact.Reading = &reading
 				}
 			}

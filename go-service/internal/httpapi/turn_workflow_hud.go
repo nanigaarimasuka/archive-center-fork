@@ -407,6 +407,7 @@ func (l *turnWorkflowHUDLedger) beginWithFinalizationTiming(requestID, sessionID
 		}
 	}
 	l.ensureCapacityLocked(now)
+	l.dropEndedHistoriesLocked()
 	stages := newTurnWorkflowHUDStages()
 	stages[0].Status = "running"
 	stages[0].StartedAt = timePtr(now)

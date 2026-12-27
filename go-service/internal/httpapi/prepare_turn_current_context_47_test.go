@@ -151,8 +151,8 @@ func Test47CurrentContextPreservesRestoredOriginAndFutureValidity(t *testing.T) 
 func Test47CurrentContextPreviewDoesNotConsumeRejectedBudget(t *testing.T) {
 	seen := map[prepareTurnMemoryPartIdentity]bool{}
 	a, b := prepareTurnMemoryReadingLayout{currentParts: seen}, prepareTurnMemoryReadingLayout{currentParts: seen}
-	part := prepareTurnMemoryFormPart{Key: "@current/entity/mira/balance", Text: "The account has 11 coins; status_current_values:31."}
-	row := prepareTurnMemoryReadingRow{Group: "old", Header: "older source", Parts: []prepareTurnMemoryFormPart{part}}
+	part := &prepareTurnMemoryFormPart{Key: "@current/entity/mira/balance", Text: "The account has 11 coins; status_current_values:31."}
+	row := prepareTurnMemoryReadingRow{Group: "old", Header: "older source", Parts: []*prepareTurnMemoryFormPart{part}}
 	a.preview(row) // Rejected reservation; no apply.
 	row.Group = "new"
 	edit := b.preview(row)

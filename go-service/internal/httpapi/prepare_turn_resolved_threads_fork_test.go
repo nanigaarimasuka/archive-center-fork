@@ -64,9 +64,9 @@ func TestResolvedThreadMatchesByLifecycleKey(t *testing.T) {
 		{SourceTable: "memories", SourceTurn: 10, Fact: prepareTurnPriorityMemoryFact{Text: "A vague note", LifecycleKey: "harbor-lunch"}},
 		{SourceTable: "world_rules", SourceTurn: 10, Fact: prepareTurnPriorityMemoryFact{Text: "A vague note", LifecycleKey: "harbor-lunch"}},
 	}}
-	prepareTurnAttachResolvedThreadContext(out, []store.PendingThread{{
+	prepareTurnAttachResolvedThreadContext(out, prepareTurnClosedThreads([]store.PendingThread{{
 		ID: 3, Description: "Lunch with Rook", CreatedTurn: 10, ResolvedTurn: 12, HookMetadataJSON: `{"lifecycle_key":"harbor-lunch"}`,
-	}})
+	}}))
 	if reading := out.PriorityFactSeeds[0].Fact.Reading; reading == nil || reading.Parts[len(reading.Parts)-1].Key != "@lifecycle/resolved_thread/3" {
 		t.Fatalf("lifecycle key did not link the memory: %+v", reading)
 	}

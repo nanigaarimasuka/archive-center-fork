@@ -29,7 +29,11 @@ type prepareTurnRequestPreparation struct {
 	lexParts      map[string]*prepareTurnLexicalPart
 	lexFields     map[string]*prepareTurnLexicalField
 	lexIDs        map[string]int32
-	partNeedles   map[string]prepareTurnNeedleSegment
+	// lexicon holds each term id's term; readings keep only the ids.
+	lexicon *prepareTurnLexicon
+	// keptTermValues is a snapshot of the process-wide kept term values.
+	keptTermValues []string
+	partNeedles    map[string]prepareTurnNeedleSegment
 	// The same caches by the storage of the part string: parts are mostly
 	// shared strings, found without hashing their (long) contents.
 	lexPartsByStorage    map[prepareTurnTextStorage]*prepareTurnLexicalPart
@@ -42,6 +46,12 @@ type prepareTurnRequestPreparation struct {
 	matches              map[string]func(store.Memory) prepareTurnRecallEvidence
 	similarities         map[string]map[store.Memory]float64
 	similarityScorers    map[string]func(string) float64
+	// Forms kept across requests; nil when they are not reused.
+	sharedReadingForms *readingFormCache
+	// Facts read ahead by primePublicMemorySeeds.
+	memoryFacts map[store.Memory]prepareTurnPublicMemoryFacts
+	// leanItems is set outside debug mode: see candidateMap.
+	leanItems bool
 	// Scored texts are long; each is hashed once to an id the memos share.
 	scoredTexts prepareTurnTextIDs
 }
@@ -307,12 +317,15 @@ func (p *prepareTurnRequestPreparation) publicMemorySeeds(item store.Memory) []p
 	if seeds, ok := p.memorySeeds[item]; ok {
 		return seeds
 	}
-	projected, ok := publicMemoryFromCanonical(item)
+	prepared, ok := p.memoryFacts[item]
 	if !ok {
+		prepared = prepareTurnReadPublicMemoryFacts(item)
+	}
+	if !prepared.public {
 		p.memorySeeds[item] = nil
 		return nil
 	}
-	facts, projection := prepareTurnPriorityFactsFromMemory(projected)
+	projected, facts, projection := prepared.projected, prepared.facts, prepared.projection
 	summary := p.summary(projected)
 	metadata := prepareTurnPrioritySourceMetadata{
 		Lane: "event_recent", SourceTable: "memories", Tier: "required",

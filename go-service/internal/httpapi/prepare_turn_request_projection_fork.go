@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -168,34 +169,31 @@ func (p *prepareTurnRequestPreparation) primeJoinedLexicalTexts(items []prepareT
 			continue
 		}
 		queued[item.joined] = true
+		if item.kept != nil {
+			if data := item.kept.data.Load(); data != nil && data.joined == item.joined {
+				p.lexicalTexts[item.joined] = p.keptLexicalText(data, item.parts)
+				continue
+			}
+		}
 		pending = append(pending, item)
 	}
 	if len(pending) == 0 {
 		return
 	}
 	started := time.Now()
-	// Most parts are already cached. Look each reading's parts up concurrently
-	// (reads only), fill the missing ones in reading and part order, then
-	// merge from the looked-up entries without hashing the parts again.
-	readings := make([]prepareTurnLexicalReading, len(pending))
-	prepareTurnParallelFor(len(pending), func(i int) {
-		readings[i] = p.lookupLexicalParts(pending[i].parts)
-	})
-	for i, item := range pending {
-		for _, miss := range readings[i].misses {
-			p.fillLexicalPart(item.parts[miss.index], miss.needle)
-		}
-		readings[i].resolve(p, item.parts)
-	}
+	p.primeLexicalParts(pending)
 	stamps := sync.Pool{New: func() any { return &prepareTurnLexicalStamp{} }}
 	analyzed := make([]prepareTurnPriorityLexicalText, len(pending))
 	prepareTurnParallelFor(len(pending), func(i int) {
 		stamp := stamps.Get().(*prepareTurnLexicalStamp)
 		defer stamps.Put(stamp)
-		analyzed[i] = p.joinedLexicalText(pending[i].parts, readings[i], stamp)
+		analyzed[i] = p.joinedLexicalText(pending[i].parts, stamp)
 	})
 	for i, item := range pending {
 		p.lexicalTexts[item.joined] = analyzed[i]
+		if item.kept != nil {
+			item.kept.keep(item.joined, item.parts, analyzed[i])
+		}
 	}
 	// One tokenize call per analyzed meaning, as when each was primed alone.
 	p.measurement().record("assembly.tokenize", len(pending), time.Since(started))
@@ -205,6 +203,151 @@ func (p *prepareTurnRequestPreparation) primeJoinedLexicalTexts(items []prepareT
 type prepareTurnJoinedLexicalText struct {
 	joined string
 	parts  []string
+	// kept, when set, keeps the meaning's analysis across requests.
+	kept *prepareTurnKeptLexical
+}
+
+// prepareTurnKeptLexical keeps a meaning's analysis without request ids.
+// Ids only tell equal values apart from others within a request, so each
+// request gives the kept terms and shared segments its own ids.
+type prepareTurnKeptLexical struct {
+	data atomic.Pointer[prepareTurnKeptLexicalData]
+}
+
+type prepareTurnKeptLexicalData struct {
+	// joined is the meaning analyzed (a token of its part values): the
+	// analysis is reused only for the same meaning, whose parts are equal.
+	joined string
+	// terms are the terms in order, by process-wide term number; their ids
+	// are each request's own.
+	terms []uint32
+	// The needle segments run over parts first..last (none when first < 0):
+	// the first and last are the meaning's own trimmed texts, the ones
+	// between are the parts' shared segments. segments, when set, holds them
+	// all instead (a middle segment that was not shared).
+	first, last         int32
+	firstText, lastText string
+	segments            []prepareTurnKeptNeedleSegment
+}
+
+type prepareTurnKeptNeedleSegment struct {
+	text, part string // text for the meaning's own segments, part for shared ones
+	shared     bool
+}
+
+// keep records a meaning's analysis; the first one kept stays.
+func (k *prepareTurnKeptLexical) keep(joined string, parts []string, analyzed prepareTurnPriorityLexicalText) {
+	if k.data.Load() != nil {
+		return
+	}
+	data := &prepareTurnKeptLexicalData{joined: joined, terms: analyzed.lexicon.keptTermNumbers(analyzed.termIDs), first: -1, last: -1}
+	if analyzed.needleSegments != nil {
+		first, last := prepareTurnJoinedTextBounds(parts)
+		segments := analyzed.needleSegments
+		compact := len(segments) == last-first+1 && segments[0].id < 0 && segments[len(segments)-1].id < 0
+		for j := 1; compact && j < len(segments)-1; j++ {
+			compact = segments[j].id >= 0
+		}
+		if compact {
+			data.first, data.last = int32(first), int32(last)
+			data.firstText, data.lastText = segments[0].text, segments[len(segments)-1].text
+		} else {
+			data.segments = make([]prepareTurnKeptNeedleSegment, len(segments))
+			for j, segment := range segments {
+				if segment.id >= 0 {
+					data.segments[j] = prepareTurnKeptNeedleSegment{part: parts[first+j], shared: true}
+				} else {
+					data.segments[j] = prepareTurnKeptNeedleSegment{text: segment.text}
+				}
+			}
+		}
+	}
+	k.data.CompareAndSwap(nil, data)
+}
+
+// prepareTurnKeptTerms numbers term values for the whole process, so kept
+// analyses hold numbers instead of strings. Values are only added.
+var prepareTurnKeptTerms struct {
+	mu      sync.RWMutex
+	numbers map[string]uint32
+	values  []string
+}
+
+// keptTermNumbers is the process-wide number of each term id's value.
+func (l *prepareTurnLexicon) keptTermNumbers(ids []int32) []uint32 {
+	out := make([]uint32, len(ids))
+	for k, id := range ids {
+		if int(id) >= len(l.kept) {
+			l.kept = append(l.kept, make([]uint32, int(id)+1-len(l.kept))...)
+		}
+		if l.kept[id] == 0 {
+			value := l.terms[id].value
+			prepareTurnKeptTerms.mu.RLock()
+			number, ok := prepareTurnKeptTerms.numbers[value]
+			prepareTurnKeptTerms.mu.RUnlock()
+			if !ok {
+				prepareTurnKeptTerms.mu.Lock()
+				if number, ok = prepareTurnKeptTerms.numbers[value]; !ok {
+					if prepareTurnKeptTerms.numbers == nil {
+						prepareTurnKeptTerms.numbers = map[string]uint32{}
+					}
+					// A term is a slice of a longer text; keep only the term.
+					value = strings.Clone(value)
+					number = uint32(len(prepareTurnKeptTerms.values))
+					prepareTurnKeptTerms.values = append(prepareTurnKeptTerms.values, value)
+					prepareTurnKeptTerms.numbers[value] = number
+				}
+				prepareTurnKeptTerms.mu.Unlock()
+			}
+			l.kept[id] = number + 1
+		}
+		out[k] = l.kept[id] - 1
+	}
+	return out
+}
+
+// keptTermValues is the process-wide term values; earlier entries never change.
+func prepareTurnKeptTermValues() []string {
+	prepareTurnKeptTerms.mu.RLock()
+	defer prepareTurnKeptTerms.mu.RUnlock()
+	return prepareTurnKeptTerms.values
+}
+
+// keptLexicalText is the analysis kept in data, with this request's ids.
+func (p *prepareTurnRequestPreparation) keptLexicalText(data *prepareTurnKeptLexicalData, parts []string) prepareTurnPriorityLexicalText {
+	analyzed := prepareTurnPriorityLexicalText{termIDs: make([]int32, len(data.terms))}
+	values := p.keptTermValues
+	for k, number := range data.terms {
+		if int(number) >= len(values) {
+			values = prepareTurnKeptTermValues()
+			p.keptTermValues = values
+		}
+		analyzed.termIDs[k] = p.lexicalTermID(values[number], nil)
+	}
+	analyzed.lexicon = p.lexicon
+	if data.first >= 0 {
+		analyzed.needleSegments = make([]prepareTurnNeedleSegment, 0, data.last-data.first+1)
+		analyzed.needleSegments = append(analyzed.needleSegments, prepareTurnNeedleSegment{text: data.firstText, id: -1})
+		for i := data.first + 1; i < data.last; i++ {
+			p.fillLexicalPart(parts[i], true)
+			analyzed.needleSegments = append(analyzed.needleSegments, p.partNeedles[parts[i]])
+		}
+		if data.last > data.first {
+			analyzed.needleSegments = append(analyzed.needleSegments, prepareTurnNeedleSegment{text: data.lastText, id: -1})
+		}
+	}
+	if data.segments != nil {
+		analyzed.needleSegments = make([]prepareTurnNeedleSegment, len(data.segments))
+		for j, segment := range data.segments {
+			if segment.shared {
+				p.fillLexicalPart(segment.part, true)
+				analyzed.needleSegments[j] = p.partNeedles[segment.part]
+			} else {
+				analyzed.needleSegments[j] = prepareTurnNeedleSegment{text: segment.text, id: -1}
+			}
+		}
+	}
+	return analyzed
 }
 
 // A part's distinct recall fields, each with its term forms. Field strings and
@@ -223,75 +366,55 @@ type prepareTurnLexicalForm struct {
 	term prepareTurnPriorityLexicalTerm
 }
 
-// A reading's cached entries: part analysis for every part and needle
-// segments for middle parts, with what still has to be filled.
-type prepareTurnLexicalReading struct {
-	parts   []*prepareTurnLexicalPart
-	needles []prepareTurnNeedleSegment
-	misses  []prepareTurnLexicalPartMiss
-	// unstored entries were found by content only; their storage is recorded
-	// with the misses, after the concurrent lookups.
-	unstored []prepareTurnLexicalPartMiss
-}
-
-// A part of one reading that is missing from the shared lexical caches.
-type prepareTurnLexicalPartMiss struct {
-	index  int
-	needle bool // a middle part, read as a shared needle segment
-}
-
-// lookupLexicalParts reads the caches only. Misses are listed in the order
-// the serial analysis filled them: terms of every part, then middle needles.
-func (p *prepareTurnRequestPreparation) lookupLexicalParts(parts []string) prepareTurnLexicalReading {
-	reading := prepareTurnLexicalReading{parts: make([]*prepareTurnLexicalPart, len(parts)), needles: make([]prepareTurnNeedleSegment, len(parts))}
-	for i, part := range parts {
-		if entry, ok := p.lexPartsByStorage[prepareTurnStorageOf(part)]; ok {
-			reading.parts[i] = entry
-		} else if entry, ok := p.lexParts[part]; ok {
-			reading.parts[i] = entry
-			reading.unstored = append(reading.unstored, prepareTurnLexicalPartMiss{index: i})
-		} else {
-			reading.misses = append(reading.misses, prepareTurnLexicalPartMiss{index: i})
-		}
-	}
-	first, last := prepareTurnJoinedTextBounds(parts)
-	for i := first + 1; i < last; i++ {
-		if segment, ok := p.partNeedlesByStorage[prepareTurnStorageOf(parts[i])]; ok {
-			reading.needles[i] = segment
-		} else if segment, ok := p.partNeedles[parts[i]]; ok {
-			reading.needles[i] = segment
-			reading.unstored = append(reading.unstored, prepareTurnLexicalPartMiss{index: i, needle: true})
-		} else {
-			reading.misses = append(reading.misses, prepareTurnLexicalPartMiss{index: i, needle: true})
-		}
-	}
-	return reading
-}
-
-// resolve looks up the entries that were missing, after they were filled.
-func (r *prepareTurnLexicalReading) resolve(p *prepareTurnRequestPreparation, parts []string) {
-	for _, miss := range r.misses {
-		if miss.needle {
-			r.needles[miss.index] = p.partNeedles[parts[miss.index]]
-		} else {
-			r.parts[miss.index] = p.lexParts[parts[miss.index]]
-		}
-	}
+// primeLexicalParts caches the analysis of every part of the readings, by
+// storage. Readings refer to the same few thousand parts millions of times, so
+// each worker lists its readings' distinct uncached parts, and only those are
+// then analyzed, in reading and part order.
+func (p *prepareTurnRequestPreparation) primeLexicalParts(items []prepareTurnJoinedLexicalText) {
 	if p.lexPartsByStorage == nil {
 		p.lexPartsByStorage = map[prepareTurnTextStorage]*prepareTurnLexicalPart{}
 		p.partNeedlesByStorage = map[prepareTurnTextStorage]prepareTurnNeedleSegment{}
 	}
-	for _, list := range [][]prepareTurnLexicalPartMiss{r.misses, r.unstored} {
-		for _, entry := range list {
-			storage := prepareTurnStorageOf(parts[entry.index])
-			if entry.needle {
-				p.partNeedlesByStorage[storage] = r.needles[entry.index]
-			} else {
-				p.lexPartsByStorage[storage] = r.parts[entry.index]
+	type uncached struct {
+		part   string
+		needle bool // a middle part, read as a shared needle segment
+	}
+	const readingsPerList = 256
+	lists := make([][]uncached, (len(items)+readingsPerList-1)/readingsPerList)
+	prepareTurnParallelFor(len(lists), func(l int) {
+		listed := [2]map[prepareTurnTextStorage]bool{{}, {}}
+		for _, item := range items[l*readingsPerList : min((l+1)*readingsPerList, len(items))] {
+			first, last := prepareTurnJoinedTextBounds(item.parts)
+			for _, part := range item.parts {
+				storage := prepareTurnStorageOf(part)
+				if _, ok := p.lexPartsByStorage[storage]; !ok && !listed[0][storage] {
+					listed[0][storage] = true
+					lists[l] = append(lists[l], uncached{part, false})
+				}
+			}
+			for i := first + 1; i < last; i++ {
+				storage := prepareTurnStorageOf(item.parts[i])
+				if _, ok := p.partNeedlesByStorage[storage]; !ok && !listed[1][storage] {
+					listed[1][storage] = true
+					lists[l] = append(lists[l], uncached{item.parts[i], true})
+				}
+			}
+		}
+	})
+	for _, list := range lists {
+		for _, item := range list {
+			storage := prepareTurnStorageOf(item.part)
+			if item.needle {
+				if _, ok := p.partNeedlesByStorage[storage]; !ok {
+					p.fillLexicalPart(item.part, true)
+					p.partNeedlesByStorage[storage] = p.partNeedles[item.part]
+				}
+			} else if _, ok := p.lexPartsByStorage[storage]; !ok {
+				p.fillLexicalPart(item.part, false)
+				p.lexPartsByStorage[storage] = p.lexParts[item.part]
 			}
 		}
 	}
-	r.misses, r.unstored = nil, nil
 }
 
 func prepareTurnStorageOf(text string) prepareTurnTextStorage {
@@ -323,13 +446,46 @@ func (p *prepareTurnRequestPreparation) fillLexicalPart(part string, needle bool
 			cached = &prepareTurnLexicalField{id: p.lexicalID(field)}
 			for _, form := range prepareTurnRecallTermForms(field) {
 				term := prepareTurnPriorityLexicalTermOf(form)
-				cached.forms = append(cached.forms, prepareTurnLexicalForm{id: p.lexicalID(term.value), term: term})
+				cached.forms = append(cached.forms, prepareTurnLexicalForm{id: p.lexicalTermID(term.value, &term), term: term})
 			}
 			p.lexFields[field] = cached
 		}
 		entry.fields = append(entry.fields, cached)
 	}
 	p.lexParts[part] = entry
+}
+
+// prepareTurnLexicon is a request's term for each lexical id that names one.
+// Terms are added only while texts are analyzed, which scoring never overlaps.
+type prepareTurnLexicon struct {
+	terms []prepareTurnPriorityLexicalTerm
+	named []bool
+	// kept is each id's process-wide term number + 1, 0 until looked up.
+	kept []uint32
+}
+
+// lexicalTermID is the id of a term value, recording its term (term, or the
+// value's term when nil) in the lexicon.
+func (p *prepareTurnRequestPreparation) lexicalTermID(value string, term *prepareTurnPriorityLexicalTerm) int32 {
+	id := p.lexicalID(value)
+	if p.lexicon == nil {
+		p.lexicon = &prepareTurnLexicon{}
+	}
+	l := p.lexicon
+	if int(id) >= len(l.terms) {
+		grow := int(id) + 1 - len(l.terms)
+		l.terms = append(l.terms, make([]prepareTurnPriorityLexicalTerm, grow)...)
+		l.named = append(l.named, make([]bool, grow)...)
+	}
+	if !l.named[id] {
+		if term != nil {
+			l.terms[id] = *term
+		} else {
+			l.terms[id] = prepareTurnPriorityLexicalTermOf(value)
+		}
+		l.named[id] = true
+	}
+	return id
 }
 
 func (p *prepareTurnRequestPreparation) lexicalID(value string) int32 {
@@ -347,7 +503,6 @@ type prepareTurnLexicalStamp struct {
 	marks      []uint32
 	generation uint32
 	// Reused while merging; each result is copied out at its exact size.
-	terms   []prepareTurnPriorityLexicalTerm
 	termIDs []int32
 }
 
@@ -364,38 +519,37 @@ func (s *prepareTurnLexicalStamp) next(size int) {
 }
 
 // joinedLexicalText merges cached part analysis in first-seen order, as
-// prepareTurnRecallTerms orders the joined text. It only reads the caches.
-func (p *prepareTurnRequestPreparation) joinedLexicalText(parts []string, reading prepareTurnLexicalReading, stamp *prepareTurnLexicalStamp) prepareTurnPriorityLexicalText {
+// prepareTurnRecallTerms orders the joined text. It only reads the caches,
+// which primeLexicalParts filled.
+func (p *prepareTurnRequestPreparation) joinedLexicalText(parts []string, stamp *prepareTurnLexicalStamp) prepareTurnPriorityLexicalText {
 	stamp.next(len(p.lexIDs))
 	seen := func(id int32) bool { return stamp.marks[id] == stamp.generation }
-	scratchTerms, scratchIDs := stamp.terms[:0], stamp.termIDs[:0]
-	for _, entry := range reading.parts {
-		for _, field := range entry.fields {
+	scratchIDs := stamp.termIDs[:0]
+	for _, part := range parts {
+		for _, field := range p.lexPartsByStorage[prepareTurnStorageOf(part)].fields {
 			if seen(field.id) {
 				continue
 			}
 			for _, form := range field.forms {
 				if !seen(form.id) {
 					stamp.marks[form.id] = stamp.generation
-					scratchTerms = append(scratchTerms, form.term)
 					scratchIDs = append(scratchIDs, form.id)
 				}
 			}
 		}
 	}
-	stamp.terms, stamp.termIDs = scratchTerms, scratchIDs
-	terms := append(make([]prepareTurnPriorityLexicalTerm, 0, len(scratchTerms)), scratchTerms...)
+	stamp.termIDs = scratchIDs
 	termIDs := append(make([]int32, 0, len(scratchIDs)), scratchIDs...)
 	first, last := prepareTurnJoinedTextBounds(parts)
 	// The needle stays segmented: middle parts are shared request segments and
 	// only the trimmed first and last parts are this reading's own text.
-	analyzed := prepareTurnPriorityLexicalText{terms: terms, termIDs: termIDs}
+	analyzed := prepareTurnPriorityLexicalText{termIDs: termIDs, lexicon: p.lexicon}
 	if first >= 0 {
 		analyzed.needleSegments = make([]prepareTurnNeedleSegment, 0, last-first+1)
 		for i := first; i <= last; i++ {
 			part := parts[i]
 			if i != first && i != last {
-				analyzed.needleSegments = append(analyzed.needleSegments, reading.needles[i])
+				analyzed.needleSegments = append(analyzed.needleSegments, p.partNeedlesByStorage[prepareTurnStorageOf(part)])
 				continue
 			}
 			if i == first {
@@ -424,13 +578,21 @@ func prepareTurnJoinedTextBounds(parts []string) (int, int) {
 	return first, last
 }
 
+// keptReadingForms is nil-safe; it is nil when forms are not reused.
+func (p *prepareTurnRequestPreparation) keptReadingForms() *readingFormCache {
+	if p == nil {
+		return nil
+	}
+	return p.sharedReadingForms
+}
+
 // Same value as sourceFingerprint; digests of parts shared by many readings are
 // computed once per request. Without a preparation it hashes directly.
 func (p *prepareTurnRequestPreparation) readingFingerprint(c *prepareTurnMemoryContext) [32]byte {
 	if p == nil {
 		return c.sourceFingerprint()
 	}
-	return c.fingerprintWith(p.partDigest)
+	return c.fingerprintWith(func(part *prepareTurnMemoryPart) [32]byte { return p.partDigest(*part) })
 }
 
 // partDigest is prepareTurnMemoryPartDigest(part). A part is usually a copy

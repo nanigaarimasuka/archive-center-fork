@@ -194,7 +194,7 @@ func TestComposedLexicalTermsEqualJoinedAnalysis(t *testing.T) {
 			}
 			p.primeJoinedLexicalTexts(readings)
 			for _, reading := range readings {
-				got := p.lexicalTexts[reading.joined].terms
+				got := p.lexicalTexts[reading.joined].termList()
 				want := prepareTurnPriorityAnalyzeText(reading.joined).terms
 				if len(got) == 0 && len(want) == 0 {
 					continue
