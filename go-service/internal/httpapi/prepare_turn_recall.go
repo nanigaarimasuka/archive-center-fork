@@ -448,19 +448,24 @@ func prepareTurnHydratePreciseMemoryVectorFacts(
 			}
 		}
 	}
+	type factOfHit struct {
+		fact prepareTurnPrioritySemanticFact
+		ok   bool
+	}
+	read := make([]factOfHit, len(hitOrder))
+	prepareTurnParallelFor(len(hitOrder), func(i int) {
+		key := hitOrder[i]
+		if unit, ok := unitsByKey[key]; ok {
+			read[i].fact, read[i].ok = prepareTurnPrioritySemanticFactFromPreciseUnit(unit, hits[key].score, hits[key].source)
+		}
+	})
 	facts := []prepareTurnPrioritySemanticFact{}
-	for _, key := range hitOrder {
-		unit, ok := unitsByKey[key]
-		if !ok {
+	for i := range read {
+		if !read[i].ok {
 			trace["missing_count"] = intFromAny(trace["missing_count"], 0) + 1
 			continue
 		}
-		fact, ok := prepareTurnPrioritySemanticFactFromPreciseUnit(unit, hits[key].score, hits[key].source)
-		if !ok {
-			trace["missing_count"] = intFromAny(trace["missing_count"], 0) + 1
-			continue
-		}
-		facts = append(facts, fact)
+		facts = append(facts, read[i].fact)
 	}
 	trace["hydrated_count"] = len(facts)
 	trace["read_error_count"] = len(readErrors)

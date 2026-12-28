@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -661,14 +662,12 @@ func (run *prepareTurnAssembly) projectWorld(out *prepareTurnInjectionAssembly, 
 	currentSceneWorldTerms := prepareTurnDistinctiveRecallTerms(run.recollectionContext.currentSceneStates, run.entityScope.Scene...)
 	prioritizedWorldRules := make([]store.WorldRule, 0, len(worldRulesForInjection))
 	for _, wr := range worldRulesForInjection {
-		scope := strings.ToLower(strings.TrimSpace(wr.Scope))
-		if wr.Pinned || scope == "root" || scope == "global" {
+		if prepareTurnWorldRulePersistent(&wr) {
 			prioritizedWorldRules = append(prioritizedWorldRules, wr)
 		}
 	}
 	for _, wr := range worldRulesForInjection {
-		scope := strings.ToLower(strings.TrimSpace(wr.Scope))
-		if wr.Pinned || scope == "root" || scope == "global" {
+		if prepareTurnWorldRulePersistent(&wr) {
 			continue
 		}
 		prioritizedWorldRules = append(prioritizedWorldRules, wr)
@@ -677,47 +676,40 @@ func (run *prepareTurnAssembly) projectWorld(out *prepareTurnInjectionAssembly, 
 	selectedWorldRuleSignatures := map[string]bool{}
 	worldRuleIrrelevantDropped := 0
 	worldRulePersistentSelected := 0
-	for _, wr := range prioritizedWorldRules {
+	relevance := prepareTurnWorldRuleRelevance{
+		rawQuery: run.rawSupportQuery, query: run.worldQuery,
+		sceneTerms: currentSceneWorldTerms, hydrated: hydratedWorldRuleIDs,
+	}
+	for _, entityName := range run.entityScope.Scene {
+		if strings.TrimSpace(entityName) != "" {
+			relevance.sceneNeedles = append(relevance.sceneNeedles, run.preparation.entityNeedle(entityName))
+		}
+	}
+	for rules := range slices.Chunk(prioritizedWorldRules, 512) {
 		if len(worldRuleLines) >= run.recallLimit {
 			break
 		}
-		desc := strings.TrimSpace(wr.Key)
-		if desc == "" {
-			desc = strings.TrimSpace(wr.Scope)
+		descs := make([]string, len(rules))
+		for i, wr := range rules {
+			descs[i] = run.worldRuleDescription(wr)
 		}
-		if value := run.preparation.surface(wr.ValueJSON); value != "" {
-			desc = strings.TrimSpace(desc + ": " + value)
-		}
-		if desc != "" {
-			worldAnchors := []string{wr.ScopeName, wr.Key}
-			scope := strings.ToLower(strings.TrimSpace(wr.Scope))
-			persistent := wr.Pinned || scope == "root" || scope == "global"
-			sceneScoped := scope == "location" || scope == "region" || scope == "area" || scope == "place"
-			relevant := persistent || (wr.ID > 0 && hydratedWorldRuleIDs[wr.ID])
-			currentEntityBindings := 0
-			descNeedle := normalizePrepareTurnEntityNeedle(desc)
-			for _, entityName := range run.entityScope.Scene {
-				if strings.TrimSpace(entityName) != "" && strings.Contains(descNeedle, run.preparation.entityNeedle(entityName)) {
-					currentEntityBindings++
-				}
+		relevant := make([]bool, len(rules))
+		prepareTurnParallelFor(len(rules), func(i int) {
+			relevant[i] = descs[i] != "" && relevance.of(&rules[i], descs[i])
+		})
+		for i, wr := range rules {
+			if len(worldRuleLines) >= run.recallLimit {
+				break
 			}
-			if !relevant && currentEntityBindings > 1 {
-				relevant = true
+			desc := descs[i]
+			if desc == "" {
+				continue
 			}
-			if !relevant && sceneScoped {
-				relevant = strings.TrimSpace(wr.ScopeName) != "" &&
-					prepareTurnRecallContainsAnchor(run.worldQuery, wr.ScopeName)
-			}
-			if !relevant && len(currentSceneWorldTerms) > 0 {
-				relevant = prepareTurnDistinctiveRecallOverlapCount(currentSceneWorldTerms, desc) > 0
-			}
-			if !relevant && !sceneScoped {
-				relevant = prepareTurnRequestFirstRelevant(run.rawSupportQuery, run.worldQuery, desc, worldAnchors...)
-			}
-			if !relevant {
+			if !relevant[i] {
 				worldRuleIrrelevantDropped++
 				continue
 			}
+			persistent := prepareTurnWorldRulePersistent(&wr)
 			if persistent {
 				worldRulePersistentSelected++
 			}
