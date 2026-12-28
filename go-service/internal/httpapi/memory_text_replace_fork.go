@@ -315,7 +315,11 @@ func (s *Server) handleMemoryTextFields(w http.ResponseWriter, r *http.Request) 
 			characters = append(characters, map[string]any{"stable_entity_id": id, "label": identity.CanonicalLabel})
 		}
 		sort.Slice(characters, func(i, j int) bool {
-			return fmt.Sprint(characters[i]["label"]) < fmt.Sprint(characters[j]["label"])
+			a, b := characters[i], characters[j]
+			if a["label"] != b["label"] {
+				return a["label"].(string) < b["label"].(string)
+			}
+			return a["stable_entity_id"].(string) < b["stable_entity_id"].(string)
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "chat_session_id": sid, "fields": fields, "characters": characters})
