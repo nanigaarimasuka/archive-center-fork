@@ -1239,22 +1239,25 @@ func (m *mariadbStore) claimMemoryVectorOperations(ctx context.Context, leaseOwn
 }
 
 func leaseMemoryVectorOperations(ctx context.Context, tx *sql.Tx, items []*MemoryVectorOutboxItem, leaseOwner string, now time.Time, leaseDuration time.Duration) error {
+	if len(items) == 0 {
+		return nil
+	}
 	leaseUntil := now.Add(leaseDuration)
+	args := []any{leaseOwner, leaseUntil, now}
 	for _, claimed := range items {
 		claimed.LeaseOwner = leaseOwner
 		claimed.LeaseUntil = leaseUntil
 		claimed.Status = "leased"
 		claimed.Attempts++
-		if _, err := tx.ExecContext(ctx, `
-			UPDATE memory_vector_outbox
-			SET status = 'leased', attempts = attempts + 1, lease_owner = ?,
-			    lease_until = ?, updated_at = ?
-			WHERE id = ?
-		`, leaseOwner, claimed.LeaseUntil, now, claimed.ID); err != nil {
-			return err
-		}
+		args = append(args, claimed.ID)
 	}
-	return nil
+	_, err := tx.ExecContext(ctx, `
+		UPDATE memory_vector_outbox
+		SET status = 'leased', attempts = attempts + 1, lease_owner = ?,
+		    lease_until = ?, updated_at = ?
+		WHERE id IN `+placeholders(len(items))+`
+	`, args...)
+	return err
 }
 
 // memoryVectorOperationSelect and memoryVectorOperationClaimable pick the
@@ -1597,121 +1600,11 @@ func (m *mariadbStore) CompleteMemoryVectorMaterializedOperation(
 	now time.Time,
 	materialization MemoryVectorMaterialization,
 ) error {
-	if err := m.ensureDB(); err != nil {
-		return err
-	}
-	if strings.TrimSpace(materialization.ChatSessionID) == "" ||
-		strings.TrimSpace(materialization.SourceRevision) == "" ||
-		strings.TrimSpace(materialization.DocumentID) == "" ||
-		materialization.SourceRowID <= 0 ||
-		strings.TrimSpace(materialization.EmbeddingModel) == "" {
-		return fmt.Errorf("invalid memory vector materialization")
-	}
-	var embedding []float64
-	if err := json.Unmarshal([]byte(strings.TrimSpace(materialization.EmbeddingJSON)), &embedding); err != nil || len(embedding) == 0 {
-		return fmt.Errorf("invalid memory vector materialization embedding")
-	}
-	m.memoryDerivationWriteMu.Lock()
-	defer m.memoryDerivationWriteMu.Unlock()
-	tx, err := m.db.BeginTx(ctx, nil)
+	results, err := m.CompleteMemoryVectorOperations(ctx, leaseOwner, now, []MemoryVectorCompletion{{OutboxID: outboxID, Materialization: &materialization}})
 	if err != nil {
 		return err
 	}
-	committed := false
-	defer func() {
-		if !committed {
-			_ = tx.Rollback()
-		}
-	}()
-	now = nonZeroTime(now)
-	var currentStatus, currentOperation, currentSID, currentRevision, currentDocumentID string
-	var requiredState, sourceState string
-	var sourceTurn int
-	var currentOwner sql.NullString
-	var leaseUntil sql.NullTime
-	if err := tx.QueryRowContext(ctx, `
-		SELECT o.status, o.operation, o.chat_session_id, o.source_revision,
-		       o.document_id, o.lease_owner, o.lease_until,
-		       o.required_source_state, s.lifecycle_state, s.turn_index
-		FROM memory_vector_outbox o
-		JOIN memory_source_revisions s
-		  ON s.chat_session_id = o.chat_session_id
-		 AND s.source_revision = o.source_revision
-		WHERE o.id = ?
-		FOR UPDATE
-	`, outboxID).Scan(
-		&currentStatus, &currentOperation, &currentSID, &currentRevision,
-		&currentDocumentID, &currentOwner, &leaseUntil,
-		&requiredState, &sourceState, &sourceTurn,
-	); err != nil {
-		if err == sql.ErrNoRows {
-			return ErrLeaseExpired
-		}
-		return err
-	}
-	if currentStatus == "stale_rejected" {
-		return ErrSourceRevisionStale
-	}
-	if currentStatus != "leased" || currentOperation != "upsert" ||
-		!leaseUntil.Valid || currentOwner.String != leaseOwner || leaseUntil.Time.Before(now) {
-		return ErrLeaseExpired
-	}
-	if currentSID != strings.TrimSpace(materialization.ChatSessionID) ||
-		currentRevision != strings.TrimSpace(materialization.SourceRevision) ||
-		currentDocumentID != strings.TrimSpace(materialization.DocumentID) {
-		return fmt.Errorf("memory vector materialization identity mismatch")
-	}
-	if requiredState != "active" || sourceState != "active" {
-		if _, err := tx.ExecContext(ctx, `
-			UPDATE memory_vector_outbox
-			SET status = 'stale_rejected', lease_owner = NULL, lease_until = NULL,
-			    last_error = 'source_revision_fence_rejected', updated_at = ?
-			WHERE id = ?
-		`, now, outboxID); err != nil {
-			return err
-		}
-		if err := tx.Commit(); err != nil {
-			return err
-		}
-		committed = true
-		return ErrSourceRevisionStale
-	}
-	var memoryTurn int
-	if err := tx.QueryRowContext(ctx, `
-		SELECT turn_index
-		FROM memories
-		WHERE id = ? AND chat_session_id = ?
-		FOR UPDATE
-	`, materialization.SourceRowID, currentSID).Scan(&memoryTurn); err != nil {
-		if err == sql.ErrNoRows {
-			return fmt.Errorf("materialized memory row is missing")
-		}
-		return err
-	}
-	if memoryTurn != sourceTurn {
-		return fmt.Errorf("materialized memory row source turn mismatch")
-	}
-	if _, err := tx.ExecContext(ctx, `
-		UPDATE memories
-		SET embedding = ?, embedding_model = ?
-		WHERE id = ? AND chat_session_id = ?
-	`, materialization.EmbeddingJSON, materialization.EmbeddingModel,
-		materialization.SourceRowID, currentSID); err != nil {
-		return err
-	}
-	if _, err := tx.ExecContext(ctx, `
-		UPDATE memory_vector_outbox
-		SET status = 'completed', retry_after = NULL,
-		    lease_owner = NULL, lease_until = NULL, last_error = NULL, updated_at = ?
-		WHERE id = ?
-	`, now, outboxID); err != nil {
-		return err
-	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	committed = true
-	return nil
+	return results[0]
 }
 
 func (m *mariadbStore) FailMemoryVectorOperation(ctx context.Context, outboxID int64, leaseOwner string, now, retryAfter time.Time, permanent bool, failure string) error {

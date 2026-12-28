@@ -29,6 +29,10 @@ type memoryVectorProcessResult struct {
 	CanonicalState string
 	VectorApplied  bool
 	Failure        string
+
+	// done is set when only the outcome is left to be stored, which the
+	// operations of a group do together.
+	done *store.MemoryVectorCompletion
 }
 
 type memoryVectorPreparationFailure struct {
@@ -36,52 +40,39 @@ type memoryVectorPreparationFailure struct {
 	Failure   string
 }
 
-func (s *Server) processMemoryVectorOutboxGroupPreferred(
-	ctx context.Context,
-	leaseOwner string,
-	now time.Time,
-	leaseDuration time.Duration,
-	preferredOperation string,
-) ([]memoryVectorProcessResult, error) {
-	var result memoryVectorProcessResult
-	if s == nil || s.Store == nil {
-		return nil, store.ErrNotEnabled
-	}
-	if !s.runtimeConfigSnapshot().Synced {
-		result.CanonicalState = "deferred_config_sync"
-		result.Failure = memoryWorkerConfigDeferred
-		return []memoryVectorProcessResult{result}, nil
-	}
+// claimMemoryVectorGroup leases the oldest waiting operations of a kind that
+// can be done together; none are waiting when it returns no items.
+func (s *Server) claimMemoryVectorGroup(ctx context.Context, leaseOwner string, leaseDuration time.Duration, operation string) ([]*store.MemoryVectorOutboxItem, error) {
 	outbox, ok := s.Store.(store.MemoryVectorOutboxStore)
 	if !ok {
 		return nil, store.ErrNotEnabled
 	}
-	embeddingCfg := s.completeTurnExtractionConfig(nil).Embedder
-	if !usesVoyageContextualizedEmbedding(embeddingCfg) {
+	if !usesVoyageContextualizedEmbedding(s.completeTurnExtractionConfig(nil).Embedder) {
 		// A contextualized embedding needs the texts of its own turn together;
 		// any other takes texts of any turn.
 		ctx = store.WithVectorGroupsAcrossTurns(ctx)
 	}
 	var items []*store.MemoryVectorOutboxItem
 	var err error
-	if preferredOperation != "" {
-		if laneStore, laneOK := s.Store.(store.MemoryVectorOutboxLaneStore); laneOK {
-			items, err = laneStore.ClaimMemoryVectorOperationsByOperation(ctx, leaseOwner, now, leaseDuration, preferredOperation)
-		} else {
-			items, err = outbox.ClaimMemoryVectorOperations(ctx, leaseOwner, now, leaseDuration)
-		}
+	if lanes, ok := s.Store.(store.MemoryVectorOutboxLaneStore); ok && operation != "" {
+		items, err = lanes.ClaimMemoryVectorOperationsByOperation(ctx, leaseOwner, time.Now().UTC(), leaseDuration, operation)
 	} else {
-		items, err = outbox.ClaimMemoryVectorOperations(ctx, leaseOwner, now, leaseDuration)
+		items, err = outbox.ClaimMemoryVectorOperations(ctx, leaseOwner, time.Now().UTC(), leaseDuration)
 	}
 	if errors.Is(err, store.ErrNotFound) {
 		return nil, nil
 	}
-	if err != nil {
-		return nil, err
+	return items, err
+}
+
+// processClaimedMemoryVectorGroup carries out a claimed group.
+func (s *Server) processClaimedMemoryVectorGroup(ctx context.Context, items []*store.MemoryVectorOutboxItem, leaseOwner string, leaseDuration time.Duration) ([]memoryVectorProcessResult, error) {
+	outbox, ok := s.Store.(store.MemoryVectorOutboxStore)
+	if !ok {
+		return nil, store.ErrNotEnabled
 	}
-	if len(items) == 0 {
-		return nil, store.ErrNotFound
-	}
+	now := time.Now().UTC()
+	embeddingCfg := s.completeTurnExtractionConfig(nil).Embedder
 	if leaseDuration <= 0 {
 		return s.failClaimedMemoryVectorOperationGroup(ctx, outbox, items, leaseOwner, now, memoryVectorPreparationFailure{
 			Failure: "vector operation timeout is not configured",
@@ -124,6 +115,9 @@ func (s *Server) processMemoryVectorOutboxGroupPreferred(
 		if itemErr != nil && firstErr == nil {
 			firstErr = itemErr
 		}
+	}
+	if err := s.completeMemoryVectorGroup(ctx, vectorCtx, outbox, results, leaseOwner); err != nil && firstErr == nil {
+		firstErr = err
 	}
 	return results, firstErr
 }
@@ -190,22 +184,14 @@ func (s *Server) processClaimedMemoryVectorDeletes(
 		}
 	}
 	results := make([]memoryVectorProcessResult, 0, len(items))
-	var firstErr error
 	for _, item := range items {
-		result := memoryVectorProcessResult{
+		results = append(results, memoryVectorProcessResult{
 			Processed: true, OutboxID: item.ID, Operation: item.Operation,
 			DocumentID: item.DocumentID, VectorApplied: true,
-		}
-		if err := outbox.CompleteMemoryVectorOperation(ctx, item.ID, leaseOwner, time.Now().UTC()); err != nil {
-			if firstErr == nil {
-				firstErr = err
-			}
-		} else {
-			result.CanonicalState = "completed"
-		}
-		results = append(results, result)
+			done: &store.MemoryVectorCompletion{OutboxID: item.ID},
+		})
 	}
-	return results, firstErr
+	return results, s.completeMemoryVectorGroup(ctx, vectorCtx, outbox, results, leaseOwner)
 }
 
 func prepareVoyageMemoryVectorOperations(ctx context.Context, embeddingCfg completeTurnEmbeddingConfig, items []*store.MemoryVectorOutboxItem) (map[int64]vector.VectorDocument, map[int64]memoryVectorPreparationFailure) {
@@ -367,22 +353,8 @@ func (s *Server) processClaimedMemoryVectorOperation(
 			result.Failure = materializationErr.Error()
 			return result, s.failMemoryVectorOperationPermanently(ctx, outbox, item, leaseOwner, now, materializationErr.Error())
 		} else if ok {
-			completion, supported := outbox.(store.MemoryVectorMaterializedCompletionStore)
-			if !supported {
-				return result, fmt.Errorf("memory vector materialized completion is not supported")
-			}
 			result.VectorApplied = true
-			if err := completion.CompleteMemoryVectorMaterializedOperation(ctx, item.ID, leaseOwner, time.Now().UTC(), materialization); err != nil {
-				if errors.Is(err, store.ErrSourceRevisionStale) {
-					if deleter, deleteOK := s.Vector.(vector.DocumentDeleter); deleteOK {
-						_ = deleter.DeleteDocuments(vectorCtx, []string{item.DocumentID})
-					}
-					result.CanonicalState = "stale_rejected"
-					return result, nil
-				}
-				return result, err
-			}
-			result.CanonicalState = "completed"
+			result.done = &store.MemoryVectorCompletion{OutboxID: item.ID, Materialization: &materialization}
 			return result, nil
 		}
 	default:
@@ -391,17 +363,7 @@ func (s *Server) processClaimedMemoryVectorOperation(
 		return result, s.failMemoryVectorOperationPermanently(ctx, outbox, item, leaseOwner, now, "unknown vector operation")
 	}
 	result.VectorApplied = true
-	if err := outbox.CompleteMemoryVectorOperation(ctx, item.ID, leaseOwner, time.Now().UTC()); err != nil {
-		if errors.Is(err, store.ErrSourceRevisionStale) && item.Operation == "upsert" {
-			if deleter, ok := s.Vector.(vector.DocumentDeleter); ok {
-				_ = deleter.DeleteDocuments(vectorCtx, []string{item.DocumentID})
-			}
-			result.CanonicalState = "stale_rejected"
-			return result, nil
-		}
-		return result, err
-	}
-	result.CanonicalState = "completed"
+	result.done = &store.MemoryVectorCompletion{OutboxID: item.ID}
 	return result, nil
 }
 

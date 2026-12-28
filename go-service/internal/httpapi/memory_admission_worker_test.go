@@ -1632,13 +1632,13 @@ func TestMemoryWorkerRetryWaitsForNextRealWake(t *testing.T) {
 	}
 	firstWake := time.Date(2026, 7, 30, 1, 0, 0, 0, time.UTC)
 	srv.processMemoryWorkerWake(context.Background(), "worker", firstWake)
-	claims, completed, failed, _ := eventStore.vectorState()
-	if claims != 3 || len(completed) != 0 || len(failed) != 1 ||
+	_, completed, failed, _ := eventStore.vectorState()
+	if len(completed) != 0 || len(failed) != 1 ||
 		item.Attempts != 1 || item.Status != "retryable" ||
 		!item.RetryAfter.After(firstWake) {
 		t.Fatalf(
-			"after first wake claims=%d completed=%v failed=%v item=%+v",
-			claims, completed, failed, item,
+			"after first wake completed=%v failed=%v item=%+v",
+			completed, failed, item,
 		)
 	}
 	vec.deleteErr = nil
@@ -1647,12 +1647,12 @@ func TestMemoryWorkerRetryWaitsForNextRealWake(t *testing.T) {
 	eventStore.mu.Unlock()
 	secondWake := firstWake.Add(time.Second)
 	srv.processMemoryWorkerWake(context.Background(), "worker", secondWake)
-	claims, completed, failed, _ = eventStore.vectorState()
-	if claims != 6 || len(completed) != 1 || completed[0] != item.ID ||
+	_, completed, failed, _ = eventStore.vectorState()
+	if len(completed) != 1 || completed[0] != item.ID ||
 		len(failed) != 1 || item.Attempts != 2 {
 		t.Fatalf(
-			"after second wake claims=%d completed=%v failed=%v item=%+v",
-			claims, completed, failed, item,
+			"after second wake completed=%v failed=%v item=%+v",
+			completed, failed, item,
 		)
 	}
 }

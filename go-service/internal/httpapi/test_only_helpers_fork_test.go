@@ -129,10 +129,17 @@ func (s *Server) processMemoryVectorOutboxOnce(
 func (s *Server) processMemoryVectorOutboxGroup(
 	ctx context.Context,
 	leaseOwner string,
-	now time.Time,
+	_ time.Time,
 	leaseDuration time.Duration,
 ) ([]memoryVectorProcessResult, error) {
-	return s.processMemoryVectorOutboxGroupPreferred(ctx, leaseOwner, now, leaseDuration, "")
+	if s == nil || s.Store == nil {
+		return nil, store.ErrNotEnabled
+	}
+	items, err := s.claimMemoryVectorGroup(ctx, leaseOwner, leaseDuration, "")
+	if err != nil || len(items) == 0 {
+		return nil, err
+	}
+	return s.processClaimedMemoryVectorGroup(ctx, items, leaseOwner, leaseDuration)
 }
 
 func (s *Server) processMemoryVectorOutboxBatch(

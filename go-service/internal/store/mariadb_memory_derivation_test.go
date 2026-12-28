@@ -861,12 +861,12 @@ func TestMariaDBCompletesVerifiedMemoryMaterializationAndOutboxAtomically(t *tes
 	}
 
 	mock.ExpectBegin()
-	mock.ExpectQuery(`(?s)SELECT o.status, o.operation, o.chat_session_id, o.source_revision,.*s.lifecycle_state, s.turn_index.*WHERE o.id = \?.*FOR UPDATE`).
+	mock.ExpectQuery(`(?s)SELECT o.id, o.status, o.operation, o.chat_session_id, o.source_revision,.*s.lifecycle_state, s.turn_index.*WHERE o.id IN \(\?\).*FOR UPDATE`).
 		WithArgs(int64(77)).
 		WillReturnRows(sqlmock.NewRows([]string{
-			"status", "operation", "chat_session_id", "source_revision", "document_id",
+			"id", "status", "operation", "chat_session_id", "source_revision", "document_id",
 			"lease_owner", "lease_until", "required_source_state", "lifecycle_state", "turn_index",
-		}).AddRow("leased", "upsert", "session", "sar_active", "memory:session:17",
+		}).AddRow(int64(77), "leased", "upsert", "session", "sar_active", "memory:session:17",
 			"worker", leaseUntil, "active", "active", 5))
 	mock.ExpectQuery(`(?s)SELECT turn_index.*FROM memories.*WHERE id = \? AND chat_session_id = \?.*FOR UPDATE`).
 		WithArgs(int64(17), "session").
@@ -874,7 +874,7 @@ func TestMariaDBCompletesVerifiedMemoryMaterializationAndOutboxAtomically(t *tes
 	mock.ExpectExec(`(?s)UPDATE memories.*SET embedding = \?, embedding_model = \?.*WHERE id = \? AND chat_session_id = \?`).
 		WithArgs("[0.2,0.4]", "embedding-resolved", int64(17), "session").
 		WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectExec(`(?s)UPDATE memory_vector_outbox.*SET status = 'completed'.*WHERE id = \?`).
+	mock.ExpectExec(`(?s)UPDATE memory_vector_outbox.*SET status = 'completed'.*WHERE id IN \(\?\)`).
 		WithArgs(now, int64(77)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectCommit()
@@ -904,13 +904,13 @@ func TestMariaDBMaterializedVectorCompletionUsesClaimedLeaseAndSourceFence(t *te
 	}
 
 	mock.ExpectBegin()
-	mock.ExpectQuery(`(?s)SELECT o.status, o.operation, o.chat_session_id, o.source_revision,.*s.lifecycle_state, s.turn_index.*WHERE o.id = \?.*FOR UPDATE`).
+	mock.ExpectQuery(`(?s)SELECT o.id, o.status, o.operation, o.chat_session_id, o.source_revision,.*s.lifecycle_state, s.turn_index.*WHERE o.id IN \(\?\).*FOR UPDATE`).
 		WithArgs(int64(95)).
 		WillReturnRows(sqlmock.NewRows([]string{
-			"status", "operation", "chat_session_id", "source_revision", "document_id",
+			"id", "status", "operation", "chat_session_id", "source_revision", "document_id",
 			"lease_owner", "lease_until", "required_source_state", "lifecycle_state", "turn_index",
 		}).AddRow(
-			"leased", "upsert", materialization.ChatSessionID, materialization.SourceRevision, materialization.DocumentID,
+			int64(95), "leased", "upsert", materialization.ChatSessionID, materialization.SourceRevision, materialization.DocumentID,
 			"worker", now.Add(time.Minute), "active", "active", 5,
 		))
 	mock.ExpectQuery(`(?s)SELECT turn_index.*FROM memories.*WHERE id = \? AND chat_session_id = \?.*FOR UPDATE`).
@@ -919,7 +919,7 @@ func TestMariaDBMaterializedVectorCompletionUsesClaimedLeaseAndSourceFence(t *te
 	mock.ExpectExec(`(?s)UPDATE memories.*SET embedding = \?, embedding_model = \?.*WHERE id = \? AND chat_session_id = \?`).
 		WithArgs(materialization.EmbeddingJSON, materialization.EmbeddingModel, int64(17), materialization.ChatSessionID).
 		WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectExec(`(?s)UPDATE memory_vector_outbox.*SET status = 'completed'.*WHERE id = \?`).
+	mock.ExpectExec(`(?s)UPDATE memory_vector_outbox.*SET status = 'completed'.*WHERE id IN \(\?\)`).
 		WithArgs(now, int64(95)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectCommit()
@@ -1023,11 +1023,9 @@ func TestMariaDBVectorOutboxClaimsDeferredRevisionSiblingsAsOneLeaseGroup(t *tes
 	mock.ExpectQuery(`(?s)WHERE o.source_revision = \?.*o.chat_session_id = \?.*o.operation = 'upsert'.*o.embedding_ready = FALSE.*ORDER BY o.created_at, o.id`).
 		WithArgs("revision-turn", "session", int64(51), now, now, memoryVectorUpsertClaimBatchSize-1).
 		WillReturnRows(siblingRows)
-	for _, id := range []int64{51, 52, 53} {
-		mock.ExpectExec("UPDATE memory_vector_outbox").
-			WithArgs("worker", leaseUntil, now, id).
-			WillReturnResult(sqlmock.NewResult(0, 1))
-	}
+	mock.ExpectExec("UPDATE memory_vector_outbox").
+		WithArgs("worker", leaseUntil, now, int64(51), int64(52), int64(53)).
+		WillReturnResult(sqlmock.NewResult(0, 3))
 	mock.ExpectCommit()
 
 	claimed, err := m.ClaimMemoryVectorOperations(context.Background(), "worker", now, time.Minute)
@@ -1084,11 +1082,9 @@ func TestMariaDBVectorOutboxClaimsInactiveSameSessionDeleteSiblingsAsOneLeaseGro
 	mock.ExpectQuery(`(?s)WHERE o.chat_session_id = \?.*o.operation = 'delete'.*o.embedding_ready = TRUE.*o.required_source_state = 'inactive'.*s.lifecycle_state <> 'active'.*NOT EXISTS.*ORDER BY o.created_at, o.id.*LIMIT \?.*FOR UPDATE`).
 		WithArgs("session", int64(61), now, now, memoryVectorDeleteClaimBatchSize-1).
 		WillReturnRows(siblingRows)
-	for _, id := range []int64{61, 62, 63} {
-		mock.ExpectExec("UPDATE memory_vector_outbox").
-			WithArgs("worker", leaseUntil, now, id).
-			WillReturnResult(sqlmock.NewResult(0, 1))
-	}
+	mock.ExpectExec("UPDATE memory_vector_outbox").
+		WithArgs("worker", leaseUntil, now, int64(61), int64(62), int64(63)).
+		WillReturnResult(sqlmock.NewResult(0, 3))
 	mock.ExpectCommit()
 
 	claimed, err := m.ClaimMemoryVectorOperations(context.Background(), "worker", now, time.Minute)
