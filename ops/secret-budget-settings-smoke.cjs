@@ -19,6 +19,7 @@ const expose = `
   persistentSet = globalThis.recordSettings;
   persistentGet = globalThis.readSettings;
   syncConfigToBackend = async () => ({ok:true});
+  pushSettingsToBackend = async () => {};
   markBackendRuntimeConfigDirty = () => {};
   updateRuntimeState = () => {};
   globalThis.testSettings = {sanitizeSettings, updateSettings, loadSettings, getSettings, t};

@@ -66,6 +66,8 @@ const runtime = [
   // Reasoning preview is covered by settings-pair-smoke with the actual Go
   // endpoint. This fixture isolates prompt, API-key and layout/save behavior.
   'const bindLlmSettingsView = () => async () => {};',
+  // The Risu provider's model list needs a real Risu host.
+  'const syncRisuProviderFields = () => {};',
   'async function bridgeFetch(route, options = {}) {',
   '  if (!["/config/memory-preprocessing", "/config/memory-preprocessing/jev-test"].includes(route)) throw new Error("Unexpected route: " + route);',
   '  window.fixtureCalls.push({route,method:options.method || "GET",body:options.body});',
