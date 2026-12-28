@@ -214,7 +214,7 @@ func (s *Server) handleRetrievalIndexSnapshot(w http.ResponseWriter, r *http.Req
 
 		effectiveInputs := 0
 		if len(chatLogs) > 0 {
-			inputOfTurn := s.effectiveInputReader(r.Context(), sid)
+			inputOfTurn := s.effectiveInputReader(store.WithRowOutline(r.Context()), sid)
 			for _, l := range chatLogs {
 				ei, err := inputOfTurn(l.TurnIndex)
 				if err != nil {

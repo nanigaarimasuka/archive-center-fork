@@ -1490,7 +1490,7 @@ func (s *Server) sessionMigrationPreviewCounts(ctx context.Context, sessionID st
 	counts.ChatLogs = len(chatLogs)
 
 	if inputStore, ok := s.Store.(store.EffectiveInputListStore); ok {
-		inputs, err := inputStore.ListEffectiveInputs(ctx, sessionID, 0, 0)
+		inputs, err := inputStore.ListEffectiveInputs(store.WithRowOutline(ctx), sessionID, 0, 0)
 		if err != nil {
 			return counts, warnings, sessionMigrationReadError("effective_input_logs", err)
 		}

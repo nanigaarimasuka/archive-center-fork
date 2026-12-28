@@ -147,7 +147,7 @@ func (m *mariadbStore) ListEffectiveInputs(ctx context.Context, chatSessionID st
 		return nil, err
 	}
 	rows, err := m.db.QueryContext(ctx, `
-		SELECT id, chat_session_id, turn_index, effective_input, created_at
+		SELECT `+rowSelectionFromContext(ctx).columns("id, chat_session_id, turn_index, effective_input, created_at", "effective_input")+`
 		FROM effective_input_logs
 		WHERE chat_session_id = ? AND (? <= 0 OR turn_index >= ?) AND (? <= 0 OR turn_index <= ?)
 		ORDER BY turn_index ASC, id ASC
