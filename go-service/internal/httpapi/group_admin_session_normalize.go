@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -139,295 +140,242 @@ func (s *Server) repairMissingCharacterIdentities(ctx context.Context, sid strin
 		result["reason"] = "entity_identity_writes_disabled"
 		return result
 	}
-	states, err := s.Store.ListCharacterStates(ctx, sid)
-	if err != nil {
+	unreadable := func(stage string, err error) map[string]any {
 		result["status"] = "partial_error"
 		result["failed"] = 1
-		result["errors"] = []any{map[string]any{"stage": "list_character_states", "detail": err.Error()}}
+		result["errors"] = []any{map[string]any{"stage": stage, "detail": err.Error()}}
 		return result
+	}
+	states, err := s.Store.ListCharacterStates(ctx, sid)
+	if err != nil {
+		return unreadable("list_character_states", err)
 	}
 	identities, err := catalogReader.ListActiveEntityIdentities(ctx, sid)
 	if err != nil {
-		result["status"] = "partial_error"
-		result["failed"] = 1
-		result["errors"] = []any{map[string]any{"stage": "list_entity_identities", "detail": err.Error()}}
-		return result
+		return unreadable("list_entity_identities", err)
 	}
 	surfaces, err := catalogReader.ListActiveEntityIdentitySurfaces(ctx, sid)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		result["status"] = "partial_error"
-		result["failed"] = 1
-		result["errors"] = []any{map[string]any{"stage": "list_entity_surfaces", "detail": err.Error()}}
-		return result
+		return unreadable("list_entity_surfaces", err)
 	}
 	sources, err := history.ListSourceRevisions(store.WithRowOutline(ctx), sid, 0, 0)
 	if err != nil {
-		result["status"] = "partial_error"
-		result["failed"] = 1
-		result["errors"] = []any{map[string]any{"stage": "list_source_revisions", "detail": err.Error()}}
-		return result
+		return unreadable("list_source_revisions", err)
 	}
 
-	activeCharacterIdentities := map[string]store.EntityIdentity{}
-	identityIDsByName := map[string][]string{}
-	for _, identity := range identities {
-		id := strings.TrimSpace(identity.StableEntityID)
-		if identity.ChatSessionID != sid || identity.EntityKind != "character" || id == "" {
-			continue
-		}
-		activeCharacterIdentities[id] = identity
-		key := comparableEntityKey(identity.CanonicalLabel)
-		if key != "" {
-			identityIDsByName[key] = appendUniqueString(identityIDsByName[key], id)
-		}
+	repair := &missingIdentityRepair{
+		ctx: ctx, writer: writer, sid: sid, dryRun: dryRun, result: result,
+		identities: identities, surfaces: surfaces, sourcesByTurn: map[int][]store.MemorySourceRevision{},
+		errors: []any{}, skipped: []any{},
 	}
-	surfaceExistsByName := map[string]bool{}
-	for _, surface := range surfaces {
-		if surface.ChatSessionID != sid {
-			continue
-		}
-		if _, ok := activeCharacterIdentities[strings.TrimSpace(surface.StableEntityID)]; !ok {
-			continue
-		}
-		if key := comparableEntityKey(surface.SurfaceText); key != "" {
-			surfaceExistsByName[key] = true
-		}
-	}
-	activeSourcesByTurn := map[int][]store.MemorySourceRevision{}
 	for _, source := range sources {
 		if source.ChatSessionID == sid && strings.EqualFold(strings.TrimSpace(source.LifecycleState), "active") {
-			activeSourcesByTurn[source.TurnIndex] = append(activeSourcesByTurn[source.TurnIndex], source)
+			repair.sourcesByTurn[source.TurnIndex] = append(repair.sourcesByTurn[source.TurnIndex], source)
 		}
 	}
-	statesByName := map[string][]store.CharacterState{}
-	nameOrder := []string{}
+	characters := make([]nameMention, 0, len(states))
 	for _, state := range states {
-		name := strings.TrimSpace(state.CharacterName)
-		key := comparableEntityKey(name)
-		if state.ChatSessionID != sid || name == "" || key == "" || surfaceExistsByName[key] {
-			continue
+		if state.ChatSessionID == sid {
+			characters = append(characters, nameMention{state.CharacterName, state.TurnIndex, state.ID})
 		}
-		if _, seen := statesByName[key]; !seen {
-			nameOrder = append(nameOrder, key)
-		}
-		statesByName[key] = append(statesByName[key], state)
 	}
-	sort.Strings(nameOrder)
-	errorsOut := []any{}
-	skippedOut := []any{}
-	for _, key := range nameOrder {
-		candidates := statesByName[key]
-		sort.SliceStable(candidates, func(i, j int) bool {
-			if candidates[i].TurnIndex != candidates[j].TurnIndex {
-				return candidates[i].TurnIndex < candidates[j].TurnIndex
-			}
-			return candidates[i].ID < candidates[j].ID
-		})
-		result["candidates"] = intFromAny(result["candidates"], 0) + 1
-		result["character_candidates"] = intFromAny(result["character_candidates"], 0) + 1
-		name := strings.TrimSpace(candidates[0].CharacterName)
-		ids := uniqueNonEmptyStrings(identityIDsByName[key])
-		if len(ids) > 1 {
-			result["skipped"] = intFromAny(result["skipped"], 0) + 1
-			skippedOut = append(skippedOut, map[string]any{"character_name": name, "reason": "multiple_existing_character_identities"})
-			continue
-		}
-		var state store.CharacterState
-		var source store.MemorySourceRevision
-		foundSource := false
-		for _, candidate := range candidates {
-			turnSources := activeSourcesByTurn[candidate.TurnIndex]
-			if len(turnSources) == 1 {
-				state = candidate
-				source = turnSources[0]
-				foundSource = true
-				break
-			}
-		}
-		if !foundSource {
-			result["skipped"] = intFromAny(result["skipped"], 0) + 1
-			skippedOut = append(skippedOut, map[string]any{"character_name": name, "reason": "unique_active_source_revision_not_found"})
-			continue
-		}
-		result["would_create"] = intFromAny(result["would_create"], 0) + 1
-		if dryRun {
-			continue
-		}
-		now := time.Now().UTC()
-		idempotencyKey := entityIdentityIdempotencyKey("session_normalize_character", source.SourceRevision, key)
-		stableID := ""
-		if len(ids) == 1 {
-			stableID = ids[0]
-		} else {
-			stableID = entityIdentityStableID("entity", sid, idempotencyKey)
-			identity := store.EntityIdentity{
-				StableEntityID: stableID, ChatSessionID: sid, IdentityNamespace: "session_npc", EntityKind: "character",
-				CanonicalLabel: name, LifecycleState: "active", ReviewState: store.EntityIdentityReviewStateSourceObserved,
-				PresenceAuthority: "observed", OccurrenceAuthority: "derived_character_state",
-				SourceContract: completeTurnSourceAcceptanceContract, SourceRevision: source.SourceRevision,
-				SourceLogicalTurnID: source.LogicalTurnID, SourceMessageID: source.SourceMessageID,
-				SourceGenerationID: source.SourceGenerationID, SourceContentHash: source.CombinedContentHash,
-				SourceTurn: state.TurnIndex, IdempotencyKey: idempotencyKey, MappingRevision: 1,
-				FirstSeenTurn: state.TurnIndex, LastSeenTurn: state.TurnIndex, CreatedAt: now, UpdatedAt: now,
-			}
-			if err := writer.SaveEntityIdentity(ctx, &identity); err != nil {
-				result["failed"] = intFromAny(result["failed"], 0) + 1
-				errorsOut = append(errorsOut, map[string]any{"character_name": name, "stage": "save_identity", "detail": err.Error()})
-				continue
-			}
-			result["created_identities"] = intFromAny(result["created_identities"], 0) + 1
-			result["character_created_identities"] = intFromAny(result["character_created_identities"], 0) + 1
-		}
-		surfaceKey := entityIdentityIdempotencyKey("session_normalize_character_surface", stableID, key, source.SourceRevision)
-		surface := store.EntityIdentitySurface{
-			SurfaceID: entityIdentityStableID("surface", sid, surfaceKey), StableEntityID: stableID,
-			ChatSessionID: sid, IdentityNamespace: "session_npc", SurfaceKind: "display_name",
-			SurfaceText: name, NormalizedSurface: key, Scope: store.EntityIdentitySurfaceScopeCurrent,
-			ValidFromTurn: state.TurnIndex, SourceContract: completeTurnSourceAcceptanceContract, SourceRevision: source.SourceRevision,
-			SourceTurn: state.TurnIndex, SourceSpanStart: -1, SourceSpanEnd: -1,
-			ReviewState: store.EntityIdentityReviewStateSourceObserved, IdempotencyKey: surfaceKey,
-			CreatedAt: now, UpdatedAt: now,
-		}
-		if err := writer.SaveEntityIdentitySurface(ctx, &surface); err != nil {
-			result["failed"] = intFromAny(result["failed"], 0) + 1
-			errorsOut = append(errorsOut, map[string]any{"character_name": name, "stage": "save_surface", "detail": err.Error()})
-			continue
-		}
-		result["created_surfaces"] = intFromAny(result["created_surfaces"], 0) + 1
-		result["character_created_surfaces"] = intFromAny(result["character_created_surfaces"], 0) + 1
-	}
+	repair.run(missingCharacterIdentities, characters)
 
-	activeItemIdentities := map[string]store.EntityIdentity{}
-	itemIdentityIDsByName := map[string][]string{}
-	for _, identity := range identities {
-		id := strings.TrimSpace(identity.StableEntityID)
-		if identity.ChatSessionID != sid || identity.EntityKind != "item" || id == "" {
-			continue
-		}
-		activeItemIdentities[id] = identity
-		if key := comparableEntityKey(identity.CanonicalLabel); key != "" {
-			itemIdentityIDsByName[key] = appendUniqueString(itemIdentityIDsByName[key], id)
-		}
-	}
-	itemSurfaceExistsByName := map[string]bool{}
-	for _, surface := range surfaces {
-		if surface.ChatSessionID != sid {
-			continue
-		}
-		if _, ok := activeItemIdentities[strings.TrimSpace(surface.StableEntityID)]; !ok {
-			continue
-		}
-		if key := comparableEntityKey(surface.SurfaceText); key != "" {
-			itemSurfaceExistsByName[key] = true
-		}
-	}
-	itemTriples, itemListErr := s.Store.ListKGTriples(ctx, sid)
-	if itemListErr != nil {
-		result["failed"] = intFromAny(result["failed"], 0) + 1
-		errorsOut = append(errorsOut, map[string]any{"stage": "list_item_kg_triples", "detail": itemListErr.Error()})
+	triples, err := s.Store.ListKGTriples(ctx, sid)
+	if err != nil {
+		repair.fail(map[string]any{"stage": "list_item_kg_triples", "detail": err.Error()})
 	} else {
-		triplesByName := map[string][]store.KGTriple{}
-		itemNameOrder := []string{}
-		for _, triple := range itemTriples {
-			name := strings.TrimSpace(triple.Object)
-			key := comparableEntityKey(name)
-			if triple.ChatSessionID != sid || !durableItemIdentityPredicate(triple.Predicate) || name == "" || key == "" || itemSurfaceExistsByName[key] {
-				continue
+		items := []nameMention{}
+		for _, triple := range triples {
+			if triple.ChatSessionID == sid && durableItemIdentityPredicate(triple.Predicate) {
+				items = append(items, nameMention{triple.Object, triple.SourceTurn, triple.ID})
 			}
-			if _, seen := triplesByName[key]; !seen {
-				itemNameOrder = append(itemNameOrder, key)
-			}
-			triplesByName[key] = append(triplesByName[key], triple)
 		}
-		sort.Strings(itemNameOrder)
-		for _, key := range itemNameOrder {
-			candidates := triplesByName[key]
-			sort.SliceStable(candidates, func(i, j int) bool {
-				if candidates[i].SourceTurn != candidates[j].SourceTurn {
-					return candidates[i].SourceTurn < candidates[j].SourceTurn
-				}
-				return candidates[i].ID < candidates[j].ID
-			})
-			result["candidates"] = intFromAny(result["candidates"], 0) + 1
-			result["item_candidates"] = intFromAny(result["item_candidates"], 0) + 1
-			name := strings.TrimSpace(candidates[0].Object)
-			ids := uniqueNonEmptyStrings(itemIdentityIDsByName[key])
-			if len(ids) > 1 {
-				result["skipped"] = intFromAny(result["skipped"], 0) + 1
-				skippedOut = append(skippedOut, map[string]any{"item_name": name, "reason": "multiple_existing_item_identities"})
-				continue
-			}
-			var triple store.KGTriple
-			var source store.MemorySourceRevision
-			foundSource := false
-			for _, candidate := range candidates {
-				turnSources := activeSourcesByTurn[candidate.SourceTurn]
-				if len(turnSources) == 1 {
-					triple = candidate
-					source = turnSources[0]
-					foundSource = true
-					break
-				}
-			}
-			if !foundSource {
-				result["skipped"] = intFromAny(result["skipped"], 0) + 1
-				skippedOut = append(skippedOut, map[string]any{"item_name": name, "reason": "unique_active_source_revision_not_found"})
-				continue
-			}
-			result["would_create"] = intFromAny(result["would_create"], 0) + 1
-			if dryRun {
-				continue
-			}
-			now := time.Now().UTC()
-			idempotencyKey := entityIdentityIdempotencyKey("session_normalize_item", source.SourceRevision, key)
-			stableID := ""
-			if len(ids) == 1 {
-				stableID = ids[0]
-			} else {
-				stableID = entityIdentityStableID("entity", sid, idempotencyKey)
-				identity := store.EntityIdentity{
-					StableEntityID: stableID, ChatSessionID: sid, IdentityNamespace: "session_item", EntityKind: "item",
-					CanonicalLabel: name, LifecycleState: "active", ReviewState: store.EntityIdentityReviewStateSourceObserved,
-					PresenceAuthority: "observed", OccurrenceAuthority: "derived_kg_item",
-					SourceContract: completeTurnSourceAcceptanceContract, SourceRevision: source.SourceRevision,
-					SourceLogicalTurnID: source.LogicalTurnID, SourceMessageID: source.SourceMessageID,
-					SourceGenerationID: source.SourceGenerationID, SourceContentHash: source.CombinedContentHash,
-					SourceTurn: triple.SourceTurn, IdempotencyKey: idempotencyKey, MappingRevision: 1,
-					FirstSeenTurn: triple.SourceTurn, LastSeenTurn: triple.SourceTurn, CreatedAt: now, UpdatedAt: now,
-				}
-				if err := writer.SaveEntityIdentity(ctx, &identity); err != nil {
-					result["failed"] = intFromAny(result["failed"], 0) + 1
-					errorsOut = append(errorsOut, map[string]any{"item_name": name, "stage": "save_item_identity", "detail": err.Error()})
-					continue
-				}
-				result["created_identities"] = intFromAny(result["created_identities"], 0) + 1
-				result["item_created_identities"] = intFromAny(result["item_created_identities"], 0) + 1
-			}
-			surfaceKey := entityIdentityIdempotencyKey("session_normalize_item_surface", stableID, key, source.SourceRevision)
-			surface := store.EntityIdentitySurface{
-				SurfaceID: entityIdentityStableID("surface", sid, surfaceKey), StableEntityID: stableID,
-				ChatSessionID: sid, IdentityNamespace: "session_item", SurfaceKind: "display_name",
-				SurfaceText: name, NormalizedSurface: key, Scope: store.EntityIdentitySurfaceScopeCurrent,
-				ValidFromTurn: triple.SourceTurn, SourceContract: completeTurnSourceAcceptanceContract, SourceRevision: source.SourceRevision,
-				SourceTurn: triple.SourceTurn, SourceSpanStart: -1, SourceSpanEnd: -1,
-				ReviewState: store.EntityIdentityReviewStateSourceObserved, IdempotencyKey: surfaceKey,
-				CreatedAt: now, UpdatedAt: now,
-			}
-			if err := writer.SaveEntityIdentitySurface(ctx, &surface); err != nil {
-				result["failed"] = intFromAny(result["failed"], 0) + 1
-				errorsOut = append(errorsOut, map[string]any{"item_name": name, "stage": "save_item_surface", "detail": err.Error()})
-				continue
-			}
-			result["created_surfaces"] = intFromAny(result["created_surfaces"], 0) + 1
-			result["item_created_surfaces"] = intFromAny(result["item_created_surfaces"], 0) + 1
-		}
+		repair.run(missingItemIdentities, items)
 	}
-	result["skipped_items"] = skippedOut
-	result["errors"] = errorsOut
+	result["skipped_items"] = repair.skipped
+	result["errors"] = repair.errors
 	if intFromAny(result["failed"], 0) > 0 {
 		result["status"] = "partial_error"
 	}
 	return result
+}
+
+// nameMention is a stored row that names a character or an item.
+type nameMention struct {
+	name string
+	turn int
+	id   int64
+}
+
+// missingIdentityKind is what differs between repairing characters and items.
+type missingIdentityKind struct {
+	entityKind, namespace, occurrence string
+	keyPrefix                         string
+	nameField                         string
+	severalReason                     string
+	identityStage, surfaceStage       string
+}
+
+var (
+	missingCharacterIdentities = missingIdentityKind{
+		entityKind: "character", namespace: "session_npc", occurrence: "derived_character_state",
+		keyPrefix: "session_normalize_character", nameField: "character_name",
+		severalReason: "multiple_existing_character_identities",
+		identityStage: "save_identity", surfaceStage: "save_surface",
+	}
+	missingItemIdentities = missingIdentityKind{
+		entityKind: "item", namespace: "session_item", occurrence: "derived_kg_item",
+		keyPrefix: "session_normalize_item", nameField: "item_name",
+		severalReason: "multiple_existing_item_identities",
+		identityStage: "save_item_identity", surfaceStage: "save_item_surface",
+	}
+)
+
+// missingIdentityRepair gives an identity to every stored name that has none.
+type missingIdentityRepair struct {
+	ctx           context.Context
+	writer        store.EntityIdentityWriter
+	sid           string
+	dryRun        bool
+	result        map[string]any
+	identities    []store.EntityIdentity
+	surfaces      []store.EntityIdentitySurface
+	sourcesByTurn map[int][]store.MemorySourceRevision
+	errors        []any
+	skipped       []any
+}
+
+// count adds one to a number of the result.
+func (r *missingIdentityRepair) count(key string) {
+	r.result[key] = intFromAny(r.result[key], 0) + 1
+}
+
+func (r *missingIdentityRepair) fail(detail map[string]any) {
+	r.count("failed")
+	r.errors = append(r.errors, detail)
+}
+
+// known lists the identities that a name has, and the names already written down.
+func (r *missingIdentityRepair) known(kind missingIdentityKind) (idsByName map[string][]string, named map[string]bool) {
+	active := map[string]bool{}
+	idsByName = map[string][]string{}
+	for _, identity := range r.identities {
+		id := strings.TrimSpace(identity.StableEntityID)
+		if identity.ChatSessionID != r.sid || identity.EntityKind != kind.entityKind || id == "" {
+			continue
+		}
+		active[id] = true
+		if key := comparableEntityKey(identity.CanonicalLabel); key != "" {
+			idsByName[key] = appendUniqueString(idsByName[key], id)
+		}
+	}
+	named = map[string]bool{}
+	for _, surface := range r.surfaces {
+		if surface.ChatSessionID != r.sid || !active[strings.TrimSpace(surface.StableEntityID)] {
+			continue
+		}
+		if key := comparableEntityKey(surface.SurfaceText); key != "" {
+			named[key] = true
+		}
+	}
+	return idsByName, named
+}
+
+// run repairs the names of one kind, oldest mention first.
+func (r *missingIdentityRepair) run(kind missingIdentityKind, mentions []nameMention) {
+	idsByName, named := r.known(kind)
+	mentionsByName := map[string][]nameMention{}
+	order := []string{}
+	for _, mention := range mentions {
+		mention.name = strings.TrimSpace(mention.name)
+		key := comparableEntityKey(mention.name)
+		if key == "" || named[key] {
+			continue
+		}
+		if _, seen := mentionsByName[key]; !seen {
+			order = append(order, key)
+		}
+		mentionsByName[key] = append(mentionsByName[key], mention)
+	}
+	sort.Strings(order)
+	for _, key := range order {
+		mentions := mentionsByName[key]
+		sort.SliceStable(mentions, func(i, j int) bool {
+			if mentions[i].turn != mentions[j].turn {
+				return mentions[i].turn < mentions[j].turn
+			}
+			return mentions[i].id < mentions[j].id
+		})
+		r.repairName(kind, key, mentions, uniqueNonEmptyStrings(idsByName[key]))
+	}
+}
+
+// repairName writes the identity of one name, taken from the first mention
+// whose turn has exactly one active source.
+func (r *missingIdentityRepair) repairName(kind missingIdentityKind, key string, mentions []nameMention, ids []string) {
+	r.count("candidates")
+	r.count(kind.entityKind + "_candidates")
+	name := mentions[0].name
+	skip := func(reason string) {
+		r.count("skipped")
+		r.skipped = append(r.skipped, map[string]any{kind.nameField: name, "reason": reason})
+	}
+	if len(ids) > 1 {
+		skip(kind.severalReason)
+		return
+	}
+	first := slices.IndexFunc(mentions, func(mention nameMention) bool { return len(r.sourcesByTurn[mention.turn]) == 1 })
+	if first < 0 {
+		skip("unique_active_source_revision_not_found")
+		return
+	}
+	r.count("would_create")
+	if r.dryRun {
+		return
+	}
+	turn := mentions[first].turn
+	source := r.sourcesByTurn[turn][0]
+	now := time.Now().UTC()
+	stableID := ""
+	if len(ids) == 1 {
+		stableID = ids[0]
+	} else {
+		idempotencyKey := entityIdentityIdempotencyKey(kind.keyPrefix, source.SourceRevision, key)
+		stableID = entityIdentityStableID("entity", r.sid, idempotencyKey)
+		identity := store.EntityIdentity{
+			StableEntityID: stableID, ChatSessionID: r.sid, IdentityNamespace: kind.namespace, EntityKind: kind.entityKind,
+			CanonicalLabel: name, LifecycleState: "active", ReviewState: store.EntityIdentityReviewStateSourceObserved,
+			PresenceAuthority: "observed", OccurrenceAuthority: kind.occurrence,
+			SourceContract: completeTurnSourceAcceptanceContract, SourceRevision: source.SourceRevision,
+			SourceLogicalTurnID: source.LogicalTurnID, SourceMessageID: source.SourceMessageID,
+			SourceGenerationID: source.SourceGenerationID, SourceContentHash: source.CombinedContentHash,
+			SourceTurn: turn, IdempotencyKey: idempotencyKey, MappingRevision: 1,
+			FirstSeenTurn: turn, LastSeenTurn: turn, CreatedAt: now, UpdatedAt: now,
+		}
+		if err := r.writer.SaveEntityIdentity(r.ctx, &identity); err != nil {
+			r.fail(map[string]any{kind.nameField: name, "stage": kind.identityStage, "detail": err.Error()})
+			return
+		}
+		r.count("created_identities")
+		r.count(kind.entityKind + "_created_identities")
+	}
+	surfaceKey := entityIdentityIdempotencyKey(kind.keyPrefix+"_surface", stableID, key, source.SourceRevision)
+	surface := store.EntityIdentitySurface{
+		SurfaceID: entityIdentityStableID("surface", r.sid, surfaceKey), StableEntityID: stableID,
+		ChatSessionID: r.sid, IdentityNamespace: kind.namespace, SurfaceKind: "display_name",
+		SurfaceText: name, NormalizedSurface: key, Scope: store.EntityIdentitySurfaceScopeCurrent,
+		ValidFromTurn: turn, SourceContract: completeTurnSourceAcceptanceContract, SourceRevision: source.SourceRevision,
+		SourceTurn: turn, SourceSpanStart: -1, SourceSpanEnd: -1,
+		ReviewState: store.EntityIdentityReviewStateSourceObserved, IdempotencyKey: surfaceKey,
+		CreatedAt: now, UpdatedAt: now,
+	}
+	if err := r.writer.SaveEntityIdentitySurface(r.ctx, &surface); err != nil {
+		r.fail(map[string]any{kind.nameField: name, "stage": kind.surfaceStage, "detail": err.Error()})
+		return
+	}
+	r.count("created_surfaces")
+	r.count(kind.entityKind + "_created_surfaces")
 }
 
 func adminSessionNormalizeProgressAdapter(progress adminJobProgressFunc, stage string, base, span int) adminJobProgressFunc {
