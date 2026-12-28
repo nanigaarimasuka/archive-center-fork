@@ -126,6 +126,27 @@ func withoutRenderBlockTexts(model map[string]any) map[string]any {
 	return out
 }
 
+// withoutRepeatedPlans returns a compact prepare-turn response that has each
+// large plan once, in injection_pack, where the plugin looks for all of them.
+// The copies at the top level and in the input transparency model were more
+// than half of the response. response itself is never modified.
+func withoutRepeatedPlans(response map[string]any) map[string]any {
+	for _, key := range []string{"payload_application_plan", "source_to_payload_lineage", "memory_transport_plan"} {
+		if mapFromAny(response["injection_pack"])[key] == nil {
+			continue
+		}
+		response = withoutNestedKey(response, nil, key)
+		if key != "source_to_payload_lineage" {
+			response = withoutNestedKey(response, []string{"input_transparency_model"}, key)
+		}
+	}
+	// The plugin reads the baseline from the lineage, and there only its id
+	// and surfaces.
+	response = withoutNestedKey(response, nil, "memory_injection_baseline")
+	response = withoutNestedKey(response, []string{"injection_pack"}, "memory_injection_baseline")
+	return withoutNestedKey(response, []string{"injection_pack", "source_to_payload_lineage", "memory_injection_baseline"}, "semantic_duplicate_candidates")
+}
+
 // completeTurnResponseCriticTrace leaves the list of every memory considered
 // for the critic, nearly all of a turn save's response in a long session, to
 // debug mode. The plugin does not read it and its counts stay.

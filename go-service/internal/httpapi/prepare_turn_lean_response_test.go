@@ -140,8 +140,18 @@ func TestPrepareTurnSendsRenderBlockTextsOnlyInDebugMode(t *testing.T) {
 		return response
 	}
 	full, lean := request("1"), request("0")
-	if !reflect.DeepEqual(full["payload_application_plan"], lean["payload_application_plan"]) {
+	leanPack := mapFromAny(lean["injection_pack"])
+	if full["payload_application_plan"] == nil || !reflect.DeepEqual(full["payload_application_plan"], leanPack["payload_application_plan"]) {
 		t.Fatal("the text sent to the AI depends on debug mode")
+	}
+	for _, key := range []string{"payload_application_plan", "source_to_payload_lineage", "memory_transport_plan"} {
+		if leanPack[key] == nil || lean[key] != nil {
+			t.Fatalf("%s: in the pack %t, also at the top level %t; want it once, in the pack", key, leanPack[key] != nil, lean[key] != nil)
+		}
+	}
+	baseline := mapFromAny(mapFromAny(leanPack["source_to_payload_lineage"])["memory_injection_baseline"])
+	if baseline["baseline_id"] == nil || baseline["surfaces"] == nil {
+		t.Fatalf("the baseline lost what the plugin reads: %#v", baseline)
 	}
 	fullBlocks := sliceFromAny(mapFromAny(full["input_transparency_model"])["blocks"])
 	leanBlocks := sliceFromAny(mapFromAny(lean["input_transparency_model"])["blocks"])

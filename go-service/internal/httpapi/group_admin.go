@@ -325,7 +325,7 @@ func (s *Server) handleMaintenanceShadowHandoff(w http.ResponseWriter, r *http.R
 		status = "audit_record_failed"
 	}
 	lastVerifiedTurn := intFromAny(payload["last_verified_turn"], turnIndex)
-	writeJSON(w, http.StatusOK, map[string]any{
+	response := map[string]any{
 		"status":                        status,
 		"source":                        "store_audit",
 		"action":                        action,
@@ -346,7 +346,15 @@ func (s *Server) handleMaintenanceShadowHandoff(w http.ResponseWriter, r *http.R
 		"trace_summary":                 trace,
 		"changed_at":                    now,
 		"note":                          "maintenance audit was recorded; no worker job was enqueued",
-	})
+	}
+	if !clientDebugRequested(r) {
+		// The audit log has these; the plugin reads only the outcome, and the
+		// lists of re-weighted memories were over 100 KB a turn.
+		for _, key := range []string{"refresh_output", "maintenance_pass_state", "memory_importance_reweighting", "trace_summary"} {
+			delete(response, key)
+		}
+	}
+	writeJSON(w, http.StatusOK, response)
 }
 
 const maintenanceConfidenceFloorTM1b = 0.3

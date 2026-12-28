@@ -2187,7 +2187,7 @@ func (s *Server) handlePrepareTurn(w http.ResponseWriter, r *http.Request) {
 			"reversible_state_text":           injectionPack["reversible_state_text"],
 			"lorebook_reference_recall":       lorebookReference,
 		}
-		writeLargeJSON(w, http.StatusOK, map[string]any{
+		response := map[string]any{
 			"status":                          "ok",
 			"backend_instance_id":             s.backendInstanceID(),
 			"source":                          "shadow",
@@ -2227,7 +2227,11 @@ func (s *Server) handlePrepareTurn(w http.ResponseWriter, r *http.Request) {
 				"budget_policy":    referenceBudgetPolicy,
 			},
 			"lorebook_reference": lorebookReference,
-		})
+		}
+		if !clientDebugRequested(r) {
+			response = withoutRepeatedPlans(response)
+		}
+		writeLargeJSON(w, http.StatusOK, response)
 		return
 	}
 

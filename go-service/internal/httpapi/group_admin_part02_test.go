@@ -278,6 +278,29 @@ func TestMaintenanceEnqueueShadowWritesAuditAndTrace(t *testing.T) {
 	}
 }
 
+func TestMaintenanceEnqueueSendsDetailsOnlyInDebugMode(t *testing.T) {
+	details := []string{"refresh_output", "maintenance_pass_state", "memory_importance_reweighting", "trace_summary"}
+	for debug, want := range map[string]bool{"1": true, "0": false} {
+		srv := setupTestServer()
+		srv.Store = &narrativeFakeStore{}
+		mux := http.NewServeMux()
+		srv.RegisterRoutes(mux)
+		req := httptest.NewRequest(http.MethodPost, "/maintenance/enqueue", strings.NewReader(`{"chat_session_id":"sess-maint","turn_index":12}`))
+		req.Header.Set(clientDebugHeader, debug)
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		var resp map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil || resp["status"] != "ok" || resp["audit_written"] != true {
+			t.Fatalf("debug=%s: response %+v, %v", debug, resp, err)
+		}
+		for _, key := range details {
+			if _, sent := resp[key]; sent != want {
+				t.Errorf("debug=%s: %s sent = %t, want %t", debug, key, sent, want)
+			}
+		}
+	}
+}
+
 func TestMaintenanceEnqueueMalformedPayloadIsNonBlocking(t *testing.T) {
 	srv := setupTestServer()
 	srv.Store = &narrativeFakeStore{}
