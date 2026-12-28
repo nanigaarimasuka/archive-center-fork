@@ -23,33 +23,6 @@ type narrativeEvidence struct {
 	Disabled             bool
 }
 
-func sourceFromEvidence(ev narrativeEvidence) string {
-	if ev.Disabled {
-		return "shadow-degraded"
-	}
-	return "shadow"
-}
-
-func storeStatusFromEvidence(ev narrativeEvidence) string {
-	if ev.Disabled {
-		return "disabled"
-	}
-	return "active"
-}
-
-func latestTurnIndex(chatLogs []store.ChatLog) any {
-	if len(chatLogs) == 0 {
-		return nil
-	}
-	maxTurn := 0
-	for _, item := range chatLogs {
-		if item.TurnIndex > maxTurn {
-			maxTurn = item.TurnIndex
-		}
-	}
-	return maxTurn
-}
-
 func countAuditEvents(items []store.AuditLog, eventType string) int {
 	count := 0
 	for _, item := range items {

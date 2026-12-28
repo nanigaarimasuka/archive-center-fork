@@ -392,12 +392,3 @@ func finalizeCharacterPerspectivePacket(
 	packet["used_chars"] = utf8.RuneCountInString(text)
 	return packet, text
 }
-
-func prepareTurnPerspectiveHardFilterActive(perspectiveContext map[string]any) bool {
-	switch extractionStringFromAny(perspectiveContext["identity_state"]) {
-	case "resolved", "unobserved", "needs_review":
-		return true
-	default:
-		return false
-	}
-}

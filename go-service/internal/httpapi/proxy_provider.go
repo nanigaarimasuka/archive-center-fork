@@ -2591,13 +2591,6 @@ func proxyGatewayReasoningEffort(transport, family, model, effort, glmThinkingTy
 	}
 }
 
-func proxyGLMThinkingType(value string) string {
-	if strings.ToLower(strings.TrimSpace(value)) == "disabled" {
-		return "disabled"
-	}
-	return "enabled"
-}
-
 func proxyGLMThinkingTypeFromRequest(value, effort string) string {
 	trimmed := strings.ToLower(strings.TrimSpace(value))
 	switch trimmed {
@@ -2768,15 +2761,6 @@ func proxyBase64URL(data []byte) string {
 func mustJSON(value any) []byte {
 	raw, _ := json.Marshal(value)
 	return raw
-}
-
-func isGeminiThinkingLevel(value string) bool {
-	switch value {
-	case "minimal", "low", "medium", "high":
-		return true
-	default:
-		return false
-	}
 }
 
 func cloneMap(src map[string]any) map[string]any {

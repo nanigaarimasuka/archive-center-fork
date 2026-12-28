@@ -804,13 +804,6 @@ func (c completeTurnEmbeddingConfig) missingFields() []string {
 	return missing
 }
 
-func (c completeTurnEmbeddingConfig) hasAnyConfigField() bool {
-	return strings.TrimSpace(c.Provider) != "" ||
-		strings.TrimSpace(normalizeConfigSecret(c.APIKey)) != "" ||
-		strings.TrimSpace(c.Endpoint) != "" ||
-		strings.TrimSpace(c.Model) != ""
-}
-
 func (c completeTurnEmbeddingConfig) hasAnyAuthorityConfigField() bool {
 	return strings.TrimSpace(normalizeConfigSecret(c.APIKey)) != "" ||
 		strings.TrimSpace(c.Endpoint) != "" ||

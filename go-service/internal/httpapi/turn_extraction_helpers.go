@@ -265,47 +265,6 @@ func isPlaceholderKGPart(v string) bool {
 	return placeholderKGPartPattern.MatchString(v)
 }
 
-func extractedEntityNames(ctx context.Context, s *Server, sid string, entities map[string]any) []string {
-	out := []string{}
-	add := func(items []any) {
-		for _, item := range items {
-			entity := mapFromAny(item)
-			rawName := strings.TrimSpace(extractionFirstNonEmpty(stringFromMap(entity, "name"), stringFromMap(entity, "label"), stringFromMap(entity, "title")))
-			name := s.canonicalCharacterName(ctx, sid, rawName)
-			if name == "" || isPlaceholderKGPart(name) {
-				continue
-			}
-			out = appendUniqueString(out, name)
-		}
-	}
-	add(sliceFromAny(entities["characters"]))
-	return out
-}
-
-func relationshipMemoryTargets(relationshipMemory map[string]any, characterNames []string) []string {
-	targets := []string{}
-	for _, key := range []string{"target_name", "target", "character", "entity", "subject", "object"} {
-		target := sanitizeParticipantActorName(stringFromMap(relationshipMemory, key))
-		if target != "" {
-			targets = appendUniqueString(targets, target)
-		}
-	}
-	for _, item := range stringsFromAny(relationshipMemory["pair"]) {
-		for _, part := range relationshipPairParts(item) {
-			target := sanitizeParticipantActorName(part)
-			if target != "" {
-				targets = appendUniqueString(targets, target)
-			}
-		}
-	}
-	if len(targets) == 0 {
-		for _, item := range characterNames {
-			targets = appendUniqueString(targets, item)
-		}
-	}
-	return targets
-}
-
 func sanitizeParticipantActorName(value string) string {
 	name := strings.TrimSpace(value)
 	if name == "" || isPlaceholderKGPart(name) {

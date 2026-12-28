@@ -138,10 +138,6 @@ type prepareTurnSourceTemplate struct {
 	metadata  *prepareTurnPriorityIdentityMetadata
 }
 
-func prepareTurnSourceSeedKey(seed prepareTurnPriorityFactSeed, query string) prepareTurnSourceTemplateKey {
-	return prepareTurnSourceSeedKeyWith(seed, query, seed.Fact.Reading.sourceFingerprint())
-}
-
 // prepareTurnSourceSeedJSONDigest is the SHA-256 of the seed's JSON without
 // its query discoveries, which are observations on the source, not its
 // identity. prepareTurnSourceSeedDigest gives seeds the same equality.

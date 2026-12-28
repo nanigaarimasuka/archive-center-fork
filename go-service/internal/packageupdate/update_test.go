@@ -1054,10 +1054,6 @@ func stagePendingWithManifestPrefix(t *testing.T, root, currentVersion, targetVe
 	writeJSON(t, filepath.Join(updates, "pending-update.json"), Pending{ContractVersion: PendingContract, CurrentVersion: currentVersion, TargetVersion: targetVersion, AssetPath: filepath.ToSlash(filepath.Join(".updates", assetName)), RequiredFiles: required})
 }
 
-func writePackageZip(t *testing.T, path string, files map[string]string, extras []zipEntry) {
-	writePackageZipWithManifestPrefix(t, path, "2", files, nil, extras)
-}
-
 func writePackageZipWithManifestPrefix(t *testing.T, path, packageVersion string, files map[string]string, manifestPrefix []byte, extras []zipEntry) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {

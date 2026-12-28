@@ -362,10 +362,6 @@ func prepareTurnLifecycleReadings(values []store.StatusCurrentValue, clocks ...m
 	return out
 }
 
-func prepareTurnAttachLifecycleContext(out *prepareTurnInjectionAssembly, values []store.StatusCurrentValue, clocks ...map[string]any) {
-	prepareTurnAttachLifecycleReadings(out, prepareTurnLifecycleReadings(values, clocks...))
-}
-
 // prepareTurnAttachLifecycleReadings attaches readings built by
 // prepareTurnLifecycleReadings, which it only reads.
 func prepareTurnAttachLifecycleReadings(out *prepareTurnInjectionAssembly, readings map[string][]*prepareTurnMemoryPart) {

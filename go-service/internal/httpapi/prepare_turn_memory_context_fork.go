@@ -337,16 +337,6 @@ func (l *prepareTurnMemoryReadingLayout) measure(text string) prepareTurnTextRun
 	return m
 }
 
-// renderedCost is cost(renderPrepareTurnMemoryRow(row)) for a grouped row,
-// computed from rune counts without building the text: the text starts with
-// "- ", so strings.TrimSpace removes only its trailing spaces. ok is false
-// when some piece is not valid UTF-8, where joined bytes could decode
-// differently; the caller then renders the row.
-func (l *prepareTurnMemoryReadingLayout) renderedCost(row prepareTurnMemoryReadingRow) (int, bool) {
-	cost := l.foldRowCost(row, prepareTurnRowCost{}, 0)
-	return cost.renderedCost(len(row.Parts))
-}
-
 func (c prepareTurnRowCost) renderedCost(parts int) (int, bool) {
 	if parts == 0 {
 		return 0, true

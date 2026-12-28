@@ -605,10 +605,6 @@ func narrativeRecallThreadOpen(item store.PendingThread) bool {
 	}
 }
 
-func narrativeRecallIncidentKey(text string) string {
-	return narrativeRecallIncidentKeyFromSet(narrativeRecallTokenSet(text))
-}
-
 func narrativeRecallIncidentKeyFromSet(set map[string]bool) string {
 	tokens := make([]string, 0, len(set))
 	for token := range set {

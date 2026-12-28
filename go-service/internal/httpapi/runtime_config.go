@@ -164,10 +164,6 @@ func (s *Server) currentEmbeddingModelIdentity() embeddingModelIdentity {
 	return embeddingModelIdentity{Source: "unset"}
 }
 
-func (s *Server) currentProjectEmbeddingModel() string {
-	return s.currentEmbeddingModelIdentity().Model
-}
-
 func embeddingEnvFirst(keys ...string) string {
 	for _, key := range keys {
 		if value := strings.TrimSpace(os.Getenv(key)); value != "" {
@@ -681,24 +677,6 @@ func (s *Server) runtimeConfigTrace() map[string]any {
 		"llm_retry_count":   rt.LLMRetryCount,
 		"top_k":             rt.TopK,
 	}
-}
-
-func firstFloatPtr(values ...*float64) *float64 {
-	for _, value := range values {
-		if value != nil {
-			return value
-		}
-	}
-	return nil
-}
-
-func firstInt64Ptr(values ...*int64) *int64 {
-	for _, value := range values {
-		if value != nil {
-			return value
-		}
-	}
-	return nil
 }
 
 func int64PtrValue(v *int64, fallback int64) int64 {

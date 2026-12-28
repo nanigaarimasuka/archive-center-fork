@@ -270,10 +270,6 @@ type prepareTurnRelevanceMemo struct {
 	known  []bool
 }
 
-func (m *prepareTurnRelevanceMemo) get(text string) float64 {
-	return m.getID(m.texts.id(text), text)
-}
-
 func (m *prepareTurnRelevanceMemo) getID(id int32, text string) float64 {
 	if m.has(id) {
 		return m.values[id]

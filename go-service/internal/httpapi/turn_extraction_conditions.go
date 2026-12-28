@@ -1132,13 +1132,6 @@ func sanitizeLegacyReversibleCharacterDeltas(value any) []any {
 	return out
 }
 
-func sanitizeLegacyReversibleStateDeltas(value any) map[string]any {
-	// Scene mood/location describe the global scene projection, not a
-	// per-entity reversible owner. They remain in state_deltas while
-	// per-character location/emotion/body/possession use reversible_states.
-	return mapFromAny(value)
-}
-
 func comparableEntityKey(raw string) string {
 	return collapseTextKey(raw)
 }

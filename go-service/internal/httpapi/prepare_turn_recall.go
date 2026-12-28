@@ -1282,23 +1282,6 @@ func normalizePrepareTurnPerspectiveContext(raw map[string]any) map[string]any {
 	return out
 }
 
-func buildInjectionText(memories []store.Memory, kgTriples []store.KGTriple, storylines []store.Storyline, worldRules []store.WorldRule, charStates []store.CharacterState, pendingThreads []store.PendingThread, topK, maxChars int) (string, bool) {
-	assembly := buildPrepareTurnInjectionAssemblyWithBudget(prepareTurnAssemblyInput{
-		Memories:        memories,
-		Triples:         kgTriples,
-		Storylines:      storylines,
-		WorldRules:      worldRules,
-		CharacterStates: charStates,
-		PendingThreads:  pendingThreads,
-		TopK:            topK,
-		MaxChars:        maxChars,
-		UserInput:       "",
-		Profile:         "default",
-		BudgetMode:      "auto",
-	})
-	return assembly.Text, assembly.Truncated
-}
-
 func prepareTurnIntSetting(value, fallback *int) int {
 	if value != nil && *value > 0 {
 		return *value
@@ -2351,88 +2334,6 @@ func prepareTurnProtectedAliasResolution(memories []store.Memory, registeredAlia
 		}
 	}
 	return out, ambiguous
-}
-
-func prepareTurnProtectedAliasCanonicalMap(memories []store.Memory) map[string]string {
-	canonical, _ := prepareTurnProtectedAliasResolution(memories)
-	return canonical
-}
-
-func prepareTurnProtectedMemoryCoverageKeys(item store.Memory, aliasCanonical map[string]string, ambiguousAliases ...map[string]bool) []string {
-	parsed := parseJSONMapShared(item.SummaryJSON) // read only
-	keys := []string{}
-	ambiguous := map[string]bool{}
-	if len(ambiguousAliases) > 0 && ambiguousAliases[0] != nil {
-		ambiguous = ambiguousAliases[0]
-	}
-	canonicalPerson := func(value string) string {
-		key := normalizeCharacterKey(value)
-		if ambiguous[key] {
-			return fmt.Sprintf("ambiguous:%s:%v", key, prepareTurnMemorySourceRowID(item))
-		}
-		if canonical := aliasCanonical[key]; canonical != "" {
-			return canonical
-		}
-		return key
-	}
-	add := func(kind, person, category string) {
-		kind = normalizeProtectedSecretToken(kind)
-		if kind == "" {
-			kind = category
-		}
-		person = canonicalPerson(person)
-		if person == "" {
-			return
-		}
-		key := category + "|" + person + "|" + kind
-		if !stringSliceContains(keys, key) {
-			keys = append(keys, key)
-		}
-	}
-	for _, raw := range sliceFromAny(parsed["protected_secrets"]) {
-		secret := mapFromAny(raw)
-		kind := stringFromMap(secret, "secret_kind")
-		owner := stringFromMap(secret, "owner")
-		if strings.TrimSpace(owner) != "" {
-			add(kind, owner, "secret")
-			continue
-		}
-		subjects := stringsFromAny(secret["subject"])
-		if len(subjects) == 0 {
-			unscopedKind := normalizeProtectedSecretToken(kind)
-			if unscopedKind == "" {
-				unscopedKind = "secret"
-			}
-			key := "secret|unscoped|" + unscopedKind
-			if !stringSliceContains(keys, key) {
-				keys = append(keys, key)
-			}
-			continue
-		}
-		subjectKeys := []string{}
-		for _, subject := range subjects {
-			if key := canonicalPerson(subject); key != "" && !stringSliceContains(subjectKeys, key) {
-				subjectKeys = append(subjectKeys, key)
-			}
-		}
-		sort.Strings(subjectKeys)
-		if len(subjectKeys) > 0 {
-			add(kind, "subjects:"+strings.Join(subjectKeys, "+"), "secret")
-		}
-	}
-	for _, raw := range sliceFromAny(parsed["character_identity_accuracy"]) {
-		identity := mapFromAny(raw)
-		person := extractionFirstNonEmpty(
-			stringFromMap(identity, "canonical_entity_name"),
-			stringFromMap(identity, "true_identity_name"),
-			stringFromMap(identity, "real_identity_name"),
-			stringFromMap(identity, "surface_identity_name"),
-			stringFromMap(identity, "public_identity_name"),
-			stringFromMap(identity, "alias_name"),
-		)
-		add(stringFromMap(identity, "identity_kind"), person, "identity")
-	}
-	return keys
 }
 
 func prepareTurnProtectedPerspectiveContext(perspectiveContext map[string]any, memories []store.Memory, charStates []store.CharacterState, registeredAliases ...map[string]any) map[string]any {

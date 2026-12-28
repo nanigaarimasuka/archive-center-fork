@@ -885,14 +885,6 @@ type sessionMigrationLockSourceResponse struct {
 	GeneratedAt          string         `json:"generated_at"`
 }
 
-func (s *Server) sessionMigrationRevalidateCurrentTarget(
-	ctx context.Context,
-	migrationID int64,
-	operation string,
-) (*store.SessionMigrationVectorParityResult, error) {
-	return s.sessionMigrationRevalidateCurrentTargetWithVector(ctx, migrationID, operation, s.Vector)
-}
-
 func (s *Server) sessionMigrationRevalidateCurrentTargetWithVector(
 	ctx context.Context,
 	migrationID int64,

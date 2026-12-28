@@ -276,13 +276,6 @@ func publicMemoryProjectionCitationItem(item, extraction map[string]any, private
 	return out
 }
 
-// Retained for the admission caller; publicMemoryProjectionValue owns the
-// only item-level exclusion policy.
-func publicMemoryProjectionInteractionEligible(item map[string]any) bool {
-	clean, ok := publicMemoryProjectionValue(item, memoryPerspectiveEvidenceScope{})
-	return ok && len(mapFromAny(clean)) > 0
-}
-
 func publicMemoryProjectionHasScopedMaterial(value any) bool {
 	item := mapFromAny(value)
 	visibility := strings.ToLower(strings.TrimSpace(stringFromMap(item, "visibility")))
@@ -625,17 +618,6 @@ func memorySearchEvidenceFromExtraction(extraction map[string]any, content strin
 	out := []string{}
 	for _, excerpt := range memorySearchStringValues(extraction["evidence_excerpts"]) {
 		if clean := groundedMemorySearchEvidence(excerpt, content); clean != "" {
-			out = appendUniqueMemorySearchText(out, clean)
-		}
-	}
-	return out
-}
-
-func memorySearchEvidenceFromStoredMemory(mem store.Memory) []string {
-	out := []string{}
-	evidence := parseJSONMapShared(mem.Evidence)
-	for _, excerpt := range memorySearchStringValues(evidence["evidence_excerpts"]) {
-		if clean := strings.TrimSpace(excerpt); clean != "" {
 			out = appendUniqueMemorySearchText(out, clean)
 		}
 	}

@@ -590,10 +590,6 @@ type prepareTurnRequestEntityScope struct {
 	Known  []string
 }
 
-func buildPrepareTurnRequestEntityScope(rawUserInput, currentSceneEntities string, knownNames []string, acceptedContextText ...string) prepareTurnRequestEntityScope {
-	return buildPrepareTurnRequestEntityScopeWithAliases(rawUserInput, currentSceneEntities, knownNames, nil, acceptedContextText...)
-}
-
 func buildPrepareTurnRequestEntityScopeWithAliases(rawUserInput, currentSceneEntities string, knownNames []string, identityAliases map[string]any, acceptedContextText ...string) prepareTurnRequestEntityScope {
 	scope := prepareTurnRequestEntityScope{}
 	addUnique := func(target *[]string, value string) {

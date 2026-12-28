@@ -171,7 +171,7 @@ func (s *Server) adminReindexDerivedArtifacts(ctx context.Context, sid string, c
 		result.ProcessedByTier["evidence"]++
 		saveResult := artifactSaveResult{VectorStatus: "not_requested"}
 		if contextualizedReady {
-			s.upsertDerivedArtifactVectorEmbedding(ctx, sid, maxInt(item.TurnAnchor, item.SourceTurnEnd), "evidence", "direct_evidence_records", item.ID, "direct_evidence.v1", directEvidenceVectorDocumentText(item), parseFloat32JSONList(contextEmbeddings["evidence:"+strconv.FormatInt(item.ID, 10)]), &saveResult)
+			s.upsertDerivedArtifactVectorEmbedding(ctx, sid, maxInt(item.TurnAnchor, item.SourceTurnEnd), "evidence", "direct_evidence_records", item.ID, "direct_evidence.v1", directEvidenceVectorDocumentText(item), parseFloat32JSONList(contextEmbeddings["evidence:"+strconv.FormatInt(item.ID, 10)]), cfg.Embedder.Model, &saveResult)
 		} else {
 			s.upsertDerivedArtifactVector(ctx, sid, maxInt(item.TurnAnchor, item.SourceTurnEnd), "evidence", "direct_evidence_records", item.ID, "direct_evidence.v1", directEvidenceVectorDocumentText(item), cfg.Embedder, &saveResult)
 		}
@@ -212,7 +212,7 @@ func (s *Server) adminReindexDerivedArtifacts(ctx context.Context, sid string, c
 		result.ProcessedByTier["world_rule"]++
 		saveResult := artifactSaveResult{VectorStatus: "not_requested"}
 		if contextualizedReady {
-			s.upsertDerivedArtifactVectorEmbedding(ctx, sid, item.SourceTurn, "world_rule", "world_rules", item.ID, "world_rule.v1", worldRuleVectorDocumentText(item), parseFloat32JSONList(contextEmbeddings["world_rule:"+strconv.FormatInt(item.ID, 10)]), &saveResult)
+			s.upsertDerivedArtifactVectorEmbedding(ctx, sid, item.SourceTurn, "world_rule", "world_rules", item.ID, "world_rule.v1", worldRuleVectorDocumentText(item), parseFloat32JSONList(contextEmbeddings["world_rule:"+strconv.FormatInt(item.ID, 10)]), cfg.Embedder.Model, &saveResult)
 		} else {
 			s.upsertDerivedArtifactVector(ctx, sid, item.SourceTurn, "world_rule", "world_rules", item.ID, "world_rule.v1", worldRuleVectorDocumentText(item), cfg.Embedder, &saveResult)
 		}

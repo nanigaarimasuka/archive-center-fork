@@ -105,7 +105,7 @@ func (s *Server) upsertDerivedArtifactVector(ctx context.Context, sid string, tu
 		return
 	}
 	embeddingStartedAt := time.Now()
-	emb, _, err := callEmbedding(ctx, embCfg, documentText)
+	emb, model, err := callEmbedding(ctx, embCfg, documentText)
 	result.addTiming("embedding", embeddingStartedAt)
 	if err != nil {
 		result.VectorStatus = "error: " + err.Error()
@@ -118,10 +118,10 @@ func (s *Server) upsertDerivedArtifactVector(ctx context.Context, sid string, tu
 		result.Warnings = append(result.Warnings, "vector_"+tier+"_embedding_empty")
 		return
 	}
-	s.upsertDerivedArtifactVectorEmbedding(ctx, sid, turnIndex, tier, sourceTable, sourceRowID, schemaVersion, documentText, embedding, result)
+	s.upsertDerivedArtifactVectorEmbedding(ctx, sid, turnIndex, tier, sourceTable, sourceRowID, schemaVersion, documentText, embedding, firstNonEmpty(model, embCfg.Model), result)
 }
 
-func (s *Server) upsertDerivedArtifactVectorEmbedding(ctx context.Context, sid string, turnIndex int, tier, sourceTable string, sourceRowID int64, schemaVersion, documentText string, embedding []float32, result *artifactSaveResult) {
+func (s *Server) upsertDerivedArtifactVectorEmbedding(ctx context.Context, sid string, turnIndex int, tier, sourceTable string, sourceRowID int64, schemaVersion, documentText string, embedding []float32, model string, result *artifactSaveResult) {
 	if result == nil || len(embedding) == 0 {
 		return
 	}
@@ -139,6 +139,8 @@ func (s *Server) upsertDerivedArtifactVectorEmbedding(ctx context.Context, sid s
 		SchemaVersion:    schemaVersion,
 		DocumentText:     documentText,
 		SearchTextPolicy: "derived_artifact_search_text.v1",
+		// Later copies of the session reuse a vector only when its model is known.
+		Metadata: map[string]any{"embedding_model": model},
 	}
 	vectorStartedAt := time.Now()
 	err := s.Vector.Upsert(ctx, sid, []vector.VectorDocument{doc})

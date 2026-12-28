@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"sort"
 	"strconv"
 	"strings"
@@ -586,23 +585,4 @@ func nullableTime(v time.Time) any {
 		return nil
 	}
 	return v.Format(time.RFC3339Nano)
-}
-
-func boundedQueryLimit(r *http.Request, defaultLimit, maxLimit int) int {
-	if defaultLimit <= 0 {
-		defaultLimit = 20
-	}
-	if maxLimit <= 0 {
-		maxLimit = defaultLimit
-	}
-	limit := defaultLimit
-	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
-		if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 {
-			limit = parsed
-		}
-	}
-	if limit > maxLimit {
-		return maxLimit
-	}
-	return limit
 }

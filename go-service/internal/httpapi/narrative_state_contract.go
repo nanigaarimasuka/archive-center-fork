@@ -1500,10 +1500,6 @@ func prepareTurnOpenGoalArtifactForTitle(raw any, title string) string {
 	return artifact
 }
 
-func filterPrepareTurnOpenGoalContent(raw string, sourceTurn int, values []store.StatusCurrentValue) (string, bool) {
-	return filterPrepareTurnOpenGoalContentViews(raw, sourceTurn, narrativeClosedGoals(narrativeCurrentStateViews(values)))
-}
-
 func filterPrepareTurnOpenGoalContentViews(raw string, sourceTurn int, closed []narrativeClosedGoal) (string, bool) {
 	payload := parseJSONMap(raw)
 	if len(payload) == 0 {

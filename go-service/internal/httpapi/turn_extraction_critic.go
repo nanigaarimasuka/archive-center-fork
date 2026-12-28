@@ -244,13 +244,6 @@ func criticSystemPromptHash(prompt string) string {
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(prompt)))
 }
 
-func mapFromOptionalMap(value *map[string]any) map[string]any {
-	if value == nil || *value == nil {
-		return nil
-	}
-	return cloneMapAny(*value)
-}
-
 func (s *Server) persistCompleteTurnCriticInputSnapshot(
 	ctx context.Context,
 	snapshot completeTurnCriticInputSnapshot,
@@ -3110,40 +3103,6 @@ func criticEvidenceOccursInSource(evidence, source string) bool {
 	return evidence != "" && source != "" && strings.Contains(source, evidence)
 }
 
-func criticOwnerOccursInSource(owner, source string) bool {
-	owner = strings.ToLower(strings.TrimSpace(owner))
-	source = strings.ToLower(strings.TrimSpace(source))
-	return owner != "" && source != "" && strings.Contains(source, owner)
-}
-
-func criticProtectedIdentitySupported(surface, trueName, evidence, source string) bool {
-	surface = strings.ToLower(strings.TrimSpace(surface))
-	trueName = strings.ToLower(strings.TrimSpace(trueName))
-	evidence = strings.ToLower(strings.TrimSpace(evidence))
-	source = strings.ToLower(strings.TrimSpace(source))
-	if surface == "" || trueName == "" || evidence == "" || source == "" {
-		return false
-	}
-	return criticTextContainsDistinctIdentityPair(source, surface, trueName) &&
-		criticTextContainsDistinctIdentityPair(evidence, surface, trueName)
-}
-
-func criticTextContainsDistinctIdentityPair(text, surface, trueName string) bool {
-	if !strings.Contains(text, surface) || !strings.Contains(text, trueName) {
-		return false
-	}
-	if surface == trueName {
-		return true
-	}
-	if strings.Contains(surface, trueName) {
-		return strings.Contains(strings.ReplaceAll(text, surface, " "), trueName)
-	}
-	if strings.Contains(trueName, surface) {
-		return strings.Contains(strings.ReplaceAll(text, trueName, " "), surface)
-	}
-	return true
-}
-
 func criticProtectedClaimSupported(claim, evidence string) bool {
 	// Normalize punctuation/case while retaining every word and its order.
 	// In particular, do not remove negation or count an unordered overlap.
@@ -3158,26 +3117,6 @@ func criticProtectedClaimSupported(claim, evidence string) bool {
 		return false
 	}
 	return strings.Contains(" "+evidence+" ", " "+claim+" ")
-}
-
-func criticSubstantiveTokens(value string) map[string]struct{} {
-	tokens := map[string]struct{}{}
-	var current []rune
-	flush := func() {
-		if len(current) > 0 {
-			tokens[string(current)] = struct{}{}
-		}
-		current = current[:0]
-	}
-	for _, r := range strings.ToLower(value) {
-		if unicode.IsLetter(r) || unicode.IsNumber(r) {
-			current = append(current, r)
-			continue
-		}
-		flush()
-	}
-	flush()
-	return tokens
 }
 
 func normalizeCriticExtraction(raw map[string]any) map[string]any {

@@ -179,10 +179,6 @@ func filterChatLogsForTurnRange(logs []store.ChatLog, fromTurn, toTurn, limit in
 	return out
 }
 
-func buildEpisodeSummaryForRange(sid string, fromTurn, toTurn int, logs []store.ChatLog) (store.EpisodeSummary, map[string]any) {
-	return buildEpisodeSummaryForRangeWithArtifacts(sid, fromTurn, toTurn, logs, nil, nil)
-}
-
 func buildEpisodeSummaryForRangeWithArtifacts(sid string, fromTurn, toTurn int, logs []store.ChatLog, memories []store.Memory, evidence []store.DirectEvidence) (store.EpisodeSummary, map[string]any) {
 	lines := []string{}
 	for _, mem := range memories {
@@ -673,10 +669,6 @@ func filterEpisodes(episodes []store.EpisodeSummary, query string, fromTurn, toT
 	return results
 }
 
-func episodeResults(episodes []store.EpisodeSummary) []any {
-	return episodeResultsWithEvidence(episodes, nil)
-}
-
 func episodeResultsWithEvidence(episodes []store.EpisodeSummary, evidence []store.DirectEvidence) []any {
 	results := make([]any, 0, len(episodes))
 	for _, ep := range episodes {
@@ -705,10 +697,6 @@ func episodeResultsWithEvidence(episodes []store.EpisodeSummary, evidence []stor
 		results = append(results, item)
 	}
 	return results
-}
-
-func chapterResults(chapters []store.ChapterSummary) []any {
-	return chapterResultsWithEvidence(chapters, nil)
 }
 
 func chapterResultsWithEvidence(chapters []store.ChapterSummary, evidence []store.DirectEvidence) []any {

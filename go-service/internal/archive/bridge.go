@@ -65,10 +65,6 @@ type ScopedVerbatimItem struct {
 	EvidenceKind string `json:"evidence_kind"`
 }
 
-func NewBridge(st store.Store) *Bridge {
-	return &Bridge{store: st}
-}
-
 // Cosine mirrors Python ArchiveBridge._cosine: invalid vectors return 0.
 func Cosine(vec1, vec2 []float64) float64 {
 	if len(vec1) == 0 || len(vec2) == 0 || len(vec1) != len(vec2) {

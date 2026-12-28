@@ -1727,12 +1727,6 @@ func prepareTurnPrioritySurfaceMatches(query, surface string) bool {
 	return prepareTurnPriorityOverlapCount(terms, query) > 0
 }
 
-func prepareTurnPriorityStructuredBias(query string, fact prepareTurnPriorityMemoryFact) (float64, float64, float64, float64) {
-	return prepareTurnPriorityStructuredBiasMatching(fact, func(surface string) bool {
-		return prepareTurnPrioritySurfaceMatches(query, surface)
-	})
-}
-
 // matches reports prepareTurnPrioritySurfaceMatches(query, surface) for the
 // caller's query; a caller scoring many facts may memoize it per surface.
 func prepareTurnPriorityStructuredBiasMatching(fact prepareTurnPriorityMemoryFact, matches func(string) bool) (float64, float64, float64, float64) {

@@ -653,15 +653,6 @@ func latestUserMessageText(contextMessages []map[string]any) string {
 	return ""
 }
 
-func containsAnyText(source string, needles ...string) bool {
-	for _, needle := range needles {
-		if strings.Contains(source, strings.ToLower(needle)) {
-			return true
-		}
-	}
-	return false
-}
-
 func normalizeNarrativeGuideStrength(value string) string {
 	switch strings.ToLower(strings.TrimSpace(value)) {
 	case "none":
@@ -705,13 +696,6 @@ func stringSliceFromAny(v any) []string {
 	default:
 		return nil
 	}
-}
-
-func limitStringSlice(items []string, limit int) []string {
-	if limit < 0 || len(items) <= limit {
-		return items
-	}
-	return items[:limit]
 }
 
 func buildCriticInputPack(chatSessionID string, turnIndex int, rawUserInput string, promptAssembly map[string]any, evidenceCounts map[string]any, sectionSummary []map[string]any, degraded bool) map[string]any {

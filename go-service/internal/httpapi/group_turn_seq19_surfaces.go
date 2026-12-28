@@ -344,29 +344,6 @@ func seq19ToFloat64(v any) (float64, bool) {
 	return 0, false
 }
 
-// buildElapsedTimeDecision builds the elapsed time decision from current clock and ledger.
-func buildElapsedTimeDecision(currentClock map[string]any, ledger []map[string]any) map[string]any {
-	return map[string]any{
-		"version":             "s19-et.v1",
-		"can_advance":         len(ledger) > 0 && currentClock["precision_label"] != "unknown",
-		"advance_basis":       "temporal_relation_ledger",
-		"current_clock_known": currentClock["precision_label"] != "unknown",
-		"policy_version":      "s19-t1.v1",
-	}
-}
-
-// buildClockWriteDirective builds the optional clock write directive.
-func buildClockWriteDirective(currentClock map[string]any, ledger []map[string]any) map[string]any {
-	canWrite := currentClock["precision_label"] == "exact" || currentClock["precision_label"] == "daypart"
-	return map[string]any{
-		"version":          "s19-cwd.v1",
-		"can_write":        canWrite,
-		"write_lane":       "current_scene",
-		"relation_targets": []string{"recalled_event", "planned_event", "hypothetical", "background_fact"},
-		"policy_version":   "s19-t1.v1",
-	}
-}
-
 // buildCurrentStoryClockResolution exposes the resolution precedence for SEQ-19-P17.
 func buildCurrentStoryClockResolution(activeStates []store.ActiveState) map[string]any {
 	precedence := []string{

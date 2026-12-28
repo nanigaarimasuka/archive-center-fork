@@ -625,12 +625,6 @@ func memoryPerspectiveEvidenceScopeFromStored(extraction map[string]any, evidenc
 	return scope
 }
 
-func memoryAdmissionExplicitPrivateItem(item map[string]any) bool {
-	visibility := strings.ToLower(strings.TrimSpace(stringFromMap(item, "visibility")))
-	return visibility == "owner_private" || visibility == "restricted" || visibility == "user_private" ||
-		boolFromAny(item["secret_guard"]) || boolFromAny(item["privacy_guard"])
-}
-
 func memoryAdmissionAddPerspectiveEvidenceScope(protected map[string]bool, item map[string]any) {
 	excerpt := strings.TrimSpace(extractionFirstNonEmpty(
 		stringFromMap(item, "evidence_excerpt"),
