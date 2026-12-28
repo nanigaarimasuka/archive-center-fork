@@ -892,7 +892,7 @@ func TestArchiveCenterJSPersistenceRequestsDoNotBlindRetry(t *testing.T) {
 		`/complete-turn/request-status?idempotency_key=`,
 		`idempotency_key: idempotencyKey`,
 		`contract_version: "effective_input_observation.v1"`,
-		`Number(_ctResult.effective_input_saved || 0) > 0`,
+		`Number(result.effective_input_saved || 0) > 0`,
 	} {
 		if !strings.Contains(src, marker) {
 			t.Fatalf("Archive Center.js missing persistence idempotency marker %q", marker)

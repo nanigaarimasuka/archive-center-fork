@@ -543,12 +543,17 @@ func extractArchiveCenterJSFunction(t *testing.T, src, name string) string {
 	}
 	end := start + len(marker) + next
 	body := strings.TrimSpace(src[start:end])
-	// These two remember the answers of a second function.
-	if worker := map[string]string{
-		"normalizeAssistantPersistenceCandidate": "computeAssistantPersistenceCandidate",
-		"shouldSkipUserInputPersistence":         "decideUserInputPersistenceSkip",
-	}[name]; worker != "" {
-		body += "\n" + extractArchiveCenterJSFunction(t, src, worker)
+	for _, part := range map[string][]string{
+		// These two remember the answers of a second function.
+		"normalizeAssistantPersistenceCandidate": {"computeAssistantPersistenceCandidate"},
+		"shouldSkipUserInputPersistence":         {"decideUserInputPersistenceSkip"},
+		// Saving a turn reports its outcome through these.
+		"onAfterRequest": {
+			"completeTurnStateDetails", "completeTurnLineageState", "classifyTurnCapture",
+			"recordCriticOutcome", "recordEpisodeOutcome", "fillSavedTurnTrace",
+		},
+	}[name] {
+		body += "\n" + extractArchiveCenterJSFunction(t, src, part)
 	}
 	return body
 }

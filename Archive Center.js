@@ -35627,6 +35627,285 @@
     }
   }
 
+  // What the panel shows of a /complete-turn answer, whatever became of it.
+  function completeTurnStateDetails(result) {
+    const part = (holder, key) => holder && holder[key] && typeof holder[key] === "object" ? holder[key] : null;
+    const count = (key) => result && typeof result[key] === "number" ? result[key] : null;
+    const pipeline = part(result, "persistence_pipeline");
+    const raw = part(pipeline, "raw");
+    const derived = part(pipeline, "derived");
+    const vector = part(pipeline, "vector");
+    const vectorCount = (key, fallback) => vector && typeof vector[key] === "number" ? vector[key] : count(fallback);
+    return {
+      llmConfigTrace: result && (result.llm_config_trace || result.trace_handoff?.llm_config_trace) || null,
+      chatLogsSaved: count("chat_logs_saved"),
+      memoriesSaved: count("memories_saved"),
+      evidenceSaved: count("evidence_saved"),
+      kgTriplesSaved: count("kg_triples_saved"),
+      subjectiveEntityMemoriesSaved: count("subjective_entity_memories_saved"),
+      worldRulesSaved: count("world_rules_saved"),
+      derivedArtifactsSaved: count("derived_artifacts_saved"),
+      backendTiming: result && result.backend_timing && typeof result.backend_timing === "object" ? result.backend_timing : null,
+      persistencePipeline: pipeline,
+      rawStatus: raw && raw.status ? String(raw.status) : "",
+      derivedStatus: derived && derived.status ? String(derived.status) : "",
+      vectorStatus: vector && vector.status ? String(vector.status) : "",
+      vectorUpserted: vectorCount("upserted_total", "vectors_upserted"),
+      vectorMemoryUpserted: vectorCount("memory_upserted", "vectors_memory_upserted"),
+      vectorEvidenceUpserted: vectorCount("direct_evidence_upserted", "vectors_evidence_upserted"),
+      vectorWorldRuleUpserted: vectorCount("world_rule_upserted", "vectors_world_rule_upserted"),
+    };
+  }
+
+  function completeTurnLineageState(result) {
+    const lineage = result && result.source_to_final_lineage && typeof result.source_to_final_lineage === "object"
+      ? result.source_to_final_lineage
+      : null;
+    return lineage ? {
+      contractVersion: lineage.contract_version || null,
+      status: lineage.status || "unattached",
+      attached: lineage.attached === true,
+      reasonCode: lineage.reason_code || null,
+      archiveCenterRequestCorrelationId: lineage.archive_center_request_correlation_id || null,
+      prepareLineageId: lineage.prepare_lineage_id || null,
+      payloadPlanId: lineage.payload_plan_id || null,
+      requestIdState: lineage.request_id_state || "official_risu_request_id_not_exposed",
+      generationId: lineage.generation_id || null,
+      generationIdState: lineage.generation_id_state || "unobserved",
+      finalContentHash: lineage.final_output && lineage.final_output.content_hash || null,
+      semanticOutcome: "unobserved",
+    } : null;
+  }
+
+  // How sure we are that the stored turn is the one that was shown, and why not.
+  function classifyTurnCapture({ payloadRewritten, saved, rawVerifyStatus, retryQueued, queueFailureCode, requestBuilt }) {
+    const degraded = (captureReason) => ({ captureState: "degraded", captureReason });
+    if (payloadRewritten) return degraded("legacy_payload_rewrite_observed");
+    if (saved) {
+      if (rawVerifyStatus === "verify_unavailable") {
+        return { captureState: "accepted-final", captureReason: "verification_unavailable" };
+      }
+      if (rawVerifyStatus && !["ok", "skipped", "repaired"].includes(rawVerifyStatus)) {
+        return degraded("raw_chat_log_" + rawVerifyStatus);
+      }
+      return { captureState: "verified-final", captureReason: "" };
+    }
+    if (retryQueued) return degraded("complete_turn_retry_queued");
+    if (queueFailureCode) return degraded(queueFailureCode);
+    return degraded(requestBuilt ? "complete_turn_failed" : "complete_turn_request_build_failed");
+  }
+
+  // Reports what became of the Critic call and returns the answer to trace.
+  function recordCriticOutcome(outcome, turnIndex) {
+    const result = outcome.result;
+    let completeResult;
+    if (outcome.ok && result.critic_triggered) {
+      // critic는 backend background task — critic_result는 async이므로 null
+      // extractCriticSummary(null) → { memoryAttempted: false, ... } (graceful)
+      completeResult = result;
+      updateRuntimeState("lastCompleteStatus", "ok", { turnIndex, detail: "accepted (via complete-turn)" });
+      debugLog("[M-4c] critic via complete-turn triggered (turn", turnIndex, ")");
+    } else if (outcome.ok && hasCompleteTurnFailReason(result, "critic_skipped: assistant_content_missing")) {
+      completeResult = result;
+      updateRuntimeState("lastCompleteStatus", "skipped", { turnIndex, detail: "critic skipped: assistant_content_missing" });
+      debugLog("[M-4c] critic skipped: assistant_content_missing; complete-turn save accepted, no /turns/complete fallback");
+    } else if (outcome.ok) {
+      completeResult = result;
+      const failDetail = (result && Array.isArray(result.fail_reasons) && result.fail_reasons.length > 0)
+        ? result.fail_reasons.join(",")
+        : "critic not triggered";
+      updateRuntimeState("lastCompleteStatus", "warn", { turnIndex, detail: "complete-turn accepted; " + failDetail });
+    } else if (outcome.sourceDiscarded) {
+      completeResult = result;
+      updateRuntimeState("lastCompleteStatus", "skipped", { turnIndex, detail: "inactive RisuAI source rejected" });
+    } else if (outcome.terminalDiscarded) {
+      completeResult = result;
+      updateRuntimeState("lastCompleteStatus", "fail", {
+        turnIndex,
+        detail: String(result.code || "terminal complete-turn failure"),
+      });
+    } else if (outcome.oocGuard) {
+      completeResult = { status: "accepted", skipped: true, skip_reason: "ooc_turn_guard" };
+      updateRuntimeState("lastCompleteStatus", "skipped", { turnIndex, detail: "skipped (ooc turn guard)" });
+    } else if (outcome.retryQueued) {
+      completeResult = null;
+      updateRuntimeState("lastCompleteStatus", "fail", { turnIndex, detail: `complete-turn retry queued (${_failedQueue.length})` });
+    } else if (outcome.queueFailureCode) {
+      completeResult = {
+        status: "error",
+        code: outcome.queueFailureCode,
+        retryable: false,
+        terminal: true,
+      };
+      updateRuntimeState("lastCompleteStatus", "fail", { turnIndex, detail: outcome.queueFailureCode });
+    } else {
+      completeResult = null;
+      updateRuntimeState("lastCompleteStatus", "fail", { turnIndex, detail: "complete-turn unavailable; legacy complete disabled" });
+    }
+    return completeResult;
+  }
+
+  // Reports whether the turn led to an episode summary, for the panel and the trace.
+  function recordEpisodeOutcome(outcome, completeResult) {
+    const result = outcome.result;
+    const notChecked = (reason) => ({ checked: false, triggered: false, range: null, result: null, reason });
+    let episodeInfo;
+    if (outcome.ok && result.episode_result) {
+      const ep = result.episode_result;
+      episodeInfo = {
+        checked: !!ep.checked,
+        triggered: !!ep.triggered,
+        range: ep.range || null,
+        result: null,
+        reason: ep.reason || "",
+      };
+      if (ep.triggered) {
+        debugLog("[M-4c] episode via complete-turn bg enqueued range:", ep.range);
+        updateRuntimeState("lastEpisodeGeneration", "ok", {
+          detail: ep.range ? `turn ${ep.range[0]}-${ep.range[1]} enqueued` : "triggered_bg",
+          range: ep.range,
+        });
+      }
+    } else if (outcome.sourcePending) {
+      episodeInfo = notChecked("pending_confirmation");
+      updateRuntimeState("lastEpisodeGeneration", "skipped", {
+        detail: "pending RisuAI final confirmation",
+        range: null,
+      });
+    } else if (outcome.sourceDiscarded) {
+      episodeInfo = notChecked("source_acceptance_rejected");
+      updateRuntimeState("lastEpisodeGeneration", "skipped", {
+        detail: "inactive RisuAI source rejected",
+        range: null,
+      });
+    } else if (outcome.terminalDiscarded) {
+      episodeInfo = notChecked(String(result.code || "terminal_complete_turn_failure"));
+      updateRuntimeState("lastEpisodeGeneration", "skipped", {
+        detail: String(result.code || "terminal complete-turn failure"),
+        range: null,
+      });
+    } else if (outcome.oocGuard) {
+      episodeInfo = notChecked("ooc_turn_guard");
+      updateRuntimeState("lastEpisodeGeneration", "skipped", {
+        detail: "skipped (ooc turn guard)",
+        range: null,
+      });
+    } else {
+      // Go complete-turn owns interval/range calculation and persistence. The
+      // adapter only renders the returned checkpoint result.
+      const backendEpisode = completeResult && completeResult.episode_result && typeof completeResult.episode_result === "object"
+        ? completeResult.episode_result
+        : null;
+      episodeInfo = backendEpisode ? {
+        checked: backendEpisode.checked !== false,
+        triggered: !!backendEpisode.triggered,
+        range: Array.isArray(backendEpisode.range) ? backendEpisode.range : null,
+        result: backendEpisode,
+        reason: String(backendEpisode.reason || (backendEpisode.triggered ? "generated" : "not_triggered")),
+      } : notChecked("backend_episode_result_missing");
+      updateRuntimeState("lastEpisodeGeneration", backendEpisode && !backendEpisode.error ? "ok" : "skipped", {
+        detail: episodeInfo.reason,
+        range: episodeInfo.range,
+      });
+    }
+    return episodeInfo;
+  }
+
+  // Completes the trace of a turn once its save is settled.
+  function fillSavedTurnTrace(trace, outcome, { turnIndex, completeResult, episodeInfo, improvementTrace, temporalValidation, requestBody }) {
+    const result = outcome.result;
+    trace.turnIndex = turnIndex;
+    trace.save = { status: runtimeState.lastSaveStatus?.status || "unknown" };
+    trace.complete = { status: runtimeState.lastCompleteStatus?.status || "unknown" };
+    trace.critic = extractCriticSummary(completeResult);
+    const criticCallBudgetLedger = result
+      && result.trace_handoff
+      && result.trace_handoff.critic_trace
+      && result.trace_handoff.critic_trace.provider_call_budget_ledger
+      && typeof result.trace_handoff.critic_trace.provider_call_budget_ledger === "object"
+      ? result.trace_handoff.critic_trace.provider_call_budget_ledger
+      : null;
+    trace.providerCallBudgetLedgers = Object.assign({}, trace.providerCallBudgetLedgers || {}, {
+      critic: criticCallBudgetLedger,
+    });
+    // Phase 3-2: episode trace
+    trace.episode = {
+      checked: episodeInfo.checked,
+      triggered: episodeInfo.triggered,
+      range: episodeInfo.range,
+      reason: episodeInfo.reason,
+    };
+    if (settings.debug && episodeInfo.result && trace._rawPreviews) {
+      trace._rawPreviews.episodeResult = truncPreview(JSON.stringify(episodeInfo.result), 300);
+    }
+    trace.endedAt = new Date().toISOString();
+    // J-4b: improvement trace handoff — afterRequest에서 improvementTrace를 trace에 attach
+    if (improvementTrace) {
+      trace.improvementHandoff = {
+        applyMode:       improvementTrace.applyMode,
+        verdict:         improvementTrace.verdict,
+        payloadReplaced: improvementTrace.payloadReplaced,
+        keepCount:       improvementTrace.keepCount,
+        dropCount:       improvementTrace.dropCount,
+        hintAttached:    improvementTrace.payloadReplaced && improvementTrace.keepCandidates.length > 0,
+      };
+    }
+    // H-5 / M-4c: complete-turn source 기록 (backend 경로 사용 여부)
+    trace.completeTurn = {
+      source: outcome.source,
+      status: result ? result.status : "not_called",
+      saveOk: result ? !!result.save_ok : false,
+      criticTriggered: result ? !!result.critic_triggered : false,
+      failReasons: (result && result.fail_reasons) || [],
+    };
+    trace.temporalDeicticValidation = temporalValidation ? {
+      status: temporalValidation.status,
+      selectedResolution: temporalValidation.selectedResolution,
+      ignoredLatestTimestamp: !!temporalValidation.ignoredLatestTimestamp,
+      violations: Array.isArray(temporalValidation.violations) ? temporalValidation.violations : [],
+    } : {
+      status: "skipped",
+      selectedResolution: "carry_forward",
+      ignoredLatestTimestamp: false,
+      violations: [],
+    };
+    // E-6: activity snapshot 요약을 trace에 첨부
+    if (_lastActivitySnapshot) {
+      trace.activity = {
+        duration_ms: _lastActivitySnapshot.duration_ms,
+        totalMs: _lastActivitySnapshot.totalMs,
+        stages: _lastActivitySnapshot.stages,
+        supervisorLatencyMs: (_lastActivitySnapshot.llmCalls || {}).supervisorLatencyMs || 0,
+        injectedChars: (_lastActivitySnapshot.tokenUsage || {}).injectedChars || 0,
+        budgetLimit: (_lastActivitySnapshot.tokenUsage || {}).budgetLimit || 0,
+      };
+    }
+    // debug-only: complete raw result
+    if (settings.debug && completeResult && trace._rawPreviews) {
+      trace._rawPreviews.completeResult = truncPreview(JSON.stringify(completeResult), 400);
+    }
+    const effectiveInputObservation = requestBody
+      && requestBody.client_meta
+      && requestBody.client_meta.effective_input_observation
+      && typeof requestBody.client_meta.effective_input_observation === "object"
+      ? requestBody.client_meta.effective_input_observation
+      : null;
+    const effectiveInputSaved = !!(
+      outcome.ok
+      && result
+      && Number(result.effective_input_saved || 0) > 0
+    );
+    trace.effectiveInput = {
+      chars: effectiveInputObservation ? String(effectiveInputObservation.effective_input || "").length : 0,
+      saved: !!effectiveInputSaved,
+      parityVerified: !!effectiveInputObservation,
+      reason: effectiveInputObservation
+        ? (effectiveInputSaved ? "pre_request_payload_verified" : "verified_effective_input_not_persisted")
+        : "pre_request_payload_verification_missing_or_mismatch",
+      effectiveInputHash: effectiveInputObservation ? effectiveInputObservation.effective_input_hash || null : null,
+    };
+  }
+
   function onAfterRequest(content, type) {
     try {
       recordRisuHookLifecycle("afterRequest", "callback_observed");
@@ -36312,27 +36591,7 @@
       const persistedTurnIdx = _ctResult && Number.isFinite(Number(_ctResult.turn_index)) && Number(_ctResult.turn_index) > 0
         ? Number(_ctResult.turn_index)
         : turnIdx;
-      const ctPipeline = _ctResult && _ctResult.persistence_pipeline && typeof _ctResult.persistence_pipeline === "object" ? _ctResult.persistence_pipeline : null;
-      const ctRaw = ctPipeline && ctPipeline.raw && typeof ctPipeline.raw === "object" ? ctPipeline.raw : null;
-      const ctDerived = ctPipeline && ctPipeline.derived && typeof ctPipeline.derived === "object" ? ctPipeline.derived : null;
-      const ctVector = ctPipeline && ctPipeline.vector && typeof ctPipeline.vector === "object" ? ctPipeline.vector : null;
-      const ctSourceToFinal = _ctResult && _ctResult.source_to_final_lineage && typeof _ctResult.source_to_final_lineage === "object"
-        ? _ctResult.source_to_final_lineage
-        : null;
-      const ctSourceToFinalRuntime = ctSourceToFinal ? {
-        contractVersion: ctSourceToFinal.contract_version || null,
-        status: ctSourceToFinal.status || "unattached",
-        attached: ctSourceToFinal.attached === true,
-        reasonCode: ctSourceToFinal.reason_code || null,
-        archiveCenterRequestCorrelationId: ctSourceToFinal.archive_center_request_correlation_id || null,
-        prepareLineageId: ctSourceToFinal.prepare_lineage_id || null,
-        payloadPlanId: ctSourceToFinal.payload_plan_id || null,
-        requestIdState: ctSourceToFinal.request_id_state || "official_risu_request_id_not_exposed",
-        generationId: ctSourceToFinal.generation_id || null,
-        generationIdState: ctSourceToFinal.generation_id_state || "unobserved",
-        finalContentHash: ctSourceToFinal.final_output && ctSourceToFinal.final_output.content_hash || null,
-        semanticOutcome: "unobserved",
-      } : null;
+      const ctSourceToFinalRuntime = completeTurnLineageState(_ctResult);
       if (ctSourceToFinalRuntime && requestOrchResult && requestOrchResult._trace) {
         requestOrchResult._trace.sourceToFinalLineage = ctSourceToFinalRuntime;
       }
@@ -36349,23 +36608,7 @@
           source: _ctSource,
           detail: ctStatus,
           failReasons: ctFail,
-          llmConfigTrace: _ctResult && (_ctResult.llm_config_trace || _ctResult.trace_handoff?.llm_config_trace) || null,
-          chatLogsSaved: _ctResult && typeof _ctResult.chat_logs_saved === "number" ? _ctResult.chat_logs_saved : null,
-          memoriesSaved: _ctResult && typeof _ctResult.memories_saved === "number" ? _ctResult.memories_saved : null,
-          evidenceSaved: _ctResult && typeof _ctResult.evidence_saved === "number" ? _ctResult.evidence_saved : null,
-          kgTriplesSaved: _ctResult && typeof _ctResult.kg_triples_saved === "number" ? _ctResult.kg_triples_saved : null,
-          subjectiveEntityMemoriesSaved: _ctResult && typeof _ctResult.subjective_entity_memories_saved === "number" ? _ctResult.subjective_entity_memories_saved : null,
-          worldRulesSaved: _ctResult && typeof _ctResult.world_rules_saved === "number" ? _ctResult.world_rules_saved : null,
-          derivedArtifactsSaved: _ctResult && typeof _ctResult.derived_artifacts_saved === "number" ? _ctResult.derived_artifacts_saved : null,
-          backendTiming: _ctResult && _ctResult.backend_timing && typeof _ctResult.backend_timing === "object" ? _ctResult.backend_timing : null,
-          persistencePipeline: ctPipeline,
-          rawStatus: ctRaw && ctRaw.status ? String(ctRaw.status) : "",
-          derivedStatus: ctDerived && ctDerived.status ? String(ctDerived.status) : "",
-          vectorStatus: ctVector && ctVector.status ? String(ctVector.status) : "",
-          vectorUpserted: ctVector && typeof ctVector.upserted_total === "number" ? ctVector.upserted_total : (_ctResult && typeof _ctResult.vectors_upserted === "number" ? _ctResult.vectors_upserted : null),
-          vectorMemoryUpserted: ctVector && typeof ctVector.memory_upserted === "number" ? ctVector.memory_upserted : (_ctResult && typeof _ctResult.vectors_memory_upserted === "number" ? _ctResult.vectors_memory_upserted : null),
-          vectorEvidenceUpserted: ctVector && typeof ctVector.direct_evidence_upserted === "number" ? ctVector.direct_evidence_upserted : (_ctResult && typeof _ctResult.vectors_evidence_upserted === "number" ? _ctResult.vectors_evidence_upserted : null),
-          vectorWorldRuleUpserted: ctVector && typeof ctVector.world_rule_upserted === "number" ? ctVector.world_rule_upserted : (_ctResult && typeof _ctResult.vectors_world_rule_upserted === "number" ? _ctResult.vectors_world_rule_upserted : null),
+          ...completeTurnStateDetails(_ctResult),
         });
       }
       if (_ctOk && _ctResult) {
@@ -36449,23 +36692,7 @@
               source: _ctSource,
               detail: "complete-turn " + rawVerify.status,
               failReasons: currentFailReasons,
-              llmConfigTrace: _ctResult && (_ctResult.llm_config_trace || _ctResult.trace_handoff?.llm_config_trace) || null,
-              chatLogsSaved: _ctResult && typeof _ctResult.chat_logs_saved === "number" ? _ctResult.chat_logs_saved : null,
-              memoriesSaved: _ctResult && typeof _ctResult.memories_saved === "number" ? _ctResult.memories_saved : null,
-              evidenceSaved: _ctResult && typeof _ctResult.evidence_saved === "number" ? _ctResult.evidence_saved : null,
-              kgTriplesSaved: _ctResult && typeof _ctResult.kg_triples_saved === "number" ? _ctResult.kg_triples_saved : null,
-              subjectiveEntityMemoriesSaved: _ctResult && typeof _ctResult.subjective_entity_memories_saved === "number" ? _ctResult.subjective_entity_memories_saved : null,
-              worldRulesSaved: _ctResult && typeof _ctResult.world_rules_saved === "number" ? _ctResult.world_rules_saved : null,
-              derivedArtifactsSaved: _ctResult && typeof _ctResult.derived_artifacts_saved === "number" ? _ctResult.derived_artifacts_saved : null,
-              backendTiming: _ctResult && _ctResult.backend_timing && typeof _ctResult.backend_timing === "object" ? _ctResult.backend_timing : null,
-              persistencePipeline: ctPipeline,
-              rawStatus: ctRaw && ctRaw.status ? String(ctRaw.status) : "",
-              derivedStatus: ctDerived && ctDerived.status ? String(ctDerived.status) : "",
-              vectorStatus: ctVector && ctVector.status ? String(ctVector.status) : "",
-              vectorUpserted: ctVector && typeof ctVector.upserted_total === "number" ? ctVector.upserted_total : (_ctResult && typeof _ctResult.vectors_upserted === "number" ? _ctResult.vectors_upserted : null),
-              vectorMemoryUpserted: ctVector && typeof ctVector.memory_upserted === "number" ? ctVector.memory_upserted : (_ctResult && typeof _ctResult.vectors_memory_upserted === "number" ? _ctResult.vectors_memory_upserted : null),
-              vectorEvidenceUpserted: ctVector && typeof ctVector.direct_evidence_upserted === "number" ? ctVector.direct_evidence_upserted : (_ctResult && typeof _ctResult.vectors_evidence_upserted === "number" ? _ctResult.vectors_evidence_upserted : null),
-              vectorWorldRuleUpserted: ctVector && typeof ctVector.world_rule_upserted === "number" ? ctVector.world_rule_upserted : (_ctResult && typeof _ctResult.vectors_world_rule_upserted === "number" ? _ctResult.vectors_world_rule_upserted : null),
+              ...completeTurnStateDetails(_ctResult),
             });
           }
           debugLog("[M-4c] save via complete-turn OK (turn", turnIdx, ")");
@@ -36578,28 +36805,14 @@
       if (!effectiveTurnOocGuardApplied) {
         const payloadRewrittenForCapture = !!(_improvementTrace && _improvementTrace.payloadReplaced);
         const rawVerifyStatus = rawVerify && rawVerify.status ? String(rawVerify.status) : "";
-        let captureState = "degraded";
-        let captureReason = "";
-        if (payloadRewrittenForCapture) {
-          captureReason = "legacy_payload_rewrite_observed";
-        } else if (_ctOk && _ctResult && _ctResult.save_ok) {
-          if (rawVerifyStatus === "verify_unavailable") {
-            captureState = "accepted-final";
-            captureReason = "verification_unavailable";
-          } else if (rawVerifyStatus && ["ok", "skipped", "repaired"].indexOf(rawVerifyStatus) < 0) {
-            captureReason = "raw_chat_log_" + rawVerifyStatus;
-          } else {
-            captureState = "verified-final";
-          }
-        } else if (completeTurnRetryQueued) {
-          captureReason = "complete_turn_retry_queued";
-        } else if (completeTurnQueueFailureCode) {
-          captureReason = completeTurnQueueFailureCode;
-        } else if (!_ctBody) {
-          captureReason = "complete_turn_request_build_failed";
-        } else {
-          captureReason = "complete_turn_failed";
-        }
+        const { captureState, captureReason } = classifyTurnCapture({
+          payloadRewritten: payloadRewrittenForCapture,
+          saved: !!(_ctOk && _ctResult && _ctResult.save_ok),
+          rawVerifyStatus,
+          retryQueued: completeTurnRetryQueued,
+          queueFailureCode: completeTurnQueueFailureCode,
+          requestBuilt: !!_ctBody,
+        });
         recordStep23CaptureVerification(chatSessionId, persistedTurnIdx, "afterRequest", captureState, {
           degradedReason: captureReason,
           userInput: safeSavedUserInput,
@@ -36625,235 +36838,26 @@
         }).catch(function() {});
       }
 
-      let completeResult;
-      if (_ctOk && _ctResult.critic_triggered) {
-        // critic는 backend background task — critic_result는 async이므로 null
-        // extractCriticSummary(null) → { memoryAttempted: false, ... } (graceful)
-        completeResult = _ctResult;
-        updateRuntimeState("lastCompleteStatus", "ok", { turnIndex: persistedTurnIdx, detail: "accepted (via complete-turn)" });
-        debugLog("[M-4c] critic via complete-turn triggered (turn", persistedTurnIdx, ")");
-      } else if (_ctOk && hasCompleteTurnFailReason(_ctResult, "critic_skipped: assistant_content_missing")) {
-        completeResult = _ctResult;
-        updateRuntimeState("lastCompleteStatus", "skipped", { turnIndex: persistedTurnIdx, detail: "critic skipped: assistant_content_missing" });
-        debugLog("[M-4c] critic skipped: assistant_content_missing; complete-turn save accepted, no /turns/complete fallback");
-      } else if (_ctOk) {
-        completeResult = _ctResult;
-        const failDetail = (_ctResult && Array.isArray(_ctResult.fail_reasons) && _ctResult.fail_reasons.length > 0)
-          ? _ctResult.fail_reasons.join(",")
-          : "critic not triggered";
-        updateRuntimeState("lastCompleteStatus", "warn", { turnIndex: persistedTurnIdx, detail: "complete-turn accepted; " + failDetail });
-      } else if (_ctSourceDiscarded) {
-        completeResult = _ctResult;
-        updateRuntimeState("lastCompleteStatus", "skipped", { turnIndex: persistedTurnIdx, detail: "inactive RisuAI source rejected" });
-      } else if (_ctTerminalDiscarded) {
-        completeResult = _ctResult;
-        updateRuntimeState("lastCompleteStatus", "fail", {
-          turnIndex: persistedTurnIdx,
-          detail: String(_ctResult.code || "terminal complete-turn failure"),
-        });
-      } else if (effectiveTurnOocGuardApplied) {
-        completeResult = { status: "accepted", skipped: true, skip_reason: "ooc_turn_guard" };
-        updateRuntimeState("lastCompleteStatus", "skipped", { turnIndex: persistedTurnIdx, detail: "skipped (ooc turn guard)" });
-      } else if (completeTurnRetryQueued) {
-        completeResult = null;
-        updateRuntimeState("lastCompleteStatus", "fail", { turnIndex: persistedTurnIdx, detail: `complete-turn retry queued (${_failedQueue.length})` });
-      } else if (completeTurnQueueFailureCode) {
-        completeResult = {
-          status: "error",
-          code: completeTurnQueueFailureCode,
-          retryable: false,
-          terminal: true,
-        };
-        updateRuntimeState("lastCompleteStatus", "fail", { turnIndex: persistedTurnIdx, detail: completeTurnQueueFailureCode });
-      } else {
-        completeResult = null;
-        updateRuntimeState("lastCompleteStatus", "fail", { turnIndex: persistedTurnIdx, detail: "complete-turn unavailable; legacy complete disabled" });
-      }
+      const outcome = {
+        result: _ctResult,
+        ok: _ctOk,
+        source: _ctSource,
+        sourceDiscarded: _ctSourceDiscarded,
+        sourcePending: _ctSourcePending,
+        terminalDiscarded: _ctTerminalDiscarded,
+        oocGuard: effectiveTurnOocGuardApplied,
+        retryQueued: completeTurnRetryQueued,
+        queueFailureCode: completeTurnQueueFailureCode,
+      };
+      const completeResult = recordCriticOutcome(outcome, persistedTurnIdx);
 
       // ── episode ───────────────────────────────────────────────────────────
-      let episodeInfo;
-      if (_ctOk && _ctResult.episode_result) {
-        const ep = _ctResult.episode_result;
-        episodeInfo = {
-          checked: !!ep.checked,
-          triggered: !!ep.triggered,
-          range: ep.range || null,
-          result: null,
-          reason: ep.reason || "",
-        };
-        if (ep.triggered) {
-          debugLog("[M-4c] episode via complete-turn bg enqueued range:", ep.range);
-          updateRuntimeState("lastEpisodeGeneration", "ok", {
-            detail: ep.range ? `turn ${ep.range[0]}-${ep.range[1]} enqueued` : "triggered_bg",
-            range: ep.range,
-          });
-        }
-      } else if (_ctSourcePending) {
-        episodeInfo = {
-          checked: false,
-          triggered: false,
-          range: null,
-          result: null,
-          reason: "pending_confirmation",
-        };
-        updateRuntimeState("lastEpisodeGeneration", "skipped", {
-          detail: "pending RisuAI final confirmation",
-          range: null,
-        });
-      } else if (_ctSourceDiscarded) {
-        episodeInfo = {
-          checked: false,
-          triggered: false,
-          range: null,
-          result: null,
-          reason: "source_acceptance_rejected",
-        };
-        updateRuntimeState("lastEpisodeGeneration", "skipped", {
-          detail: "inactive RisuAI source rejected",
-          range: null,
-        });
-      } else if (_ctTerminalDiscarded) {
-        episodeInfo = {
-          checked: false,
-          triggered: false,
-          range: null,
-          result: null,
-          reason: String(_ctResult.code || "terminal_complete_turn_failure"),
-        };
-        updateRuntimeState("lastEpisodeGeneration", "skipped", {
-          detail: String(_ctResult.code || "terminal complete-turn failure"),
-          range: null,
-        });
-      } else if (effectiveTurnOocGuardApplied) {
-        episodeInfo = {
-          checked: false,
-          triggered: false,
-          range: null,
-          result: null,
-          reason: "ooc_turn_guard",
-        };
-        updateRuntimeState("lastEpisodeGeneration", "skipped", {
-          detail: "skipped (ooc turn guard)",
-          range: null,
-        });
-      } else {
-        // Go complete-turn owns interval/range calculation and persistence. The
-        // adapter only renders the returned checkpoint result.
-        const backendEpisode = completeResult && completeResult.episode_result && typeof completeResult.episode_result === "object"
-          ? completeResult.episode_result
-          : null;
-        episodeInfo = backendEpisode ? {
-          checked: backendEpisode.checked !== false,
-          triggered: !!backendEpisode.triggered,
-          range: Array.isArray(backendEpisode.range) ? backendEpisode.range : null,
-          result: backendEpisode,
-          reason: String(backendEpisode.reason || (backendEpisode.triggered ? "generated" : "not_triggered")),
-        } : {
-          checked: false,
-          triggered: false,
-          range: null,
-          result: null,
-          reason: "backend_episode_result_missing",
-        };
-        updateRuntimeState("lastEpisodeGeneration", backendEpisode && !backendEpisode.error ? "ok" : "skipped", {
-          detail: episodeInfo.reason,
-          range: episodeInfo.range,
-        });
-      }
+      const episodeInfo = recordEpisodeOutcome(outcome, completeResult);
 
       // E2E trace 완성 — model(save) 타입에서만 lastTurnTrace를 갱신
       const trace = requestOrchResult?._trace;
       if (trace) {
-        trace.turnIndex = persistedTurnIdx;
-        trace.save = { status: runtimeState.lastSaveStatus?.status || "unknown" };
-        trace.complete = { status: runtimeState.lastCompleteStatus?.status || "unknown" };
-        trace.critic = extractCriticSummary(completeResult);
-        const criticCallBudgetLedger = _ctResult
-          && _ctResult.trace_handoff
-          && _ctResult.trace_handoff.critic_trace
-          && _ctResult.trace_handoff.critic_trace.provider_call_budget_ledger
-          && typeof _ctResult.trace_handoff.critic_trace.provider_call_budget_ledger === "object"
-          ? _ctResult.trace_handoff.critic_trace.provider_call_budget_ledger
-          : null;
-        trace.providerCallBudgetLedgers = Object.assign({}, trace.providerCallBudgetLedgers || {}, {
-          critic: criticCallBudgetLedger,
-        });
-        // Phase 3-2: episode trace
-        trace.episode = {
-          checked: episodeInfo.checked,
-          triggered: episodeInfo.triggered,
-          range: episodeInfo.range,
-          reason: episodeInfo.reason,
-        };
-        if (settings.debug && episodeInfo.result && trace._rawPreviews) {
-          trace._rawPreviews.episodeResult = truncPreview(JSON.stringify(episodeInfo.result), 300);
-        }
-        trace.endedAt = new Date().toISOString();
-        // J-4b: improvement trace handoff — afterRequest에서 _improvementTrace를 trace에 attach
-        if (_improvementTrace) {
-          trace.improvementHandoff = {
-            applyMode:       _improvementTrace.applyMode,
-            verdict:         _improvementTrace.verdict,
-            payloadReplaced: _improvementTrace.payloadReplaced,
-            keepCount:       _improvementTrace.keepCount,
-            dropCount:       _improvementTrace.dropCount,
-            hintAttached:    _improvementTrace.payloadReplaced && _improvementTrace.keepCandidates.length > 0,
-          };
-        }
-        // H-5 / M-4c: complete-turn source 기록 (backend 경로 사용 여부)
-        trace.completeTurn = {
-          source: _ctSource,
-          status: _ctResult ? _ctResult.status : "not_called",
-          saveOk: _ctResult ? !!_ctResult.save_ok : false,
-          criticTriggered: _ctResult ? !!_ctResult.critic_triggered : false,
-          failReasons: (_ctResult && _ctResult.fail_reasons) || [],
-        };
-        trace.temporalDeicticValidation = temporalDeicticValidation ? {
-          status: temporalDeicticValidation.status,
-          selectedResolution: temporalDeicticValidation.selectedResolution,
-          ignoredLatestTimestamp: !!temporalDeicticValidation.ignoredLatestTimestamp,
-          violations: Array.isArray(temporalDeicticValidation.violations) ? temporalDeicticValidation.violations : [],
-        } : {
-          status: "skipped",
-          selectedResolution: "carry_forward",
-          ignoredLatestTimestamp: false,
-          violations: [],
-        };
-        // E-6: activity snapshot 요약을 trace에 첨부
-        if (_lastActivitySnapshot) {
-          trace.activity = {
-            duration_ms: _lastActivitySnapshot.duration_ms,
-            totalMs: _lastActivitySnapshot.totalMs,
-            stages: _lastActivitySnapshot.stages,
-            supervisorLatencyMs: (_lastActivitySnapshot.llmCalls || {}).supervisorLatencyMs || 0,
-            injectedChars: (_lastActivitySnapshot.tokenUsage || {}).injectedChars || 0,
-            budgetLimit: (_lastActivitySnapshot.tokenUsage || {}).budgetLimit || 0,
-          };
-        }
-        // debug-only: complete raw result
-        if (settings.debug && completeResult && trace._rawPreviews) {
-          trace._rawPreviews.completeResult = truncPreview(JSON.stringify(completeResult), 400);
-        }
-        const effectiveInputObservation = _ctBody
-          && _ctBody.client_meta
-          && _ctBody.client_meta.effective_input_observation
-          && typeof _ctBody.client_meta.effective_input_observation === "object"
-          ? _ctBody.client_meta.effective_input_observation
-          : null;
-        const effectiveInputSaved = !!(
-          _ctOk
-          && _ctResult
-          && Number(_ctResult.effective_input_saved || 0) > 0
-        );
-        trace.effectiveInput = {
-          chars: effectiveInputObservation ? String(effectiveInputObservation.effective_input || "").length : 0,
-          saved: !!effectiveInputSaved,
-          parityVerified: !!effectiveInputObservation,
-          reason: effectiveInputObservation
-            ? (effectiveInputSaved ? "pre_request_payload_verified" : "verified_effective_input_not_persisted")
-            : "pre_request_payload_verification_missing_or_mismatch",
-          effectiveInputHash: effectiveInputObservation ? effectiveInputObservation.effective_input_hash || null : null,
-        };
+        fillSavedTurnTrace(trace, outcome, { turnIndex: persistedTurnIdx, completeResult, episodeInfo, improvementTrace: _improvementTrace, temporalValidation: temporalDeicticValidation, requestBody: _ctBody });
         lastTurnTrace = trace;
         pushTurnHistory(trace);
         syncRuntimeStateFromTurnTrace(trace);
