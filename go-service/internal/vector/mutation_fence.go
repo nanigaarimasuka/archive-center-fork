@@ -21,6 +21,8 @@ type mutationFencedStore struct {
 	generation uint64
 	// Stored embeddings kept across searches; writes forget what they change.
 	stored *storedEmbeddings
+	// upserts wait here for the fence, to be written together.
+	upserts upsertQueue
 }
 
 // NewMutationFencedStore wraps the process-owned vector store. Archive Center's
@@ -55,12 +57,6 @@ func (s *mutationFencedStore) Search(ctx context.Context, sessionID string, embe
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.delegate.Search(withStoredEmbeddings(withSearchGeneration(ctx, s.generation), s.stored), sessionID, embedding, limit, filter)
-}
-
-func (s *mutationFencedStore) Upsert(ctx context.Context, sessionID string, docs []VectorDocument) error {
-	s.lockMutationOf(docs)
-	defer s.mu.Unlock()
-	return s.delegate.Upsert(ctx, sessionID, docs)
 }
 
 func (s *mutationFencedStore) DeleteSession(ctx context.Context, sessionID string) error {

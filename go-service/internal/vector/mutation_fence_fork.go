@@ -10,6 +10,11 @@ func (s *mutationFencedStore) lockMutation() {
 // lockMutationOf starts a write of these documents only.
 func (s *mutationFencedStore) lockMutationOf(docs []VectorDocument) {
 	s.mu.Lock()
+	s.changing(docs)
+}
+
+// changing is called inside the fence, before these documents are written.
+func (s *mutationFencedStore) changing(docs []VectorDocument) {
 	s.generation++
 	s.stored.forget(docs)
 }
