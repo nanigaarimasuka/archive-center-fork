@@ -632,15 +632,20 @@ func (m *mariadbStore) SaveKGTriple(ctx context.Context, t *KGTriple) error {
 }
 
 func (m *mariadbStore) ListKGTriples(ctx context.Context, chatSessionID string) ([]KGTriple, error) {
+	return m.queryKGTriples(ctx, "chat_session_id = ?", chatSessionID)
+}
+
+// queryKGTriples lists the rows matching condition by id.
+func (m *mariadbStore) queryKGTriples(ctx context.Context, condition string, args ...any) ([]KGTriple, error) {
 	if err := m.ensureDB(); err != nil {
 		return nil, err
 	}
 	selection := rowSelectionFromContext(ctx)
-	only, args := selection.where([]any{chatSessionID})
+	only, args := selection.where(args)
 	rows, err := m.db.QueryContext(ctx, `
 		SELECT `+selection.columns(kgTripleColumns, kgTripleLongColumns...)+`
 		FROM kg_triples
-		WHERE chat_session_id = ?`+only+`
+		WHERE `+condition+only+`
 		ORDER BY id ASC
 	`, args...)
 	if err != nil {

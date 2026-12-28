@@ -856,10 +856,6 @@ func (run *completeTurnRun) saveArtifacts() {
 				run.auditSaved++
 			}
 		}
-		var existingEvidence []store.DirectEvidence
-		if run.s.Store != nil {
-			existingEvidence, _ = run.s.Store.ListEvidence(run.ctx, run.sid)
-		}
 		run.timing.addElapsed("raw_and_audit_store", auditStoreStartedAt)
 		if run.criticResult != nil {
 			artifactStartedAt := time.Now()
@@ -867,7 +863,7 @@ func (run *completeTurnRun) saveArtifacts() {
 			if clientDebugRequested(run.r) {
 				artifactContext = withEvidenceConflictReport(artifactContext)
 			}
-			run.artifacts = run.s.saveCriticExtractionArtifacts(artifactContext, run.sid, run.turnIndex, run.criticResult, run.content, run.extractionCfg.Embedder, run.now, existingEvidence)
+			run.artifacts = run.s.saveCriticExtractionArtifacts(artifactContext, run.sid, run.turnIndex, run.criticResult, run.content, run.extractionCfg.Embedder, run.now)
 			artifactTotalMS := durationMilliseconds(time.Since(artifactStartedAt))
 			embeddingMS := run.artifacts.TimingMS["embedding"]
 			vectorUpsertMS := run.artifacts.TimingMS["vector_upsert"]

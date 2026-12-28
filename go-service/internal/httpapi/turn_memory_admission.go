@@ -473,7 +473,7 @@ func (a *acceptedMemoryAdmission) replayedEvidence(committed store.MemoryAdmissi
 	}
 	// An idempotent SQL commit does not rewrite provisional builder IDs.
 	// Reuse the persisted evidence for this already accepted a.source instead.
-	persisted, readErr := a.s.Store.ListEvidence(a.ctx, a.sid)
+	persisted, readErr := a.s.evidenceForTurnSave(a.ctx, a.sid, a.turnIndex)
 	if readErr != nil {
 		a.result.Warnings = append(a.result.Warnings, "memory_admission_evidence_reload_failed")
 		persisted = existingEvidence

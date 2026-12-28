@@ -137,11 +137,11 @@ func (s *Server) saveCriticExtractionArtifacts(ctx context.Context, sid string, 
 		result.addSkipReason("user_interaction_profile", "explicit_host_ooc_observation_required", nil)
 	}
 	cost := &canonicalStateWriteCostMeasurement{}
-	existingEvidence := []store.DirectEvidence{}
+	var existingEvidence []store.DirectEvidence
 	if len(existingEvidenceArg) > 0 {
 		existingEvidence = existingEvidenceArg[0]
-	} else if s.Store != nil {
-		existingEvidence, _ = s.Store.ListEvidence(ctx, sid)
+	} else {
+		existingEvidence, _ = s.evidenceForTurnSave(ctx, sid, turnIndex)
 	}
 	summary, rebuilt := normalizeExtractionTurnSummary(extraction, content)
 	if rebuilt {
@@ -212,82 +212,15 @@ func (s *Server) saveCriticExtractionArtifacts(ctx context.Context, sid string, 
 		}
 		s.savePostAdmissionPreciseMemoryProjections(ctx, sid, admittedPreciseUnits, now, &result)
 	}
-	// Only the writes below need these whole-session lists; a vector replay has
-	// already returned, and the admission above changes neither table.
+	// Only the writes below need this whole-session list; a vector replay has
+	// already returned, and the admission above does not change the table.
 	var existingCanonicalLayers []store.CanonicalStateLayer
 	if s.Store != nil {
 		existingCanonicalLayers, _ = s.Store.ListCanonicalStateLayers(ctx, sid, "")
 	}
-	existingKGTriples := []store.KGTriple{}
-	if s.Store != nil {
-		existingKGTriples, _ = s.Store.ListKGTriples(ctx, sid)
-	}
 	if !admissionHandled {
-		if summary != "" {
-			mem := turnMemoryRow(sid, turnIndex, extraction, content, embedding, embeddingModel, now)
-			if existingID, existingSummary := s.memoryForTurnAlreadyExists(ctx, sid, turnIndex, &result); existingID > 0 {
-				result.addSkipReason("memories", "duplicate_source_turn_memory", map[string]any{
-					"turn_index":       turnIndex,
-					"existing_id":      existingID,
-					"existing_summary": existingSummary,
-					"new_summary":      summary,
-				})
-				result.Warnings = append(result.Warnings, "memory_duplicate_source_turn_skipped")
-			} else {
-				result.trySave("SaveMemory", func() error {
-					return s.Store.SaveMemory(ctx, mem)
-				}, &result, func() {
-					result.Memories++
-					s.upsertMemoryVector(ctx, sid, turnIndex, mem, searchText, embeddingVector, &result)
-				})
-			}
-		}
-
-		privateEvidenceKeys, _ := memoryAdmissionPerspectiveEvidenceScope(extraction, content)
-		for excerptIndex, text := range stringsFromAny(extraction["evidence_excerpts"]) {
-			originalText := text
-			text = sanitizeEvidenceExcerptForTurn(text, content)
-			if text == "" {
-				result.addSkipReason("direct_evidence", "not_grounded_in_current_turn", originalText)
-				continue
-			}
-			if directEvidenceAlreadyExistsForTurn(existingEvidence, sid, turnIndex, text) {
-				result.addSkipReason("direct_evidence", "duplicate_source_turn_excerpt", map[string]any{"turn_index": turnIndex, "text": text})
-				continue
-			}
-			evidenceKind := "turn_excerpt"
-			if memoryAdmissionPerspectiveEvidenceContains(privateEvidenceKeys, text) {
-				evidenceKind = "perspective_scoped_turn_excerpt"
-			}
-			ev := &store.DirectEvidence{
-				ChatSessionID:        sid,
-				EvidenceKind:         evidenceKind,
-				EvidenceText:         text,
-				SourceTurnStart:      turnIndex,
-				SourceTurnEnd:        turnIndex,
-				TurnAnchor:           turnIndex,
-				ArchiveState:         "verified_direct",
-				CaptureStage:         "critic_extract",
-				CaptureVerification:  "verified",
-				CommittedGate:        "auto_grounded_excerpt",
-				LineageJSON:          mustCompactJSON(completeTurnEvidenceLineage("critic.evidence_excerpts", excerptIndex, languageContext)),
-				SourceMessageIDsJSON: mustCompactJSON([]string{fmt.Sprintf("turn:%d", turnIndex)}),
-				CreatedAt:            now,
-			}
-			baseImportance := clampFloat(extractionFloatFromAny(extraction["importance_score"], 3), 1, 10) / 10.0
-			result.addConflictReport(ctx, *ev, existingEvidence)
-			result.RetentionDecisions = append(result.RetentionDecisions, applyRetentionPolicy(ev, baseImportance, existingEvidence))
-			result.trySave("SaveEvidence", func() error {
-				return s.Store.SaveEvidence(ctx, ev)
-			}, &result, func() {
-				result.Evidence++
-				existingEvidence = append(existingEvidence, *ev)
-				if ev.EvidenceKind != "perspective_scoped_turn_excerpt" {
-					s.upsertDerivedArtifactVector(ctx, sid, turnIndex, "evidence", "direct_evidence_records", ev.ID, "direct_evidence.v1", directEvidenceVectorDocumentText(*ev), embCfg, &result)
-				}
-			})
-		}
-
+		existingEvidence = s.saveUnadmittedMemory(ctx, sid, turnIndex, extraction, content, summary, searchText,
+			embCfg, embedding, embeddingModel, embeddingVector, languageContext, existingEvidence, now, &result)
 		// Current narrative state is resolved only after direct evidence has been
 		// persisted, so every accepted change can point back to concrete evidence.
 		s.savePreciseMemoryUnitsFromExtraction(ctx, sid, turnIndex, extraction, content, existingEvidence, identityProjection, now, &result)
@@ -296,7 +229,120 @@ func (s *Server) saveCriticExtractionArtifacts(ctx context.Context, sid string, 
 	s.saveStoryClockFromExtraction(ctx, sid, turnIndex, extraction, content, existingEvidence, now, &result)
 	s.saveNarrativeStateFromExtraction(ctx, sid, turnIndex, extraction, content, existingEvidence, now, &result)
 
-	for tripleIndex, item := range sliceFromAny(extraction["kg_triples"]) {
+	s.saveKGTriplesFromExtraction(ctx, sid, turnIndex, extraction, identityProjection, now, &result)
+
+	characterStateExtraction := make(map[string]any, len(extraction))
+	for key, value := range extraction {
+		characterStateExtraction[key] = value
+	}
+	// A committed admission must keep its exact stored JSON/hash. Normalize only
+	// the local character-state projection so an explicit replay can recover old
+	// provider aliases without sampling the Critic or rewriting canonical memory.
+	characterStateExtraction["character_deltas"] = normalizeCriticCharacterDeltas(extraction["character_deltas"])
+	s.saveCharacterAndStateArtifacts(ctx, sid, turnIndex, characterStateExtraction, content, embCfg, now, &result, existingCanonicalLayers, cost, identityProjection)
+	s.saveBodyTrackingFromExtraction(ctx, sid, turnIndex, extraction, content, existingEvidence, now, &result)
+	s.saveReversibleStatesFromExtraction(ctx, sid, turnIndex, extraction, content, existingEvidence, identityProjection, now, &result)
+	finalizeCanonicalStateWriteCost(cost)
+	if cost.StateWriteCount > 0 {
+		result.CanonicalStateWriteCost = cost
+	}
+	s.applyCriticSoftPrune(ctx, sid, turnIndex, extraction, now, &result)
+	return result
+}
+
+// saveUnadmittedMemory stores the memory of a turn and its evidence one by one,
+// for a store that cannot commit them together. Returns the evidence with what
+// was added.
+func (s *Server) saveUnadmittedMemory(
+	ctx context.Context,
+	sid string,
+	turnIndex int,
+	extraction map[string]any,
+	content, summary, searchText string,
+	embCfg completeTurnEmbeddingConfig,
+	embedding, embeddingModel string,
+	embeddingVector []float32,
+	languageContext map[string]any,
+	existingEvidence []store.DirectEvidence,
+	now time.Time,
+	result *artifactSaveResult,
+) []store.DirectEvidence {
+	if summary != "" {
+		mem := turnMemoryRow(sid, turnIndex, extraction, content, embedding, embeddingModel, now)
+		if existingID, existingSummary := s.memoryForTurnAlreadyExists(ctx, sid, turnIndex, result); existingID > 0 {
+			result.addSkipReason("memories", "duplicate_source_turn_memory", map[string]any{
+				"turn_index":       turnIndex,
+				"existing_id":      existingID,
+				"existing_summary": existingSummary,
+				"new_summary":      summary,
+			})
+			result.Warnings = append(result.Warnings, "memory_duplicate_source_turn_skipped")
+		} else {
+			result.trySave("SaveMemory", func() error {
+				return s.Store.SaveMemory(ctx, mem)
+			}, result, func() {
+				result.Memories++
+				s.upsertMemoryVector(ctx, sid, turnIndex, mem, searchText, embeddingVector, result)
+			})
+		}
+	}
+
+	privateEvidenceKeys, _ := memoryAdmissionPerspectiveEvidenceScope(extraction, content)
+	for excerptIndex, text := range stringsFromAny(extraction["evidence_excerpts"]) {
+		originalText := text
+		text = sanitizeEvidenceExcerptForTurn(text, content)
+		if text == "" {
+			result.addSkipReason("direct_evidence", "not_grounded_in_current_turn", originalText)
+			continue
+		}
+		if directEvidenceAlreadyExistsForTurn(existingEvidence, sid, turnIndex, text) {
+			result.addSkipReason("direct_evidence", "duplicate_source_turn_excerpt", map[string]any{"turn_index": turnIndex, "text": text})
+			continue
+		}
+		evidenceKind := "turn_excerpt"
+		if memoryAdmissionPerspectiveEvidenceContains(privateEvidenceKeys, text) {
+			evidenceKind = "perspective_scoped_turn_excerpt"
+		}
+		ev := &store.DirectEvidence{
+			ChatSessionID:        sid,
+			EvidenceKind:         evidenceKind,
+			EvidenceText:         text,
+			SourceTurnStart:      turnIndex,
+			SourceTurnEnd:        turnIndex,
+			TurnAnchor:           turnIndex,
+			ArchiveState:         "verified_direct",
+			CaptureStage:         "critic_extract",
+			CaptureVerification:  "verified",
+			CommittedGate:        "auto_grounded_excerpt",
+			LineageJSON:          mustCompactJSON(completeTurnEvidenceLineage("critic.evidence_excerpts", excerptIndex, languageContext)),
+			SourceMessageIDsJSON: mustCompactJSON([]string{fmt.Sprintf("turn:%d", turnIndex)}),
+			CreatedAt:            now,
+		}
+		baseImportance := clampFloat(extractionFloatFromAny(extraction["importance_score"], 3), 1, 10) / 10.0
+		result.addConflictReport(ctx, *ev, existingEvidence)
+		result.RetentionDecisions = append(result.RetentionDecisions, applyRetentionPolicy(ev, baseImportance, existingEvidence))
+		result.trySave("SaveEvidence", func() error {
+			return s.Store.SaveEvidence(ctx, ev)
+		}, result, func() {
+			result.Evidence++
+			existingEvidence = append(existingEvidence, *ev)
+			if ev.EvidenceKind != "perspective_scoped_turn_excerpt" {
+				s.upsertDerivedArtifactVector(ctx, sid, turnIndex, "evidence", "direct_evidence_records", ev.ID, "direct_evidence.v1", directEvidenceVectorDocumentText(*ev), embCfg, result)
+			}
+		})
+	}
+	return existingEvidence
+}
+
+// saveKGTriplesFromExtraction stores the relations between characters and
+// things that the Critic read from the turn.
+func (s *Server) saveKGTriplesFromExtraction(ctx context.Context, sid string, turnIndex int, extraction map[string]any, identityProjection *entityIdentityProjection, now time.Time, result *artifactSaveResult) {
+	items := sliceFromAny(extraction["kg_triples"])
+	if len(items) == 0 {
+		return
+	}
+	existingKGTriples := s.triplesOfTurn(ctx, sid, turnIndex)
+	for tripleIndex, item := range items {
 		triple := mapFromAny(item)
 		if len(triple) == 0 {
 			parts := sliceFromAny(item)
@@ -309,7 +355,7 @@ func (s *Server) saveCriticExtractionArtifacts(ctx context.Context, sid string, 
 			}
 		}
 		if identityProjection != nil {
-			identityProjection.bindKGTriple(ctx, triple, tripleIndex, &result)
+			identityProjection.bindKGTriple(ctx, triple, tripleIndex, result)
 		}
 		subject := s.canonicalCharacterName(ctx, sid, sanitizeKGPart(stringFromMap(triple, "subject")))
 		predicate := sanitizeKGPredicate(stringFromMap(triple, "predicate"))
@@ -340,7 +386,7 @@ func (s *Server) saveCriticExtractionArtifacts(ctx context.Context, sid string, 
 				SourceTurn:    turnIndex,
 				CreatedAt:     now,
 			})
-		}, &result, func() {
+		}, result, func() {
 			result.KGTriples++
 			existingKGTriples = append(existingKGTriples, store.KGTriple{
 				ChatSessionID: sid,
@@ -353,24 +399,6 @@ func (s *Server) saveCriticExtractionArtifacts(ctx context.Context, sid string, 
 			})
 		})
 	}
-
-	characterStateExtraction := make(map[string]any, len(extraction))
-	for key, value := range extraction {
-		characterStateExtraction[key] = value
-	}
-	// A committed admission must keep its exact stored JSON/hash. Normalize only
-	// the local character-state projection so an explicit replay can recover old
-	// provider aliases without sampling the Critic or rewriting canonical memory.
-	characterStateExtraction["character_deltas"] = normalizeCriticCharacterDeltas(extraction["character_deltas"])
-	s.saveCharacterAndStateArtifacts(ctx, sid, turnIndex, characterStateExtraction, content, embCfg, now, &result, existingCanonicalLayers, cost, identityProjection)
-	s.saveBodyTrackingFromExtraction(ctx, sid, turnIndex, extraction, content, existingEvidence, now, &result)
-	s.saveReversibleStatesFromExtraction(ctx, sid, turnIndex, extraction, content, existingEvidence, identityProjection, now, &result)
-	finalizeCanonicalStateWriteCost(cost)
-	if cost.StateWriteCount > 0 {
-		result.CanonicalStateWriteCost = cost
-	}
-	s.applyCriticSoftPrune(ctx, sid, turnIndex, extraction, now, &result)
-	return result
 }
 
 func (s *Server) memoryForTurnAlreadyExists(ctx context.Context, sid string, turnIndex int, result *artifactSaveResult) (int64, string) {

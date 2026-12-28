@@ -19,8 +19,8 @@ import (
 
 // listReplayEvidence lists the stored evidence that saving source's result
 // again needs. Refreshing the vectors of a result committed by this version
-// touches only the turn's own rows; anything else can look back at older turns
-// and gets the whole session.
+// touches only the rows that start at the turn; anything else gets every row
+// that can belong to it.
 func (s *Server) listReplayEvidence(ctx context.Context, source *store.MemorySourceRevision) ([]store.DirectEvidence, error) {
 	turnOnly := store.MemoryAdmissionVectorReplayRequested(ctx) &&
 		source.DerivedAdmissionState == "committed" &&
@@ -30,7 +30,7 @@ func (s *Server) listReplayEvidence(ctx context.Context, source *store.MemorySou
 	if lister, ok := s.Store.(store.TurnEvidenceLister); ok && turnOnly {
 		return lister.ListTurnEvidence(ctx, source.ChatSessionID, source.TurnIndex)
 	}
-	return s.Store.ListEvidence(ctx, source.ChatSessionID)
+	return s.evidenceForTurnSave(ctx, source.ChatSessionID, source.TurnIndex)
 }
 
 type replayTurnsContextKey struct{}
