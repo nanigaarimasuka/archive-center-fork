@@ -225,6 +225,7 @@ func (s *Server) resolveBodyTrackingConfig(ctx context.Context, sid string, c bo
 		return c
 	}
 	byName := map[string]store.CharacterState{}
+	ctx = withCharacterNames(ctx, sid)
 	for _, state := range states {
 		if state.ChatSessionID != "" && state.ChatSessionID != sid {
 			continue

@@ -932,7 +932,7 @@ func TestLC1BCanonicalStateWriteCostMeasurementClassifiesModes(t *testing.T) {
 	}
 
 	bootstrapFake := &turnRecordingStore{}
-	bootstrapResult := newServer(bootstrapFake).saveCriticExtractionArtifacts(context.Background(), "sess-lc1b-bootstrap", 20, extractionForState(state), "verified scene", completeTurnEmbeddingConfig{}, time.Unix(2000, 0))
+	bootstrapResult := newServer(bootstrapFake).saveCriticExtractionArtifacts(withTurnSaveReport(context.Background()), "sess-lc1b-bootstrap", 20, extractionForState(state), "verified scene", completeTurnEmbeddingConfig{}, time.Unix(2000, 0))
 	if bootstrapResult.CanonicalStateWriteCost == nil {
 		t.Fatal("bootstrap cost measurement missing")
 	}
@@ -953,7 +953,7 @@ func TestLC1BCanonicalStateWriteCostMeasurementClassifiesModes(t *testing.T) {
 		Content:       mustCompactJSON(sanitizedState),
 		TurnIndex:     19,
 	}}}
-	deltaResult := newServer(deltaFake).saveCriticExtractionArtifacts(context.Background(), "sess-lc1b-delta", 21, extractionForState(state), "verified scene", completeTurnEmbeddingConfig{}, time.Unix(2100, 0))
+	deltaResult := newServer(deltaFake).saveCriticExtractionArtifacts(withTurnSaveReport(context.Background()), "sess-lc1b-delta", 21, extractionForState(state), "verified scene", completeTurnEmbeddingConfig{}, time.Unix(2100, 0))
 	if deltaResult.CanonicalStateWriteCost == nil {
 		t.Fatal("delta cost measurement missing")
 	}
@@ -970,7 +970,7 @@ func TestLC1BCanonicalStateWriteCostMeasurementClassifiesModes(t *testing.T) {
 		Content:       `{"scene_state":{"mood":"peaceful","location":"sunlit garden"},"confidence":0.91,"verification":"verified"}`,
 		TurnIndex:     19,
 	}}}
-	rewriteResult := newServer(rewriteFake).saveCriticExtractionArtifacts(context.Background(), "sess-lc1b-rewrite", 22, extractionForState(state), "verified scene", completeTurnEmbeddingConfig{}, time.Unix(2200, 0))
+	rewriteResult := newServer(rewriteFake).saveCriticExtractionArtifacts(withTurnSaveReport(context.Background()), "sess-lc1b-rewrite", 22, extractionForState(state), "verified scene", completeTurnEmbeddingConfig{}, time.Unix(2200, 0))
 	if rewriteResult.CanonicalStateWriteCost == nil {
 		t.Fatal("full rewrite cost measurement missing")
 	}

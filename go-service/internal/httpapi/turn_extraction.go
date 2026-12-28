@@ -406,8 +406,8 @@ func (s *Server) canonicalCharacterName(ctx context.Context, sid, proposed strin
 			return proposed
 		}
 	}
-	states, err := s.Store.ListCharacterStates(ctx, sid)
-	if err != nil || len(states) == 0 {
+	names, err := s.characterNames(ctx, sid)
+	if err != nil || len(names) == 0 {
 		return proposed
 	}
 	proposedKey := comparableEntityKey(proposed)
@@ -415,8 +415,8 @@ func (s *Server) canonicalCharacterName(ctx context.Context, sid, proposed strin
 		return proposed
 	}
 	matched := ""
-	for _, state := range states {
-		candidate := strings.TrimSpace(state.CharacterName)
+	for _, name := range names {
+		candidate := strings.TrimSpace(name)
 		if candidate == "" || comparableEntityKey(candidate) != proposedKey {
 			continue
 		}

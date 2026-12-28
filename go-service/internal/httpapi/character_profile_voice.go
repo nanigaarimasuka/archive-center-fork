@@ -210,6 +210,7 @@ func (s *Server) saveCharacterProjectionGroup(
 	}
 	next.FieldProvenanceJSON = mustCompactJSON(map[string]any{"contract_version": store.CharacterFieldProvenanceContract, "fields": fields})
 	result.Attempted++
+	forgetCharacterNames(ctx)
 	if err := saver.SaveCharacterState(ctx, &next); err != nil {
 		result.Errors++
 		result.ErrorDetails = append(result.ErrorDetails, "SaveCharacterState(character_profile_voice): "+err.Error())

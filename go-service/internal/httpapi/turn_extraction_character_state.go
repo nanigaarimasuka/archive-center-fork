@@ -125,19 +125,26 @@ func (save *stateArtifactSave) characterTimeline() characterTimeline {
 	if !ok {
 		return timeline
 	}
-	before, beforeErr := reader.ListCharacterStatesCurrentBefore(save.ctx, save.sid, save.turnIndex)
-	through, throughErr := reader.ListCharacterStatesCurrentBefore(save.ctx, save.sid, save.turnIndex+1)
-	if beforeErr != nil || throughErr != nil {
+	through, err := reader.ListCharacterStatesCurrentBefore(save.ctx, save.sid, save.turnIndex+1)
+	if err != nil {
 		return timeline
-	}
-	timeline.available = true
-	for _, state := range before {
-		timeline.prior[comparableEntityKey(state.CharacterName)] = state
 	}
 	for _, state := range through {
 		if state.TurnIndex == save.turnIndex {
 			timeline.sameTurn[comparableEntityKey(state.CharacterName)] = state
 		}
+	}
+	before := through
+	if len(timeline.sameTurn) > 0 {
+		// Only an earlier save of this turn can hide what came before it.
+		if before, err = reader.ListCharacterStatesCurrentBefore(save.ctx, save.sid, save.turnIndex); err != nil {
+			clear(timeline.sameTurn)
+			return timeline
+		}
+	}
+	timeline.available = true
+	for _, state := range before {
+		timeline.prior[comparableEntityKey(state.CharacterName)] = state
 	}
 	return timeline
 }
@@ -205,7 +212,10 @@ func (save *stateArtifactSave) characters(completedTurnText string, identityProj
 			next := pending.state
 			save.result.trySave("SaveCharacterState", func() error {
 				return saver.SaveCharacterState(save.ctx, &next)
-			}, save.result, func() { save.result.CharacterStates++ })
+			}, save.result, func() {
+				forgetCharacterNames(save.ctx)
+				save.result.CharacterStates++
+			})
 		}
 	}
 }

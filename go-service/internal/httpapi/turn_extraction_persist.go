@@ -10,7 +10,13 @@ import (
 	"github.com/risulongmemory/archive-center-go/internal/store"
 )
 
+// saveCanonicalStateLayerWithCost stores a state and adds to cost how it
+// compares with the newest existing one of its type. Without cost it only
+// stores the state.
 func saveCanonicalStateLayerWithCost(ctx context.Context, clSaver canonicalStateLayerSaver, sid string, layer *store.CanonicalStateLayer, existing []store.CanonicalStateLayer, cost *canonicalStateWriteCostMeasurement) error {
+	if cost == nil {
+		return clSaver.SaveCanonicalStateLayer(ctx, layer)
+	}
 	var prev *store.CanonicalStateLayer
 	for i := range existing {
 		e := &existing[i]
@@ -117,6 +123,7 @@ func normalizeExtractionTurnSummary(extraction map[string]any, content string) (
 
 func (s *Server) saveCriticExtractionArtifacts(ctx context.Context, sid string, turnIndex int, extraction map[string]any, content string, embCfg completeTurnEmbeddingConfig, now time.Time, existingEvidenceArg ...[]store.DirectEvidence) artifactSaveResult {
 	result := artifactSaveResult{EmbeddingStatus: "not_requested", VectorStatus: "not_requested"}
+	ctx = withCharacterNames(ctx, sid)
 	extraction = s.captureSourceStoryClock(ctx, sid, turnIndex, extraction, content)
 	var resolved bool
 	var committedResultJSON string
@@ -136,7 +143,6 @@ func (s *Server) saveCriticExtractionArtifacts(ctx context.Context, sid string, 
 		extraction["user_interaction_profile"] = []any{}
 		result.addSkipReason("user_interaction_profile", "explicit_host_ooc_observation_required", nil)
 	}
-	cost := &canonicalStateWriteCostMeasurement{}
 	var existingEvidence []store.DirectEvidence
 	if len(existingEvidenceArg) > 0 {
 		existingEvidence = existingEvidenceArg[0]
@@ -212,10 +218,10 @@ func (s *Server) saveCriticExtractionArtifacts(ctx context.Context, sid string, 
 		}
 		s.savePostAdmissionPreciseMemoryProjections(ctx, sid, admittedPreciseUnits, now, &result)
 	}
-	// Only the writes below need this whole-session list; a vector replay has
-	// already returned, and the admission above does not change the table.
+	var cost *canonicalStateWriteCostMeasurement
 	var existingCanonicalLayers []store.CanonicalStateLayer
-	if s.Store != nil {
+	if s.Store != nil && turnSaveReportWanted(ctx) {
+		cost = &canonicalStateWriteCostMeasurement{}
 		existingCanonicalLayers, _ = s.Store.ListCanonicalStateLayers(ctx, sid, "")
 	}
 	if !admissionHandled {
@@ -243,7 +249,7 @@ func (s *Server) saveCriticExtractionArtifacts(ctx context.Context, sid string, 
 	s.saveBodyTrackingFromExtraction(ctx, sid, turnIndex, extraction, content, existingEvidence, now, &result)
 	s.saveReversibleStatesFromExtraction(ctx, sid, turnIndex, extraction, content, existingEvidence, identityProjection, now, &result)
 	finalizeCanonicalStateWriteCost(cost)
-	if cost.StateWriteCount > 0 {
+	if cost != nil && cost.StateWriteCount > 0 {
 		result.CanonicalStateWriteCost = cost
 	}
 	s.applyCriticSoftPrune(ctx, sid, turnIndex, extraction, now, &result)

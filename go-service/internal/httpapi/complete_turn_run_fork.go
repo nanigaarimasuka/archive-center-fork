@@ -861,7 +861,7 @@ func (run *completeTurnRun) saveArtifacts() {
 			artifactStartedAt := time.Now()
 			artifactContext := contextWithEntityIdentitySource(run.ctx, run.sourceAcceptance)
 			if clientDebugRequested(run.r) {
-				artifactContext = withEvidenceConflictReport(artifactContext)
+				artifactContext = withTurnSaveReport(artifactContext)
 			}
 			run.artifacts = run.s.saveCriticExtractionArtifacts(artifactContext, run.sid, run.turnIndex, run.criticResult, run.content, run.extractionCfg.Embedder, run.now)
 			artifactTotalMS := durationMilliseconds(time.Since(artifactStartedAt))

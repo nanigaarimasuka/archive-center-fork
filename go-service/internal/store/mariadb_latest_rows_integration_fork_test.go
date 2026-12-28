@@ -116,6 +116,12 @@ INSERT INTO character_states (id, chat_session_id, character_name, personality_j
 	check("inherited rules", ruleIDs(inherited), err, []int64{6, 2})
 	states, err := m.ListCharacterStates(ctx, "s1")
 	check("character states", stateIDs(states), err, []int64{3, 5, 8, 7, 6})
+	stateNames := []string{}
+	for _, state := range states {
+		stateNames = append(stateNames, state.CharacterName)
+	}
+	names, err := m.ListCharacterNames(ctx, "s1")
+	check("character names", names, err, stateNames)
 	check("the whole row", states[0].PersonalityJSON, nil, `{"v":3}`)
 	before, err := m.ListCharacterStatesCurrentBefore(ctx, "s1", 3)
 	check("states before turn 3", stateIDs(before), err, []int64{5, 4, 8})
