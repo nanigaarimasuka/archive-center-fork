@@ -902,13 +902,21 @@ func anySlice(value any) []any {
 // from surviving accepted source history. It runs inside the same transaction
 // that removes the canonical tail, so readers never observe a stale projection.
 func restoreActiveStatusCurrentValuesTx(ctx context.Context, tx *sql.Tx, chatSessionID string) error {
-	if _, err := tx.ExecContext(ctx, restoreStatusCurrentValuesSQL(), chatSessionID); err != nil {
+	latest, err := readLatestStatusEventsTx(ctx, tx, chatSessionID)
+	if err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, deleteRemovedStatusCurrentValuesSQL(), chatSessionID); err != nil {
-		return err
+	if len(latest.kept) > 0 {
+		if _, err := tx.ExecContext(ctx, restoreStatusCurrentValuesSQL(latest.kept)); err != nil {
+			return err
+		}
 	}
-	rows, err := tx.QueryContext(ctx, narrativePendingSnapshotsSQL(), chatSessionID, chatSessionID)
+	if len(latest.removed) > 0 {
+		if _, err := tx.ExecContext(ctx, deleteRemovedStatusCurrentValuesSQL(latest.removed)); err != nil {
+			return err
+		}
+	}
+	rows, err := tx.QueryContext(ctx, narrativePendingSnapshotsSQL(latest.removed), chatSessionID)
 	if err != nil {
 		return err
 	}

@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -48,9 +50,53 @@ func latestStatusProjectionSQL(conditions ...string) string {
 		WHERE ranked.recency = 1`
 }
 
-// restoreStatusCurrentValuesSQL writes each status value from its last event,
-// unless that event removed it.
-func restoreStatusCurrentValuesSQL() string {
+// latestStatusEvents holds the ids, in order, of the last event of every
+// status value of a session: those that say what the value is, and those that
+// removed it.
+type latestStatusEvents struct{ kept, removed []int64 }
+
+func readLatestStatusEventsTx(ctx context.Context, tx *sql.Tx, chatSessionID string) (latestStatusEvents, error) {
+	var latest latestStatusEvents
+	rows, err := tx.QueryContext(ctx, `
+		SELECT latest.id, COALESCE(latest.projection_action = 'remove', 0)
+		FROM (`+latestStatusProjectionSQL()+`
+		) latest
+		ORDER BY latest.id`, chatSessionID)
+	if err != nil {
+		return latest, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var removed bool
+		if err := rows.Scan(&id, &removed); err != nil {
+			return latest, err
+		}
+		if removed {
+			latest.removed = append(latest.removed, id)
+		} else {
+			latest.kept = append(latest.kept, id)
+		}
+	}
+	return latest, rows.Err()
+}
+
+// idListSQL writes ids into a statement. They are numbers read from the
+// database, and one statement can name more of them than it may have arguments.
+func idListSQL(ids []int64) string {
+	if len(ids) == 0 {
+		return "(NULL)"
+	}
+	list := make([]byte, 0, len(ids)*8)
+	for _, id := range ids {
+		list = strconv.AppendInt(append(list, ','), id, 10)
+	}
+	return "(" + string(list[1:]) + ")"
+}
+
+// restoreStatusCurrentValuesSQL writes each status value from its last event.
+// One statement writes them all, so that they carry one time.
+func restoreStatusCurrentValuesSQL(kept []int64) string {
 	return `
 		INSERT INTO status_current_values (
 			chat_session_id, registry_id, status_key, owner_scope, owner_id,
@@ -62,12 +108,10 @@ func restoreStatusCurrentValuesSQL() string {
 		       COALESCE(NULLIF(JSON_UNQUOTE(JSON_EXTRACT(event.new_value_json, '$.subject_label')), ''), registry.label),
 		       registry.value_kind, event.new_value_json, event.evidence_json,
 		       event.source_turn, 'current', event.created_at, CURRENT_TIMESTAMP(3)
-		FROM (` + latestStatusProjectionSQL() + `
-		) latest
-		JOIN status_change_events event ON event.id = latest.id
+		FROM status_change_events event
 		JOIN status_schema_registry registry ON registry.id = event.registry_id
-		WHERE event.new_value_json IS NOT NULL
-		  AND COALESCE(latest.projection_action, '') <> 'remove'
+		WHERE event.id IN ` + idListSQL(kept) + `
+		  AND event.new_value_json IS NOT NULL
 		ORDER BY event.id
 		ON DUPLICATE KEY UPDATE
 			owner_label = VALUES(owner_label), value_kind = VALUES(value_kind),
@@ -78,7 +122,7 @@ func restoreStatusCurrentValuesSQL() string {
 
 // deleteRemovedStatusCurrentValuesSQL drops the values whose last event
 // removed them.
-func deleteRemovedStatusCurrentValuesSQL() string {
+func deleteRemovedStatusCurrentValuesSQL(removed []int64) string {
 	return `
 		DELETE current_value FROM status_current_values current_value
 		JOIN status_change_events event
@@ -86,15 +130,13 @@ func deleteRemovedStatusCurrentValuesSQL() string {
 		 AND event.status_key = current_value.status_key
 		 AND event.owner_scope = current_value.owner_scope
 		 AND event.owner_id = current_value.owner_id
-		JOIN (` + latestStatusProjectionSQL() + `
-		) latest ON latest.id = event.id
-		WHERE latest.projection_action = 'remove'`
+		WHERE event.id IN ` + idListSQL(removed)
 }
 
 // narrativePendingSnapshotsSQL lists the pending threads that the current
-// narrative states carry, then those of the states removed last. Its two
-// arguments are both the session.
-func narrativePendingSnapshotsSQL() string {
+// narrative states carry, then those of the states removed last. Its argument
+// is the session.
+func narrativePendingSnapshotsSQL(removed []int64) string {
 	return `
 		SELECT current_value.value_json, 0 AS removed, current_value.id AS row_id
 		FROM status_current_values current_value
@@ -107,11 +149,9 @@ func narrativePendingSnapshotsSQL() string {
 		  AND JSON_EXTRACT(current_value.value_json, '$.pending_thread') IS NOT NULL
 		UNION ALL
 		SELECT event.new_value_json, 1, event.id
-		FROM (` + latestStatusProjectionSQL() + `
-		) latest
-		JOIN status_change_events event ON event.id = latest.id
-		WHERE event.status_key = 'narrative_state'
-		  AND latest.projection_action = 'remove'
+		FROM status_change_events event
+		WHERE event.id IN ` + idListSQL(removed) + `
+		  AND event.status_key = 'narrative_state'
 		  AND JSON_EXTRACT(event.new_value_json, '$.pending_thread') IS NOT NULL
 		ORDER BY removed, row_id`
 }

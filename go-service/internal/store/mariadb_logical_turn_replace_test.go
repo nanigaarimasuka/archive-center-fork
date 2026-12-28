@@ -88,9 +88,6 @@ func TestMariaDBReplaceLogicalTurnAtomicallyReplacesCanonicalTail(t *testing.T) 
 		WithArgs("session-1").
 		WillReturnRows(sqlmock.NewRows([]string{"max"}).AddRow(3))
 	expectCanonicalTailCleanup44(mock, "session-1", 3, true, false, 1)
-	mock.ExpectExec("INSERT INTO status_current_values").
-		WithArgs("session-1").
-		WillReturnResult(sqlmock.NewResult(0, 0))
 	expectNarrativePendingSnapshots46(mock, "session-1")
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO chat_logs")).
 		WithArgs("session-1", 3, "user text", created).
@@ -189,9 +186,6 @@ func TestMariaDBReplaceLogicalTurnRecreatesDeletedImmediateTail(t *testing.T) {
 		WithArgs("session-1").
 		WillReturnRows(sqlmock.NewRows([]string{"max"}).AddRow(14))
 	expectCanonicalTailCleanup44(mock, "session-1", 15, true, false, 1)
-	mock.ExpectExec("INSERT INTO status_current_values").
-		WithArgs("session-1").
-		WillReturnResult(sqlmock.NewResult(0, 0))
 	expectNarrativePendingSnapshots46(mock, "session-1")
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO chat_logs")).
 		WithArgs("session-1", 15, "user text", created).
@@ -225,9 +219,6 @@ func TestMariaDBReplaceLogicalTurnRecreatesDeletedFirstTurnInEmptySession(t *tes
 		WithArgs("session-empty").
 		WillReturnRows(sqlmock.NewRows([]string{"turn_index"}))
 	expectCanonicalTailCleanup44(mock, "session-empty", 1, true, false, 0)
-	mock.ExpectExec("INSERT INTO status_current_values").
-		WithArgs("session-empty").
-		WillReturnResult(sqlmock.NewResult(0, 0))
 	expectNarrativePendingSnapshots46(mock, "session-empty")
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO chat_logs")).
 		WithArgs("session-empty", 1, "first user", created).
@@ -267,9 +258,6 @@ func TestMariaDBRollbackCanonicalTailIsAtomicAndIdempotent(t *testing.T) {
 			WithArgs("session-1", 4).
 			WillReturnRows(sqlmock.NewRows([]string{"source_revision"}))
 		expectCanonicalTailCleanup44(mock, "session-1", 4, false, true, 0)
-		mock.ExpectExec("(?s)INSERT INTO status_current_values.*JOIN memory_source_revisions source_revision.*source_revision.lifecycle_state = 'active'.*recency = 1").
-			WithArgs("session-1").
-			WillReturnResult(sqlmock.NewResult(0, 0))
 		expectNarrativePendingSnapshots46(mock, "session-1")
 		mock.ExpectCommit()
 	}

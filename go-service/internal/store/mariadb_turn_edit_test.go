@@ -56,7 +56,6 @@ func TestMariaDBReviseHistoricalTurnClearsOnlyThatTurn(t *testing.T) {
 	} {
 		mock.ExpectExec(regexp.QuoteMeta(command.query)).WithArgs(command.args...).WillReturnResult(sqlmock.NewResult(0, 1))
 	}
-	mock.ExpectExec("INSERT INTO status_current_values").WithArgs("session-1").WillReturnResult(sqlmock.NewResult(0, 0))
 	expectNarrativePendingSnapshots46(mock, "session-1")
 	mock.ExpectExec(regexp.QuoteMeta(`UPDATE chat_logs SET content = ? WHERE chat_session_id = ? AND turn_index = ? AND role = ?`)).
 		WithArgs("edited user", "session-1", 10, "user").WillReturnResult(sqlmock.NewResult(0, 1))
@@ -96,7 +95,6 @@ func TestMariaDBReviseHistoricalTurnRollsBackWithoutTheMessage(t *testing.T) {
 	for range historicalTurnDeleteCommands("session-1", 4) {
 		mock.ExpectExec(`(DELETE FROM|UPDATE status_effects)`).WillReturnResult(sqlmock.NewResult(0, 0))
 	}
-	mock.ExpectExec("INSERT INTO status_current_values").WillReturnResult(sqlmock.NewResult(0, 0))
 	expectNarrativePendingSnapshots46(mock, "session-1")
 	mock.ExpectExec(`UPDATE chat_logs`).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectQuery(regexp.QuoteMeta(`SELECT COUNT(*) FROM chat_logs`)).WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(0))
@@ -170,7 +168,6 @@ func TestMariaDBClearDerivedFromTurnRunsInOneTransaction(t *testing.T) {
 		}
 		mock.ExpectExec(regexp.QuoteMeta(command.query)).WithArgs(args...).WillReturnResult(sqlmock.NewResult(0, 0))
 	}
-	mock.ExpectExec("INSERT INTO status_current_values").WithArgs("session-1").WillReturnResult(sqlmock.NewResult(0, 0))
 	expectNarrativePendingSnapshots46(mock, "session-1")
 	mock.ExpectCommit()
 	if err := m.ClearDerivedFromTurn(context.Background(), "session-1", 12, time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC)); err != nil {

@@ -147,4 +147,37 @@ SET FOREIGN_KEY_CHECKS = 1;`); err != nil {
 		eventIDs[event.ID] = true
 	}
 	check("events without a revision", eventIDs, err, map[int64]bool{2: true, 3: true, 4: true, 5: true, 6: true})
+
+	if _, err := db.ExecContext(ctx, `
+INSERT INTO memory_source_revisions (source_revision,chat_session_id,logical_turn_id,turn_index,raw_user_content,raw_assistant_content,combined_content_hash,hash_algorithm,host_observed_at_ms) VALUES
+ ('rev-1','s3','turn-1',1,'u','a',REPEAT('a',64),'sha256',1);
+INSERT INTO status_schema_registry (id, chat_session_id, status_key, label, owner_scope, value_kind) VALUES (5,'s3','mood','Mood','entity','text');
+INSERT INTO status_change_events (id, chat_session_id, registry_id, status_key, owner_scope, owner_id, event_kind, new_value_json, evidence_json, source_turn) VALUES
+ (11,'s3',5,'mood','entity','a','set','"calm"','{"source_revision":"rev-1","current_projection":true}',1),
+ (12,'s3',5,'mood','entity','a','set','"angry"','{"source_revision":"rev-1","current_projection":true}',2),
+ (13,'s3',5,'mood','entity','b','set','"calm"','{"source_revision":"rev-1","current_projection":true}',1),
+ (14,'s3',5,'mood','entity','b','clear','null','{"source_revision":"rev-1","current_projection":true,"projection_action":"remove"}',2),
+ (15,'s3',5,'mood','entity','c','clear','null','{"source_revision":"rev-1","current_projection":true,"projection_action":"remove"}',1),
+ (16,'s3',5,'mood','entity','c','set','"glad"','{"source_revision":"rev-1","current_projection":true}',2);
+INSERT INTO status_current_values (chat_session_id, registry_id, status_key, owner_scope, owner_id, value_kind, value_json, evidence_json, source_turn) VALUES
+ ('s3',5,'mood','entity','a','text','"calm"','{}',1),
+ ('s3',5,'mood','entity','b','text','"calm"','{}',1);`); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	latest, err := readLatestStatusEventsTx(ctx, tx, "s3")
+	check("last events", latest, err, latestStatusEvents{kept: []int64{12, 16}, removed: []int64{14}})
+	if err := restoreActiveStatusCurrentValuesTx(ctx, tx, "s3"); err != nil {
+		t.Fatal(err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	var values string
+	err = db.QueryRowContext(ctx, `SELECT GROUP_CONCAT(owner_id, '=', JSON_UNQUOTE(value_json) ORDER BY owner_id) FROM status_current_values WHERE chat_session_id = 's3'`).Scan(&values)
+	check("rebuilt values", values, err, "a=angry,c=glad")
 }
