@@ -1,6 +1,9 @@
 package httpapi
 
-import "maps"
+import (
+	"maps"
+	"net/http"
+)
 
 // Normal-mode (non-debug) prepare-turn responses omit diagnostic text that the
 // plugin never reads. The LLM payload and every selection decision are built
@@ -121,4 +124,17 @@ func withoutRenderBlockTexts(model map[string]any) map[string]any {
 	out := maps.Clone(model)
 	out["blocks"] = lean
 	return out
+}
+
+// completeTurnResponseCriticTrace leaves the list of every memory considered
+// for the critic, nearly all of a turn save's response in a long session, to
+// debug mode. The plugin does not read it and its counts stay.
+func completeTurnResponseCriticTrace(r *http.Request, trace map[string]any) map[string]any {
+	if clientDebugRequested(r) {
+		return trace
+	}
+	for _, list := range []string{"selected", "excluded"} {
+		trace = withoutNestedKey(trace, []string{"context_selection", "auxiliary_input"}, list)
+	}
+	return withoutNestedKey(trace, []string{"context_selection"}, "memory_selection")
 }

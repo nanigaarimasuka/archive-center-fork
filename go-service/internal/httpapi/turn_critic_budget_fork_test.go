@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math/rand"
+	"net/http/httptest"
 	"reflect"
 	"slices"
 	"strings"
@@ -186,6 +187,27 @@ func TestCriticNameQueryMatchesTheSurfaceSearch(t *testing.T) {
 	}
 	if matched[0] < 100 || matched[1] < 100 {
 		t.Fatalf("both answers must occur: %v", matched)
+	}
+}
+
+func TestCompleteTurnResponseCriticTraceKeepsDebugDetail(t *testing.T) {
+	trace := map[string]any{"provider_call_budget_ledger": map[string]any{"calls": 1}, "context_selection": map[string]any{
+		"memory_selection": map[string]any{"scored": 1}, "warnings": []string{},
+		"auxiliary_input": map[string]any{"selected": []any{1}, "excluded": []any{2}, "selected_count": 1, "excluded_count": 1},
+	}}
+	request := httptest.NewRequest("POST", "/complete-turn", nil)
+	if got := completeTurnResponseCriticTrace(request, trace); !reflect.DeepEqual(got, trace) {
+		t.Fatalf("debug response changed: %v", got)
+	}
+	request.Header.Set(clientDebugHeader, "0")
+	want := map[string]any{"provider_call_budget_ledger": map[string]any{"calls": 1}, "context_selection": map[string]any{
+		"warnings": []string{}, "auxiliary_input": map[string]any{"selected_count": 1, "excluded_count": 1},
+	}}
+	if got := completeTurnResponseCriticTrace(request, trace); !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v", got)
+	}
+	if completeTurnResponseCriticTrace(request, nil) != nil {
+		t.Fatal("no trace must stay no trace")
 	}
 }
 

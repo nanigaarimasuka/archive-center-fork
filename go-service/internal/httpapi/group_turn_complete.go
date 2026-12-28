@@ -972,7 +972,9 @@ func (s *Server) handleCompleteTurnDecoded(w http.ResponseWriter, r *http.Reques
 		if criticResult != nil {
 			artifactStartedAt := time.Now()
 			artifactContext := contextWithEntityIdentitySource(ctx, sourceAcceptance)
-			artifactContext = withEvidenceConflictReport(artifactContext)
+			if clientDebugRequested(r) {
+				artifactContext = withEvidenceConflictReport(artifactContext)
+			}
 			artifactResult := s.saveCriticExtractionArtifacts(artifactContext, sid, turnIndex, criticResult, content, extractionCfg.Embedder, now, existingEvidence)
 			artifactTotalMS := durationMilliseconds(time.Since(artifactStartedAt))
 			embeddingMS := artifactResult.TimingMS["embedding"]
@@ -1509,7 +1511,7 @@ func (s *Server) handleCompleteTurnDecoded(w http.ResponseWriter, r *http.Reques
 			"llm_config_trace":                         llmConfigTrace,
 			"derived_artifacts_saved":                  derivedCommitted,
 			"derived_retry_required":                   derivedRetryRequired,
-			"critic_trace":                             criticTrace,
+			"critic_trace":                             completeTurnResponseCriticTrace(r, criticTrace),
 			"critic_pipeline_version":                  completeTurnCriticPipelineVersion,
 			"language_context":                         languageContext,
 			"critic_pipeline_split_enabled":            true,
