@@ -485,8 +485,7 @@ func TestCurrentTurnVoyageContextEmbedsMemoryEvidenceAndPublicPreciseAsOneGroup(
 	result := artifactSaveResult{}
 	handled, _, _ := srv.commitAcceptedMemoryAdmission(
 		ctx, "session-context-group", 8, extraction, content,
-		"A bell rang and the gate opened.", "A bell rang and the gate opened.",
-		memorySearchTextBuild{Text: "A bell rang and the gate opened."},
+		"A bell rang and the gate opened.",
 		completeTurnEmbeddingConfig{Provider: "voyageai", APIKey: "key", Endpoint: "https://api.voyageai.com/v1/embeddings", Model: "voyage-context-4", TimeoutMs: 5000},
 		"[]", "not_configured", nil, nil, nil, nil, time.Unix(800, 0), &result,
 	)
@@ -562,8 +561,7 @@ func TestCurrentTurnVoyageContextRetainsRetryInputWhenEmbeddingFails(t *testing.
 	result := artifactSaveResult{}
 	handled, _, _ := srv.commitAcceptedMemoryAdmission(
 		ctx, "session-context-retry", 10, extraction, "A bell rang. The gate opened.",
-		"A bell rang and the gate opened.", "A bell rang and the gate opened.",
-		memorySearchTextBuild{Text: "A bell rang and the gate opened."},
+		"A bell rang and the gate opened.",
 		completeTurnEmbeddingConfig{Provider: "voyageai", APIKey: "key", Endpoint: "https://api.voyageai.com/v1/embeddings", Model: "voyage-context-4", TimeoutMs: 5000},
 		"[]", "not_configured", nil, nil, nil, nil, time.Unix(1000, 0), &result,
 	)
@@ -592,8 +590,7 @@ func TestCurrentTurnVoyageContextRetainsRetryInputWhenEmbeddingFails(t *testing.
 	missingConfigResult := artifactSaveResult{}
 	handled, _, _ = srv.commitAcceptedMemoryAdmission(
 		ctx, "session-context-retry", 11, extraction, "A bell rang. The gate opened.",
-		"A bell rang and the gate opened.", "A bell rang and the gate opened.",
-		memorySearchTextBuild{Text: "A bell rang and the gate opened."},
+		"A bell rang and the gate opened.",
 		completeTurnEmbeddingConfig{Provider: "voyageai", Endpoint: "https://api.voyageai.com/v1/embeddings", Model: "voyage-context-4", TimeoutMs: 5000},
 		"[]", "not_configured", nil, nil, nil, nil, time.Unix(1100, 0), &missingConfigResult,
 	)
@@ -651,8 +648,7 @@ func TestCurrentTurnVoyageContextStillStoresMemoryEmbeddingWithoutChroma(t *test
 	handled, _, _ := srv.commitAcceptedMemoryAdmission(
 		ctx, "session-context-no-chroma", 9,
 		map[string]any{"turn_summary": "The bell rang.", "importance_score": 5, "evidence_excerpts": []any{"The gate opened."}},
-		"The bell rang. The gate opened.", "The bell rang.", "The bell rang.",
-		memorySearchTextBuild{Text: "The bell rang."},
+		"The bell rang. The gate opened.", "The bell rang.",
 		completeTurnEmbeddingConfig{Provider: "voyageai", APIKey: "key", Endpoint: "https://api.voyageai.com/v1", Model: "voyage-context-4", TimeoutMs: 5000},
 		"[]", "not_configured", nil, nil, nil, nil, time.Unix(900, 0), &result,
 	)
@@ -1193,7 +1189,7 @@ func TestCommittedReplayAcceptsTypedStringSlicesAfterJSONRoundTrip(t *testing.T)
 	result := artifactSaveResult{}
 	handled, _, _ := srv.commitAcceptedMemoryAdmission(
 		ctx, "typed-string-slice-session", 12, extraction,
-		"Zulu evidence. Alpha evidence.", "Mina compared two reports.", "", memorySearchTextBuild{},
+		"Zulu evidence. Alpha evidence.", "Mina compared two reports.",
 		completeTurnEmbeddingConfig{}, "", "", nil, nil, nil, nil, time.Unix(1200, 0), &result,
 	)
 	if !handled || result.Errors != 0 || len(fake.admissions) != 1 {

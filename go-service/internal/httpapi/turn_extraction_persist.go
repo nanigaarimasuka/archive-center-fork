@@ -194,8 +194,7 @@ func (s *Server) saveCriticExtractionArtifacts(ctx context.Context, sid string, 
 
 	admissionErrorsBefore := result.Errors
 	admissionHandled, admittedEvidence, admittedPreciseUnits := s.commitAcceptedMemoryAdmission(
-		ctx, sid, turnIndex, extraction, content, summary, searchText,
-		memorySearchText, embCfg, embedding, embeddingModel, embeddingVector,
+		ctx, sid, turnIndex, extraction, content, summary, embCfg, embedding, embeddingModel, embeddingVector,
 		languageContext, existingEvidence, identityProjection, now, &result,
 	)
 	if admissionHandled {
@@ -225,27 +224,7 @@ func (s *Server) saveCriticExtractionArtifacts(ctx context.Context, sid string, 
 	}
 	if !admissionHandled {
 		if summary != "" {
-			archiveHint := mapFromAny(extraction["archive_hint"])
-			emotionalIntensity := clampFloat(extractionFloatFromAny(extraction["emotional_intensity"], 0), 0, 1)
-			narrativeSignificance := clampFloat(extractionFloatFromAny(extraction["narrative_significance"], 0), 0, 1)
-			baseImportance := clampFloat(extractionFloatFromAny(extraction["importance_score"], 3), 1, 10)
-			emotionalBoost := emotionalImportanceBoost(emotionalIntensity)
-			finalImportance := clampFloat(baseImportance+emotionalBoost, 1, 10)
-			mem := &store.Memory{
-				ChatSessionID:         sid,
-				TurnIndex:             turnIndex,
-				SummaryJSON:           mustCompactJSON(extraction),
-				Embedding:             embedding,
-				EmbeddingModel:        embeddingModel,
-				Importance:            finalImportance / 10.0,
-				EmotionalBoost:        emotionalBoost,
-				Evidence:              memoryAdmissionEvidenceJSON(extraction, content),
-				EmotionalIntensity:    emotionalIntensity,
-				NarrativeSignificance: narrativeSignificance,
-				PlaceWing:             stringFromMap(archiveHint, "wing"),
-				PlaceRoom:             stringFromMap(archiveHint, "room"),
-				CreatedAt:             now,
-			}
+			mem := turnMemoryRow(sid, turnIndex, extraction, content, embedding, embeddingModel, now)
 			if existingID, existingSummary := s.memoryForTurnAlreadyExists(ctx, sid, turnIndex, &result); existingID > 0 {
 				result.addSkipReason("memories", "duplicate_source_turn_memory", map[string]any{
 					"turn_index":       turnIndex,

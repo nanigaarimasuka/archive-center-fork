@@ -57,7 +57,7 @@ func commitEvidence46(t *testing.T, srv *Server, sid, revision string) ([]store.
 	result := artifactSaveResult{}
 	handled, evidence, units := srv.commitAcceptedMemoryAdmission(
 		acceptedStoryClockContext(revision, revision+"-turn", "generation"), sid, 1,
-		extraction, "A bell rang. The gate opened and the guards continued their work.", "A bell rang.", "A bell rang.", memorySearchTextBuild{},
+		extraction, "A bell rang. The gate opened and the guards continued their work.", "A bell rang.",
 		completeTurnEmbeddingConfig{}, "[]", "", nil, nil, nil, nil, time.Unix(1, 0), &result,
 	)
 	if !handled || result.Errors != 0 || len(evidence) != 1 || len(units) != 1 {

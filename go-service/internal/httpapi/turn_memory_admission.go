@@ -91,8 +91,6 @@ func (s *Server) commitAcceptedMemoryAdmission(
 	extraction map[string]any,
 	content string,
 	summary string,
-	searchText string,
-	memorySearchText memorySearchTextBuild,
 	embCfg completeTurnEmbeddingConfig,
 	embedding string,
 	embeddingModel string,
@@ -138,241 +136,35 @@ func (s *Server) commitAcceptedMemoryAdmission(
 		return true, existingEvidence, nil
 	}
 
-	var memory *store.Memory
-	publicProjection := buildPublicMemoryProjection(extraction, "", content)
-	searchText = strings.TrimSpace(publicProjection.SearchText.Text)
-	memorySearchText = publicProjection.SearchText
-	if !publicProjection.Eligible {
-		embedding = "[]"
-		embeddingModel = ""
-		embeddingVector = nil
+	projection := buildPublicMemoryProjection(extraction, "", content)
+	if !projection.Eligible {
+		embedding, embeddingModel, embeddingVector = "[]", "", nil
 		result.EmbeddingStatus = "skipped_no_public_projection"
 		result.addSkipReason("memory_vector", "no_public_general_projection", map[string]any{
 			"turn_index": turnIndex,
 		})
 	}
-	if summary != "" {
-		archiveHint := mapFromAny(extraction["archive_hint"])
-		emotionalIntensity := clampFloat(extractionFloatFromAny(extraction["emotional_intensity"], 0), 0, 1)
-		narrativeSignificance := clampFloat(extractionFloatFromAny(extraction["narrative_significance"], 0), 0, 1)
-		baseImportance := clampFloat(extractionFloatFromAny(extraction["importance_score"], 3), 1, 10)
-		emotionalBoost := emotionalImportanceBoost(emotionalIntensity)
-		finalImportance := clampFloat(baseImportance+emotionalBoost, 1, 10)
-		memory = &store.Memory{
-			ChatSessionID:         sid,
-			TurnIndex:             turnIndex,
-			SummaryJSON:           mustCompactJSON(extraction),
-			Embedding:             embedding,
-			EmbeddingModel:        embeddingModel,
-			Importance:            finalImportance / 10.0,
-			EmotionalBoost:        emotionalBoost,
-			Evidence:              memoryAdmissionEvidenceJSON(extraction, content),
-			EmotionalIntensity:    emotionalIntensity,
-			NarrativeSignificance: narrativeSignificance,
-			PlaceWing:             stringFromMap(archiveHint, "wing"),
-			PlaceRoom:             stringFromMap(archiveHint, "room"),
-			CreatedAt:             now,
-		}
+	a := &acceptedMemoryAdmission{
+		s: s, ctx: ctx, sid: sid, turnIndex: turnIndex, extraction: extraction, content: content,
+		source: source, projection: projection, embCfg: embCfg, now: now, result: result,
 	}
-
-	desiredEvidence := buildMemoryAdmissionEvidence(
+	if summary != "" {
+		a.memory = turnMemoryRow(sid, turnIndex, extraction, content, embedding, embeddingModel, now)
+	}
+	a.evidence = buildMemoryAdmissionEvidence(
 		ctx, sid, turnIndex, extraction, content, languageContext, existingEvidence, now, result,
 	)
-	evidenceSnapshot := replaceCurrentCriticEvidence(
-		existingEvidence, sid, turnIndex, desiredEvidence,
-	)
-	preciseUnits := s.buildPreciseMemoryUnitsFromExtraction(
-		ctx, sid, turnIndex, extraction, content, evidenceSnapshot,
-		identityProjection, now, result,
-	)
-	for _, unit := range preciseUnits {
-		if unit == nil {
-			continue
-		}
-		unit.DerivationVersion = store.MemoryAdmissionContract
-		unit.ExtractorVersion = completeTurnCriticPipelineVersion
-		unit.IndexVersion = memoryAdmissionIndexVersion
-	}
-
-	vectors := []store.MemoryAdmissionVector{}
-	if strings.TrimSpace(s.Cfg.ChromaEndpoint) != "" {
-		if publicProjection.Eligible && memory != nil && strings.TrimSpace(searchText) != "" {
-			languageMeta := memoryVectorLanguageMetadata(*memory)
-			vectors = append(vectors, store.MemoryAdmissionVector{
-				ArtifactType:          "memory",
-				Embedding:             embeddingVector,
-				Tier:                  "memory",
-				SourceTable:           "memories",
-				SchemaVersion:         "memory.v2",
-				DocumentText:          searchText,
-				SearchTextPolicy:      extractionFirstNonEmpty(languageMeta["search_text_policy"], languageMemorySearchPolicy),
-				RawLanguage:           languageMeta["raw_language"],
-				SummaryLanguage:       languageMeta["summary_language"],
-				SessionOutputLanguage: languageMeta["session_output_language"],
-				AliasCount:            memorySearchText.AliasCount,
-			})
-		}
-		for _, evidence := range desiredEvidence {
-			if evidence == nil {
-				continue
-			}
-			if evidence.EvidenceKind == "perspective_scoped_turn_excerpt" {
-				result.addSkipReason("evidence_vector", "perspective_scoped_content_requires_typed_delivery", map[string]any{
-					"turn_index": turnIndex,
-				})
-				continue
-			}
-			vectors = append(vectors, store.MemoryAdmissionVector{
-				ArtifactType:     "evidence",
-				EvidenceText:     evidence.EvidenceText,
-				Tier:             "evidence",
-				SourceTable:      "direct_evidence_records",
-				SchemaVersion:    "direct_evidence.v1",
-				DocumentText:     directEvidenceVectorDocumentText(*evidence),
-				SearchTextPolicy: "derived_artifact_search_text.v1",
-			})
-		}
-	}
+	a.buildPreciseUnits(existingEvidence, identityProjection)
+	a.buildVectors(embeddingVector)
 	if usesVoyageContextualizedEmbedding(embCfg) {
-		contextChunks := make([]string, 0, len(vectors)+len(preciseUnits)+1)
-		vectorContextPositions := make([]int, len(vectors))
-		for i := range vectorContextPositions {
-			vectorContextPositions[i] = -1
-		}
-		preciseContextPositions := make([]int, len(preciseUnits))
-		for i := range preciseContextPositions {
-			preciseContextPositions[i] = -1
-		}
-		memoryContextPosition := -1
-		for i := range vectors {
-			text := strings.TrimSpace(vectors[i].DocumentText)
-			if text == "" {
-				continue
-			}
-			vectorContextPositions[i] = len(contextChunks)
-			if vectors[i].ArtifactType == "memory" {
-				memoryContextPosition = len(contextChunks)
-			}
-			contextChunks = append(contextChunks, text)
-		}
-		if memoryContextPosition < 0 && publicProjection.Eligible && memory != nil {
-			if text := strings.TrimSpace(searchText); text != "" {
-				memoryContextPosition = len(contextChunks)
-				contextChunks = append(contextChunks, text)
-			}
-		}
-		if len(vectors) == 0 {
-			for _, evidence := range desiredEvidence {
-				if evidence == nil || evidence.EvidenceKind == "perspective_scoped_turn_excerpt" {
-					continue
-				}
-				if text := strings.TrimSpace(directEvidenceVectorDocumentText(*evidence)); text != "" {
-					contextChunks = append(contextChunks, text)
-				}
-			}
-		}
-		for i, unit := range preciseUnits {
-			if !store.PreciseMemoryGeneralVectorEligible(unit) {
-				continue
-			}
-			text := store.PreciseMemorySemanticText(unit)
-			if text == "" {
-				continue
-			}
-			preciseContextPositions[i] = len(contextChunks)
-			contextChunks = append(contextChunks, text)
-		}
-		for vectorIndex, position := range vectorContextPositions {
-			if position < 0 {
-				continue
-			}
-			vectors[vectorIndex].ContextChunks = append([]string(nil), contextChunks...)
-			vectors[vectorIndex].ContextChunkIndex = position
-			vectors[vectorIndex].EmbeddingModel = embCfg.Model
-		}
-		for preciseIndex, position := range preciseContextPositions {
-			if position < 0 {
-				continue
-			}
-			preciseUnits[preciseIndex].VectorContextChunks = append([]string(nil), contextChunks...)
-			preciseUnits[preciseIndex].VectorContextChunkIndex = position
-			preciseUnits[preciseIndex].VectorEmbeddingModel = embCfg.Model
-		}
-		if embCfg.hasConfig() && len(contextChunks) > 0 {
-			embeddingStartedAt := time.Now()
-			grouped, model, err := callDocumentEmbeddings(ctx, embCfg, contextChunks)
-			result.addTiming("embedding", embeddingStartedAt)
-			if err != nil {
-				result.EmbeddingStatus = "error: " + err.Error()
-				result.Warnings = append(result.Warnings, "contextualized_embedding_call_failed")
-			} else {
-				for vectorIndex, position := range vectorContextPositions {
-					if position < 0 {
-						continue
-					}
-					embedding := parseFloat32JSONList(grouped[position])
-					vectors[vectorIndex].Embedding = embedding
-					vectors[vectorIndex].EmbeddingModel = model
-					if len(embedding) > 0 {
-						vectors[vectorIndex].ContextChunks = nil
-						vectors[vectorIndex].ContextChunkIndex = 0
-					}
-				}
-				for preciseIndex, position := range preciseContextPositions {
-					if position < 0 {
-						continue
-					}
-					embedding := parseFloat32JSONList(grouped[position])
-					preciseUnits[preciseIndex].VectorEmbedding = embedding
-					preciseUnits[preciseIndex].VectorEmbeddingModel = model
-					if len(embedding) > 0 {
-						preciseUnits[preciseIndex].VectorContextChunks = nil
-						preciseUnits[preciseIndex].VectorContextChunkIndex = 0
-					}
-				}
-				if memory != nil && memoryContextPosition >= 0 {
-					memory.Embedding = grouped[memoryContextPosition]
-					memory.EmbeddingModel = model
-				}
-				result.EmbeddingStatus = "ok"
-			}
+		a.collectContextChunks()
+		a.attachContextChunks()
+		if embCfg.hasConfig() && len(a.chunks) > 0 {
+			a.embedContextChunks()
 		}
 	}
 
-	resultJSON, _ := ctx.Value(committedMemoryAdmissionResultContextKey{}).(string)
-	// Resolution already supplied the first committed canonical result.
-	// Decoded arrays and current predecessor projections must not reauthor it.
-	if resultJSON == "" {
-		if store.MemoryAdmissionVectorReplayRequested(ctx) {
-			// This is an already canonical, validated stored extraction. Decoding
-			// changes []string into []any; normalizing again would sort arrays that
-			// the original write preserved and conflict with its committed hash.
-			resultJSON = mustCompactJSON(extraction)
-		} else {
-			resultJSON = memoryAdmissionCanonicalResultJSON(extraction)
-		}
-	}
-	resultHash := memoryAdmissionResultHashFromCanonicalJSON(
-		source.Revision, resultJSON, store.MemoryAdmissionContract,
-		completeTurnCriticPipelineVersion, memoryAdmissionIndexVersion,
-	)
-	admission := &store.MemoryAdmission{
-		ContractVersion:                store.MemoryAdmissionContract,
-		ChatSessionID:                  sid,
-		SourceRevision:                 source.Revision,
-		TurnIndex:                      turnIndex,
-		DerivationVersion:              store.MemoryAdmissionContract,
-		ExtractorVersion:               completeTurnCriticPipelineVersion,
-		IndexVersion:                   memoryAdmissionIndexVersion,
-		ResultHash:                     resultHash,
-		ResultJSON:                     resultJSON,
-		Memory:                         memory,
-		MemoryPublicProjectionExcluded: !publicProjection.Eligible,
-		Evidence:                       desiredEvidence,
-		PreciseUnits:                   preciseUnits,
-		Vectors:                        vectors,
-		CreatedAt:                      now,
-	}
+	admission := a.admission()
 	result.Attempted++
 	commitStartedAt := time.Now()
 	committed, err := writer.CommitMemoryAdmission(ctx, admission)
@@ -383,33 +175,7 @@ func (s *Server) commitAcceptedMemoryAdmission(
 		return true, existingEvidence, nil
 	}
 	if committed.Idempotent {
-		if committed.ExistingResultHash != "" && committed.ExistingResultHash != resultHash {
-			result.Warnings = append(result.Warnings, "memory_admission_first_result_preserved")
-		} else {
-			result.addSkipReason("memory_admission", "idempotent_replay", map[string]any{
-				"source_revision": source.Revision,
-				"result_hash":     committed.CommittedResultHash,
-			})
-		}
-		// An idempotent SQL commit does not rewrite provisional builder IDs.
-		// Reuse the persisted evidence for this already accepted source instead.
-		persisted, readErr := s.Store.ListEvidence(ctx, sid)
-		if readErr != nil {
-			result.Warnings = append(result.Warnings, "memory_admission_evidence_reload_failed")
-			persisted = existingEvidence
-		}
-		for _, unit := range preciseUnits {
-			if unit == nil {
-				continue
-			}
-			ids := storyClockMatchingEvidenceIDs(persisted, sid, turnIndex, unit.EvidenceExcerpt)
-			unit.RootEvidenceID = 0
-			if len(ids) > 0 {
-				unit.RootEvidenceID = ids[0]
-			}
-			unit.DirectEvidenceIDsJSON = mustCompactJSON(ids)
-		}
-		return true, persisted, preciseUnits
+		return true, a.replayedEvidence(committed, admission.ResultHash, existingEvidence), a.preciseUnits
 	}
 	if committed.MemoryInserted || committed.MemoryUpdated {
 		result.Memories++
@@ -420,12 +186,310 @@ func (s *Server) commitAcceptedMemoryAdmission(
 		result.VectorStatus = "queued"
 		s.wakeMemoryWorkers()
 	}
-	if len(preciseUnits) > 0 {
-		result.Attempted += len(preciseUnits)
+	if len(a.preciseUnits) > 0 {
+		result.Attempted += len(a.preciseUnits)
 	}
-	// SQL assigned global evidence IDs through desiredEvidence pointers. The
+	// SQL assigned global evidence IDs through the evidence pointers. The
 	// pre-commit snapshot above is only for constructing admission candidates.
-	return true, replaceCurrentCriticEvidence(existingEvidence, sid, turnIndex, desiredEvidence), preciseUnits
+	return true, replaceCurrentCriticEvidence(existingEvidence, sid, turnIndex, a.evidence), a.preciseUnits
+}
+
+// acceptedMemoryAdmission is one accepted turn on its way into the common writer.
+type acceptedMemoryAdmission struct {
+	s          *Server
+	ctx        context.Context
+	sid        string
+	turnIndex  int
+	extraction map[string]any
+	content    string
+	source     entityIdentitySourceContext
+	projection publicMemoryProjection
+	embCfg     completeTurnEmbeddingConfig
+	now        time.Time
+	result     *artifactSaveResult
+
+	memory       *store.Memory
+	evidence     []*store.DirectEvidence
+	preciseUnits []*store.PreciseMemoryUnit
+	vectors      []store.MemoryAdmissionVector
+
+	// The texts of the turn that are embedded together, and where in them each
+	// row stands (-1: not among them).
+	chunks           []string
+	vectorPositions  []int
+	precisePositions []int
+	memoryPosition   int
+}
+
+// turnMemoryRow is the memory of a turn.
+func turnMemoryRow(sid string, turnIndex int, extraction map[string]any, content, embedding, embeddingModel string, now time.Time) *store.Memory {
+	archiveHint := mapFromAny(extraction["archive_hint"])
+	emotionalIntensity := clampFloat(extractionFloatFromAny(extraction["emotional_intensity"], 0), 0, 1)
+	narrativeSignificance := clampFloat(extractionFloatFromAny(extraction["narrative_significance"], 0), 0, 1)
+	baseImportance := clampFloat(extractionFloatFromAny(extraction["importance_score"], 3), 1, 10)
+	emotionalBoost := emotionalImportanceBoost(emotionalIntensity)
+	finalImportance := clampFloat(baseImportance+emotionalBoost, 1, 10)
+	return &store.Memory{
+		ChatSessionID:         sid,
+		TurnIndex:             turnIndex,
+		SummaryJSON:           mustCompactJSON(extraction),
+		Embedding:             embedding,
+		EmbeddingModel:        embeddingModel,
+		Importance:            finalImportance / 10.0,
+		EmotionalBoost:        emotionalBoost,
+		Evidence:              memoryAdmissionEvidenceJSON(extraction, content),
+		EmotionalIntensity:    emotionalIntensity,
+		NarrativeSignificance: narrativeSignificance,
+		PlaceWing:             stringFromMap(archiveHint, "wing"),
+		PlaceRoom:             stringFromMap(archiveHint, "room"),
+		CreatedAt:             now,
+	}
+}
+
+// buildPreciseUnits reads the precise facts of the turn.
+func (a *acceptedMemoryAdmission) buildPreciseUnits(existingEvidence []store.DirectEvidence, identityProjection *entityIdentityProjection) {
+	evidenceSnapshot := replaceCurrentCriticEvidence(existingEvidence, a.sid, a.turnIndex, a.evidence)
+	a.preciseUnits = a.s.buildPreciseMemoryUnitsFromExtraction(
+		a.ctx, a.sid, a.turnIndex, a.extraction, a.content, evidenceSnapshot,
+		identityProjection, a.now, a.result,
+	)
+	for _, unit := range a.preciseUnits {
+		if unit == nil {
+			continue
+		}
+		unit.DerivationVersion = store.MemoryAdmissionContract
+		unit.ExtractorVersion = completeTurnCriticPipelineVersion
+		unit.IndexVersion = memoryAdmissionIndexVersion
+	}
+}
+
+// buildVectors lists the rows of the turn that can be searched by meaning.
+func (a *acceptedMemoryAdmission) buildVectors(embeddingVector []float32) {
+	a.vectors = []store.MemoryAdmissionVector{}
+	if strings.TrimSpace(a.s.Cfg.ChromaEndpoint) == "" {
+		return
+	}
+	searchText := strings.TrimSpace(a.projection.SearchText.Text)
+	if a.projection.Eligible && a.memory != nil && searchText != "" {
+		languageMeta := memoryVectorLanguageMetadata(*a.memory)
+		a.vectors = append(a.vectors, store.MemoryAdmissionVector{
+			ArtifactType:          "memory",
+			Embedding:             embeddingVector,
+			Tier:                  "memory",
+			SourceTable:           "memories",
+			SchemaVersion:         "memory.v2",
+			DocumentText:          searchText,
+			SearchTextPolicy:      extractionFirstNonEmpty(languageMeta["search_text_policy"], languageMemorySearchPolicy),
+			RawLanguage:           languageMeta["raw_language"],
+			SummaryLanguage:       languageMeta["summary_language"],
+			SessionOutputLanguage: languageMeta["session_output_language"],
+			AliasCount:            a.projection.SearchText.AliasCount,
+		})
+	}
+	for _, evidence := range a.evidence {
+		if evidence == nil {
+			continue
+		}
+		if evidence.EvidenceKind == "perspective_scoped_turn_excerpt" {
+			a.result.addSkipReason("evidence_vector", "perspective_scoped_content_requires_typed_delivery", map[string]any{
+				"turn_index": a.turnIndex,
+			})
+			continue
+		}
+		a.vectors = append(a.vectors, store.MemoryAdmissionVector{
+			ArtifactType:     "evidence",
+			EvidenceText:     evidence.EvidenceText,
+			Tier:             "evidence",
+			SourceTable:      "direct_evidence_records",
+			SchemaVersion:    "direct_evidence.v1",
+			DocumentText:     directEvidenceVectorDocumentText(*evidence),
+			SearchTextPolicy: "derived_artifact_search_text.v1",
+		})
+	}
+}
+
+// collectContextChunks lists the texts that are embedded together.
+func (a *acceptedMemoryAdmission) collectContextChunks() {
+	a.chunks = make([]string, 0, len(a.vectors)+len(a.preciseUnits)+1)
+	a.vectorPositions = make([]int, len(a.vectors))
+	for i := range a.vectorPositions {
+		a.vectorPositions[i] = -1
+	}
+	a.precisePositions = make([]int, len(a.preciseUnits))
+	for i := range a.precisePositions {
+		a.precisePositions[i] = -1
+	}
+	a.memoryPosition = -1
+	for i := range a.vectors {
+		text := strings.TrimSpace(a.vectors[i].DocumentText)
+		if text == "" {
+			continue
+		}
+		a.vectorPositions[i] = len(a.chunks)
+		if a.vectors[i].ArtifactType == "memory" {
+			a.memoryPosition = len(a.chunks)
+		}
+		a.chunks = append(a.chunks, text)
+	}
+	if a.memoryPosition < 0 && a.projection.Eligible && a.memory != nil {
+		if text := strings.TrimSpace(a.projection.SearchText.Text); text != "" {
+			a.memoryPosition = len(a.chunks)
+			a.chunks = append(a.chunks, text)
+		}
+	}
+	if len(a.vectors) == 0 {
+		for _, evidence := range a.evidence {
+			if evidence == nil || evidence.EvidenceKind == "perspective_scoped_turn_excerpt" {
+				continue
+			}
+			if text := strings.TrimSpace(directEvidenceVectorDocumentText(*evidence)); text != "" {
+				a.chunks = append(a.chunks, text)
+			}
+		}
+	}
+	for i, unit := range a.preciseUnits {
+		if !store.PreciseMemoryGeneralVectorEligible(unit) {
+			continue
+		}
+		text := store.PreciseMemorySemanticText(unit)
+		if text == "" {
+			continue
+		}
+		a.precisePositions[i] = len(a.chunks)
+		a.chunks = append(a.chunks, text)
+	}
+}
+
+// attachContextChunks leaves the texts with each row, so that a worker can
+// embed them if the call below does not succeed.
+func (a *acceptedMemoryAdmission) attachContextChunks() {
+	for vectorIndex, position := range a.vectorPositions {
+		if position < 0 {
+			continue
+		}
+		a.vectors[vectorIndex].ContextChunks = append([]string(nil), a.chunks...)
+		a.vectors[vectorIndex].ContextChunkIndex = position
+		a.vectors[vectorIndex].EmbeddingModel = a.embCfg.Model
+	}
+	for preciseIndex, position := range a.precisePositions {
+		if position < 0 {
+			continue
+		}
+		a.preciseUnits[preciseIndex].VectorContextChunks = append([]string(nil), a.chunks...)
+		a.preciseUnits[preciseIndex].VectorContextChunkIndex = position
+		a.preciseUnits[preciseIndex].VectorEmbeddingModel = a.embCfg.Model
+	}
+}
+
+// embedContextChunks embeds the texts and hands each row its vector.
+func (a *acceptedMemoryAdmission) embedContextChunks() {
+	embeddingStartedAt := time.Now()
+	grouped, model, err := callDocumentEmbeddings(a.ctx, a.embCfg, a.chunks)
+	a.result.addTiming("embedding", embeddingStartedAt)
+	if err != nil {
+		a.result.EmbeddingStatus = "error: " + err.Error()
+		a.result.Warnings = append(a.result.Warnings, "contextualized_embedding_call_failed")
+		return
+	}
+	for vectorIndex, position := range a.vectorPositions {
+		if position < 0 {
+			continue
+		}
+		vector := parseFloat32JSONList(grouped[position])
+		a.vectors[vectorIndex].Embedding = vector
+		a.vectors[vectorIndex].EmbeddingModel = model
+		if len(vector) > 0 {
+			a.vectors[vectorIndex].ContextChunks = nil
+			a.vectors[vectorIndex].ContextChunkIndex = 0
+		}
+	}
+	for preciseIndex, position := range a.precisePositions {
+		if position < 0 {
+			continue
+		}
+		vector := parseFloat32JSONList(grouped[position])
+		a.preciseUnits[preciseIndex].VectorEmbedding = vector
+		a.preciseUnits[preciseIndex].VectorEmbeddingModel = model
+		if len(vector) > 0 {
+			a.preciseUnits[preciseIndex].VectorContextChunks = nil
+			a.preciseUnits[preciseIndex].VectorContextChunkIndex = 0
+		}
+	}
+	if a.memory != nil && a.memoryPosition >= 0 {
+		a.memory.Embedding = grouped[a.memoryPosition]
+		a.memory.EmbeddingModel = model
+	}
+	a.result.EmbeddingStatus = "ok"
+}
+
+// admission is what the common writer stores.
+func (a *acceptedMemoryAdmission) admission() *store.MemoryAdmission {
+	resultJSON, _ := a.ctx.Value(committedMemoryAdmissionResultContextKey{}).(string)
+	// Resolution already supplied the first committed canonical result.
+	// Decoded arrays and current predecessor projections must not reauthor it.
+	if resultJSON == "" {
+		if store.MemoryAdmissionVectorReplayRequested(a.ctx) {
+			// This is an already canonical, validated stored extraction. Decoding
+			// changes []string into []any; normalizing again would sort arrays that
+			// the original write preserved and conflict with its committed hash.
+			resultJSON = mustCompactJSON(a.extraction)
+		} else {
+			resultJSON = memoryAdmissionCanonicalResultJSON(a.extraction)
+		}
+	}
+	resultHash := memoryAdmissionResultHashFromCanonicalJSON(
+		a.source.Revision, resultJSON, store.MemoryAdmissionContract,
+		completeTurnCriticPipelineVersion, memoryAdmissionIndexVersion,
+	)
+	return &store.MemoryAdmission{
+		ContractVersion:                store.MemoryAdmissionContract,
+		ChatSessionID:                  a.sid,
+		SourceRevision:                 a.source.Revision,
+		TurnIndex:                      a.turnIndex,
+		DerivationVersion:              store.MemoryAdmissionContract,
+		ExtractorVersion:               completeTurnCriticPipelineVersion,
+		IndexVersion:                   memoryAdmissionIndexVersion,
+		ResultHash:                     resultHash,
+		ResultJSON:                     resultJSON,
+		Memory:                         a.memory,
+		MemoryPublicProjectionExcluded: !a.projection.Eligible,
+		Evidence:                       a.evidence,
+		PreciseUnits:                   a.preciseUnits,
+		Vectors:                        a.vectors,
+		CreatedAt:                      a.now,
+	}
+}
+
+// replayedEvidence answers a turn that was stored before: the evidence kept
+// then, with the precise facts pointing to it.
+func (a *acceptedMemoryAdmission) replayedEvidence(committed store.MemoryAdmissionResult, resultHash string, existingEvidence []store.DirectEvidence) []store.DirectEvidence {
+	if committed.ExistingResultHash != "" && committed.ExistingResultHash != resultHash {
+		a.result.Warnings = append(a.result.Warnings, "memory_admission_first_result_preserved")
+	} else {
+		a.result.addSkipReason("memory_admission", "idempotent_replay", map[string]any{
+			"source_revision": a.source.Revision,
+			"result_hash":     committed.CommittedResultHash,
+		})
+	}
+	// An idempotent SQL commit does not rewrite provisional builder IDs.
+	// Reuse the persisted evidence for this already accepted a.source instead.
+	persisted, readErr := a.s.Store.ListEvidence(a.ctx, a.sid)
+	if readErr != nil {
+		a.result.Warnings = append(a.result.Warnings, "memory_admission_evidence_reload_failed")
+		persisted = existingEvidence
+	}
+	for _, unit := range a.preciseUnits {
+		if unit == nil {
+			continue
+		}
+		ids := storyClockMatchingEvidenceIDs(persisted, a.sid, a.turnIndex, unit.EvidenceExcerpt)
+		unit.RootEvidenceID = 0
+		if len(ids) > 0 {
+			unit.RootEvidenceID = ids[0]
+		}
+		unit.DirectEvidenceIDsJSON = mustCompactJSON(ids)
+	}
+	return persisted
 }
 
 type memoryPerspectiveEvidenceScope struct {
