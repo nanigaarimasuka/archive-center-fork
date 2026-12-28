@@ -3,7 +3,9 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
+	"math/rand"
 	"os"
 	"reflect"
 	"testing"
@@ -180,4 +182,86 @@ INSERT INTO status_current_values (chat_session_id, registry_id, status_key, own
 	var values string
 	err = db.QueryRowContext(ctx, `SELECT GROUP_CONCAT(owner_id, '=', JSON_UNQUOTE(value_json) ORDER BY owner_id) FROM status_current_values WHERE chat_session_id = 's3'`).Scan(&values)
 	check("rebuilt values", values, err, "a=angry,c=glad")
+
+	comparePendingProjections(t, ctx, db)
+}
+
+// comparePendingProjections writes random recorded threads back with and
+// without looking at the stored rows first; both must leave the same table.
+func comparePendingProjections(t *testing.T, ctx context.Context, db *sql.DB) {
+	t.Helper()
+	random := rand.New(rand.NewSource(3))
+	pick := func(values ...string) string { return values[random.Intn(len(values))] }
+	skipped := 0
+	for round := range 100 {
+		stamp := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+		var threads []PendingThread
+		for range 2 + random.Intn(12) {
+			threads = append(threads, PendingThread{
+				ThreadKey: pick("a", "A", "b", "c", "d", "e", "", "é", "f", "g", "h", "i", "j", "k", "l", "m", "n"), Description: pick("one", "two", " ", "One"),
+				Status: pick("open", "resolved", ""), CreatedTurn: random.Intn(3), ResolvedTurn: random.Intn(2), SourceTurn: random.Intn(3),
+				Priority: random.Intn(2), HookType: pick("promise", ""), HookMetadataJSON: pick(`{"a":1}`, `{"a": 1}`, ""), DetailsJSON: pick(`{"d":1}`, ""),
+				Pinned: random.Intn(2) == 0, CreatedAt: stamp, UpdatedAt: stamp.Add(time.Duration(random.Intn(3)) * 700 * time.Microsecond),
+			})
+		}
+		write := func(look bool, session string) []string {
+			tx, err := db.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			// The second pass meets rows that are as recorded, the third
+			// some that were edited since.
+			for pass := range 3 {
+				if pass == 2 {
+					if _, err := tx.ExecContext(ctx, "UPDATE pending_threads SET pinned = 1, description = 'edited' WHERE chat_session_id = ? AND thread_key IN ('a','c')", session); err != nil {
+						t.Fatal(err)
+					}
+				}
+				var stored storedPendingThreads
+				if look {
+					if stored, err = readStoredPendingThreadsTx(ctx, tx, session); err != nil {
+						t.Fatal(err)
+					}
+				}
+				for _, thread := range threads {
+					if row, ok := stored[thread.ThreadKey]; ok && row.equals(&thread) {
+						skipped++
+					}
+					raw, _ := json.Marshal(map[string]any{"pending_thread": thread})
+					if err := stored.projectTx(ctx, tx, session, string(raw)); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			rows, err := tx.QueryContext(ctx, `SELECT CONCAT_WS('|', thread_key, COALESCE(description,'NULL'), status, COALESCE(created_turn,'NULL'),
+				COALESCE(resolved_turn,'NULL'), COALESCE(source_turn,'NULL'), COALESCE(priority,'NULL'), COALESCE(hook_type,'NULL'),
+				COALESCE(hook_metadata_json,'NULL'), pinned, created_at, updated_at) FROM pending_threads WHERE chat_session_id = ? ORDER BY id`, session)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer rows.Close()
+			var out []string
+			for rows.Next() {
+				var line string
+				if err := rows.Scan(&line); err != nil {
+					t.Fatal(err)
+				}
+				out = append(out, line)
+			}
+			return out
+		}
+		want, got := write(false, "old"), write(true, "new")
+		if len(want) == 0 || len(got) != len(want) {
+			t.Fatalf("round %d: %d rows, want %d", round, len(got), len(want))
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Fatalf("round %d row %d:\n got %s\nwant %s", round, i, got[i], want[i])
+			}
+		}
+	}
+	if skipped < 100 {
+		t.Fatalf("only %d writes were left out", skipped)
+	}
 }

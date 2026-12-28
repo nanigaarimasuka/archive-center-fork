@@ -937,18 +937,25 @@ func restoreActiveStatusCurrentValuesTx(ctx context.Context, tx *sql.Tx, chatSes
 	if err := rows.Close(); err != nil {
 		return err
 	}
+	var stored storedPendingThreads
+	if len(snapshots) > 1 {
+		if stored, err = readStoredPendingThreadsTx(ctx, tx, chatSessionID); err != nil {
+			return err
+		}
+	}
 	for _, snapshot := range snapshots {
 		var value struct {
 			Exact   bool           `json:"repair_pending_snapshot"`
 			Pending *PendingThread `json:"pending_thread"`
 		}
 		if json.Unmarshal([]byte(snapshot), &value) == nil && value.Exact && value.Pending != nil {
+			clear(stored)
 			if err := restoreRepairPendingSnapshotTx(ctx, tx, chatSessionID, value.Pending); err != nil {
 				return err
 			}
 			continue
 		}
-		if err := projectNarrativePendingThreadTx(ctx, tx, chatSessionID, snapshot); err != nil {
+		if err := stored.projectTx(ctx, tx, chatSessionID, snapshot); err != nil {
 			return err
 		}
 	}
