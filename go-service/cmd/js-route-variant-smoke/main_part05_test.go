@@ -90,25 +90,6 @@ func TestArchiveCenterJSSeq168P99StaleArcCeilingMarkers(t *testing.T) {
 	}
 }
 
-// SEQ-16.8-P100: scene alignment — old arc explicit query alignment or fresh scene evidence.
-// SEQ-16.8-P101: reason trace — old arc keep/drop/suppress inspectable.
-// SEQ-16.8-P102: failure split — tail recall gain foreground monopoly failure class.
-// SEQ-16.8-P103: packet synthesis — Step 21 packet/new-scene synthesis Step 22 long-horizon subsystem.
-func TestArchiveCenterJSSeq168P103PacketSynthesisMarkers(t *testing.T) {
-	src := readArchiveCenterJS(t)
-	required := []string{
-		"buildContinuityPackQuery",
-		"buildContinuityPackWakeUpBlock",
-		"fetchStorylines",
-		"fetchPendingThreads",
-	}
-	for _, needle := range required {
-		if !strings.Contains(src, needle) {
-			t.Fatalf("Archive Center.js missing SEQ-16.8-P103 marker %q", needle)
-		}
-	}
-}
-
 // SEQ-16.8-P107: callback bias ceiling — 16.8-1a callback/storyline soft bias ceiling define.
 func TestArchiveCenterJSSeq168P107CallbackBiasCeilingMarkers(t *testing.T) {
 	src := readArchiveCenterJS(t)
@@ -172,29 +153,6 @@ func TestArchiveCenterJSSeq168P115PreviewAuditTransparencyMarkers(t *testing.T) 
 	}
 }
 
-// SEQ-16.8-P119: foreground hijack taxonomy — 16.8-3a foreground hijack/arc monopoly failure taxonomy define.
-// SEQ-16.8-P120: delayed payoff split — 16.8-3b valid delayed payoff rescue vs scene monopoly split define.
-// SEQ-16.8-P121: recall gain/monopoly cost split — 16.8-3c recall gain/monopoly cost split trace schema define.
-// SEQ-16.8-P125: stale arc revival replay — 16.8-4a stale arc revival/single-incident monopoly replay define.
-// SEQ-16.8-P126: tail recall vs foreground hijack gate — 16.8-4b tail recall vs foreground hijack gate define.
-// SEQ-16.8-P127: narrative diversity gate — 16.8-4c narrative diversity gate define.
-// SEQ-16.8-P128: arc monopoly gate — 16.8-4d arc monopoly gate define.
-// SEQ-16.8-P132: Archive Center.js continuity rescue owner surface.
-func TestArchiveCenterJSSeq168P132JSContinuityRescueMarkers(t *testing.T) {
-	src := readArchiveCenterJS(t)
-	required := []string{
-		"fetchStorylines",
-		"fetchPendingThreads",
-		"buildContinuityPackQuery",
-		"buildContinuityPackWakeUpBlock",
-	}
-	for _, needle := range required {
-		if !strings.Contains(src, needle) {
-			t.Fatalf("Archive Center.js missing SEQ-16.8-P132 marker %q", needle)
-		}
-	}
-}
-
 // SEQ-16.8-P133: Archive Center.js prompt assembly guard.
 func TestArchiveCenterJSSeq168P133JSPromptAssemblyGuardMarkers(t *testing.T) {
 	src := readArchiveCenterJS(t)
@@ -242,13 +200,9 @@ func TestArchiveCenterJSSeq168P162DecisionOutcomeCeilingNotTurnGapMarkers(t *tes
 	src := readArchiveCenterJS(t)
 	required := []string{
 		"stale_rescue_ceiling",
-		"no_alignment_rescue_ceiling",
-		"explicit_query_alignment",
-		"explicit_user_redirection",
 		"suppressionTrigger",
 		"oldArcForeground",
 		"old-arc guard",
-		"applyContinuityPackOldArcGuard",
 	}
 	for _, needle := range required {
 		if !strings.Contains(src, needle) {

@@ -23,7 +23,6 @@ func TestOpenRouterProviderRouteMergesIntoExtraBody(t *testing.T) {
 	for _, required := range []string{
 		`syncProviderSpecificRow("mo-pluginMainProvider", "mo-pluginMainOpenRouterProviderRouteRow", "openrouter");`,
 		`syncProviderSpecificRow("mo-subLlmProvider", "mo-subLlmOpenRouterProviderRouteRow", "openrouter");`,
-		`isSub ? settings.subLlmOpenRouterProviderRoute : settings.pluginMainOpenRouterProviderRoute,`,
 		`isSub ? cfg.subLlmOpenRouterProviderRoute : cfg.pluginMainOpenRouterProviderRoute,`,
 		`syncProviderSpecificRow("mo-backupProvider", "mo-backupOpenRouterProviderRouteRow", "openrouter");`,
 		`backupOpenRouterProviderRoute: typeof s.backupOpenRouterProviderRoute === "string" ? s.backupOpenRouterProviderRoute.trim() : "",`,

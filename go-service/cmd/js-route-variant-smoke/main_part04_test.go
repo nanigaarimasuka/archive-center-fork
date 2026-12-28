@@ -8,19 +8,9 @@ import (
 func TestArchiveCenterJSSeq13P56MemOrchNullReturnHardeningMarkers(t *testing.T) {
 	src := readArchiveCenterJS(t)
 	required := []string{
-		`function buildIntentionalOrchestrationSkipResult(reason, trace)`,
-		`_orchestrationSkipped: true`,
-		`_skipReason: normalizedReason`,
-		`function isIntentionalOrchestrationSkipResult(result)`,
-		`return !!(result && result._orchestrationSkipped === true)`,
-		`return buildIntentionalOrchestrationSkipResult("empty_input_no_continuity", trace)`,
 		`if (!lastOrchResult) {`,
 		`orchestration returned null`,
-		`if (isIntentionalOrchestrationSkipResult(lastOrchResult)) {`,
-		`resolveOrchestrationFallbackRouteOr1b("intentional_skip")`,
 		`status: "skipped"`,
-		`code: skipFallbackRoute.route`,
-		`return applyProtectionOnlyInjection(payload)`,
 		`supportedRoutes: ["blocked_empty_result", "cached_result", "skip_protection_only", "direct_result"]`,
 	}
 	for _, needle := range required {

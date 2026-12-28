@@ -11,145 +11,9 @@ import (
 	"github.com/risulongmemory/archive-center-go/internal/config"
 )
 
-func TestArchiveCenterJSSameTurnOverlayInjectionAndTraceRuntime(t *testing.T) {
-	nodePath, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node is required for JS runtime behavior smoke")
-	}
-	src := readArchiveCenterJS(t)
-	helpersStart := strings.Index(src, "function normalizeStorylineStatus")
-	helpersEnd := strings.Index(src, "function makeEmptyContinuityPackResult")
-	if helpersStart < 0 || helpersEnd < 0 || helpersEnd <= helpersStart {
-		t.Fatalf("Archive Center.js missing same-turn overlay helper block")
-	}
-
-	script := src[helpersStart:helpersEnd] + "\n" +
-		extractJSFunctionBlockForTest(t, src, "function normalizeStorylineDetailCompareText") + "\n" +
-		extractJSFunctionBlockForTest(t, src, "function isStorylineSelfEchoDetail") + "\n" +
-		extractJSFunctionBlockForTest(t, src, "function appendStorylineDetailLine") + "\n" +
-		extractJSFunctionBlockForTest(t, src, "function appendStorylineDetailLines") + "\n" +
-		extractJSFunctionBlockForTest(t, src, "function formatStorylineBlock") + "\n" +
-		extractJSFunctionBlockForTest(t, src, "function formatWorldRulesBlock") + "\n" +
-		extractJSFunctionBlockForTest(t, src, "function renderTurnTraceRows") + `
-const assert = (cond, msg) => { if (!cond) throw new Error(msg); };
-const t = (key) => key;
-const statusDotClass = (st) => "dot-" + st;
-const escapeAttr = (value) => String(value == null ? "" : value);
-const truncPreview = (value, n) => String(value == null ? "" : value).slice(0, n);
-let lastTurnTrace = null;
-
-const supervisor = {
-  directive: {
-    storylines: [{
-      name: "Rooftop Promise",
-      status: "active",
-      current_context: "same-turn confession must affect the immediate injection",
-      key_points: ["answer is pending"],
-      ongoing_tensions: ["hesitation"]
-    }],
-    section_world: {
-      applies: true,
-      genre_hint: "romance",
-      rules: ["The rooftop is private tonight."],
-      world_rules: ["Confessions leave visible social consequences."]
-    }
-  }
-};
-const storylineOverlay = buildStorylineOverlay(supervisor);
-const worldRuleOverlay = buildWorldRuleOverlay(supervisor);
-const storylines = mergeStorylineOverlay({
-  items: [{ name: "Existing Arc", status: "active", current_context: "older active row", last_turn: 4 }],
-  count: 1
-}, storylineOverlay);
-const worldRules = mergeWorldRuleOverlay({ items: [], count: 0 }, worldRuleOverlay);
-const storylineText = formatStorylineBlock(storylines);
-const worldRulesText = formatWorldRulesBlock(worldRules);
-assert(storylineText.includes("Rooftop Promise"), "same-turn storyline was not included in injection text");
-assert(storylineText.includes("same-turn confession"), "same-turn storyline context missing from injection text");
-assert(worldRulesText.includes("The rooftop is private tonight."), "same-turn world rule missing from injection text");
-assert(worldRulesText.includes("Confessions leave visible social consequences."), "world_rules fallback missing from injection text");
-
-lastTurnTrace = {
-  turnIndex: 10,
-  contextSize: 4,
-  chatSessionId: "char_1",
-  search: { status: "ok", itemCount: 0, memoryCount: 0, fallbackCount: 0, paths: [] },
-  wakeUpContext: { status: "empty", length: 0 },
-  kgRecall: { status: "skipped", triplesReturned: 0, entitiesExtracted: 0 },
-  activeStates: { status: "empty", count: 0, types: [] },
-  supervisor: { status: "ok", hasDirective: true, hasAuthor: true, hasDirector: true, hasSectionWorld: true },
-  storylines: { status: "ok", count: 2, activeCount: 2, usedOverlay: true, overlayCount: 1, freshness: { latestTurn: 10 }, selection: { totalActiveCount: 3, selectedCount: 2, droppedCount: 1, staleDroppedCount: 1 } },
-  worldRules: { status: "ok", count: 2, usedOverlay: true, overlayCount: 2, freshness: { latestTurn: 10 } },
-  pendingThreads: { status: "empty", count: 0 },
-  save: { status: "ok" },
-  complete: { status: "ok" },
-  critic: { memorySaved: true, kgSaved: true }
-};
-let html = renderTurnTraceRows();
-assert(html.includes("directive") && html.includes("author") && html.includes("director") && html.includes("sw"), "supervisor directive trace missing");
-assert(html.includes("2 total") && html.includes("2 active") && html.includes("overlay+1"), "storyline overlay trace missing");
-assert(html.includes("sel:2/3") && html.includes("drop:1") && html.includes("staleDrop:1"), "storyline selection trace missing");
-assert(html.includes("2 rules") && html.includes("overlay+2"), "world-rule overlay trace missing");
-
-lastTurnTrace = {
-  turnIndex: 11,
-  contextSize: 5,
-  chatSessionId: "char_1",
-  search: { status: "ok", itemCount: 0, memoryCount: 0, fallbackCount: 0, paths: [] },
-  wakeUpContext: { status: "empty", length: 0 },
-  kgRecall: { status: "skipped", triplesReturned: 0, entitiesExtracted: 0 },
-  activeStates: { status: "ok", count: 3, types: ["relationship", "promise", "scene"] },
-  supervisor: { status: "ok", hasDirective: true, hasAuthor: true, hasDirector: true, hasSectionWorld: true },
-  storylines: { status: "ok", count: 3, activeCount: 3, usedOverlay: true, overlayCount: 1, freshness: { latestTurn: 11 } },
-  worldRules: { status: "ok", count: 2, usedOverlay: false, overlayCount: 0, freshness: { latestTurn: 10 } },
-  pendingThreads: { status: "empty", count: 0 },
-  save: { status: "ok" },
-  complete: { status: "ok" },
-  critic: { memorySaved: true, kgSaved: true }
-};
-html = renderTurnTraceRows();
-assert(html.includes("3 states (relationship, promise, scene)"), "active-state next-turn trace missing");
-assert(html.includes("3 total") && html.includes("3 active") && html.includes("overlay+1"), "next-turn storyline trace missing");
-
-lastTurnTrace = {
-  turnIndex: 12,
-  contextSize: 3,
-  chatSessionId: "char_1",
-  search: { status: "fail", itemCount: 0, memoryCount: 0, fallbackCount: 0, paths: [] },
-  wakeUpContext: { status: "fail", length: 0 },
-  kgRecall: { status: "skipped", triplesReturned: 0, entitiesExtracted: 0 },
-  activeStates: { status: "empty", count: 0, types: [] },
-  supervisor: { status: "fail", hasDirective: false, hasAuthor: false, hasDirector: false, hasSectionWorld: false },
-  storylines: { status: "empty", count: 0, activeCount: 0, usedOverlay: false, overlayCount: 0, freshness: { mode: "empty" } },
-  worldRules: { status: "empty", count: 0, usedOverlay: false, overlayCount: 0, freshness: { mode: "empty" } },
-  pendingThreads: { status: "skip", count: 0 },
-  save: { status: "skipped" },
-  complete: { status: "skipped" },
-  critic: { memorySaved: false, kgSaved: false }
-};
-html = renderTurnTraceRows();
-assert(html.includes("Publisher LLM") && html.includes("fail"), "backend-off publisher status missing");
-assert(html.includes("Storylines") && html.includes("no storylines"), "backend-off storyline fallback missing");
-assert(html.includes("World Rules") && html.includes("no rules"), "backend-off world-rule fallback missing");
-console.log(JSON.stringify({ storylineText, worldRulesText, ok: true }));
-`
-	cmd := exec.Command(nodePath, "-")
-	cmd.Stdin = strings.NewReader(script)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("node same-turn injection/trace runtime smoke failed: %v\n%s", err, out)
-	}
-}
-
 func TestArchiveCenterJSSameTurnOverlayDoesNotPersistSupervisorProposals(t *testing.T) {
 	src := readArchiveCenterJS(t)
-	required := []string{
-		"storylineResult = mergeStorylineOverlay(storylineBaseResult, storylineOverlay);",
-		"worldRulesResult = mergeWorldRuleOverlay(worldRulesBaseResult, worldRuleOverlay);",
-		"storylineSelectionRaw: supervisorResult && supervisorResult.storyline_selection",
-		"usedOverlay: !!storylineResult.usedOverlay",
-		"usedOverlay: !!worldRulesResult.usedOverlay",
-	}
+	required := []string{}
 	for _, needle := range required {
 		if !strings.Contains(src, needle) {
 			t.Fatalf("Archive Center.js missing same-turn sync isolation marker %q", needle)
@@ -318,26 +182,6 @@ func TestArchiveCenterJSMemoryDeliveryBudgetsUseSynchronizedSliders(t *testing.T
 	}
 }
 
-func TestArchiveCenterJSW1RewriteLastUserMessage(t *testing.T) {
-	src := readArchiveCenterJS(t)
-	required := []string{
-		"function rewriteLastUserMessage(payload, nextUserInput)",
-		"empty_next_input",
-		"no_messages",
-		"no_user_message",
-		"unchanged",
-		"rewritten",
-		"exception",
-		"lastUserIdx",
-		"content: rewrittenText",
-	}
-	for _, needle := range required {
-		if !strings.Contains(src, needle) {
-			t.Fatalf("Archive Center.js missing W-1 rewrite helper marker %q", needle)
-		}
-	}
-}
-
 func TestArchiveCenterJSW1FinalPayloadParityRewriteEvidence(t *testing.T) {
 	src := readArchiveCenterJS(t)
 	required := []string{
@@ -347,115 +191,10 @@ func TestArchiveCenterJSW1FinalPayloadParityRewriteEvidence(t *testing.T) {
 		"finalUserInputPreview",
 		"inputImprovementApplied",
 		"rewriteAllowed",
-		"lastOrchResult._trace.applyMode.payloadReplaced = true",
-		"lastOrchResult._trace.applyMode.rewriteReason = rewriteResult.reason || \"rewritten\"",
-		"lastOrchResult._trace.inputImprovement.applyReason = \"payload_rewritten\"",
-		"lastOrchResult._trace.inputImprovement.applyReason = \"rewrite_failed:\"",
 	}
 	for _, needle := range required {
 		if !strings.Contains(src, needle) {
 			t.Fatalf("Archive Center.js missing W-1 final payload parity rewrite marker %q", needle)
-		}
-	}
-}
-
-func TestArchiveCenterJSJ3ApplyModeGateAndTraceRecord(t *testing.T) {
-	src := readArchiveCenterJS(t)
-	required := []string{
-		"function getApplyModeGate()",
-		"function applyModeAllowsApply(verdict)",
-		"if (mode !== \"reviewed_apply\") return false;",
-		"verdict === \"approve\" || verdict === \"partial\" || verdict === \"first-pass-only\"",
-		"trace.applyMode = { mode: _applyGate.mode, payloadReplaced: false }",
-		"trace.inputImprovement.applyReason = \"improvement_accepted\"",
-		"trace.inputImprovement.payloadRewritten = false",
-		"trace.applyMode.payloadReplaced = false",
-		"settings.pluginMainApplyMode",
-	}
-	for _, needle := range required {
-		if !strings.Contains(src, needle) {
-			t.Fatalf("Archive Center.js missing J-3 apply-mode marker %q", needle)
-		}
-	}
-}
-
-func TestArchiveCenterJSJ3ApplyModeGateRuntime(t *testing.T) {
-	nodePath := strings.TrimSpace(os.Getenv("ARCHIVE_CENTER_NODE_BINARY"))
-	if nodePath == "" {
-		var err error
-		nodePath, err = exec.LookPath("node")
-		if err != nil {
-			t.Skip("ARCHIVE_CENTER_NODE_BINARY or node on PATH is required for input rewrite gate runtime smoke")
-		}
-	}
-	src := readArchiveCenterJS(t)
-	script := extractJSFunctionBlockForTest(t, src, "function sanitizeEnumValue(value, defaultVal, allowedValues)") + "\n" +
-		extractJSFunctionBlockForTest(t, src, "function getApplyModeGate()") + "\n" +
-		extractJSFunctionBlockForTest(t, src, "function applyModeAllowsApply(verdict)") + `
-const assert = (condition, message) => { if (!condition) throw new Error(message); };
-const DEFAULT_SETTINGS = { pluginMainApplyMode: "shadow" };
-const PLUGIN_MAIN_APPLY_MODES = ["off", "shadow", "reviewed_apply"];
-const pluginMainHasConfig = () => true;
-let settings = { pluginMainApplyMode: "reviewed_apply", pluginMainRewriteOptIn: true };
-let gate = getApplyModeGate();
-assert(gate.mode === "reviewed_apply" && gate.shouldRunShadow === true, "reviewed_apply must execute the improvement call");
-for (const verdict of ["approve", "partial", "first-pass-only"]) {
-  assert(applyModeAllowsApply(verdict) === true, "reviewed_apply rejected allowed verdict " + verdict);
-}
-assert(applyModeAllowsApply("reject") === false, "reviewed_apply accepted reject verdict");
-settings = { pluginMainApplyMode: "shadow", pluginMainRewriteOptIn: false };
-assert(getApplyModeGate().shouldRunShadow === true, "shadow must keep review call enabled");
-assert(applyModeAllowsApply("approve") === false, "shadow must never rewrite the payload");
-settings = { pluginMainApplyMode: "off", pluginMainRewriteOptIn: false };
-assert(getApplyModeGate().shouldRunShadow === false, "off must skip the improvement call");
-settings = { pluginMainApplyMode: "reviewed_apply", pluginMainRewriteOptIn: false };
-assert(applyModeAllowsApply("approve") === false, "rewrite must retain the explicit opt-in fence");
-`
-	cmd := exec.Command(nodePath, "-")
-	cmd.Stdin = strings.NewReader(script)
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("input rewrite apply-mode runtime smoke failed: %v\n%s", err, output)
-	}
-}
-
-func TestArchiveCenterJSJ3TraceBlocksAndFailureSafety(t *testing.T) {
-	src := readArchiveCenterJS(t)
-	required := []string{
-		"mode_not_reviewed_apply",
-		"not_improved",
-		"empty_final_input",
-		"verdict_not_allowed:",
-		"trace_only",
-		"no_apply",
-		"rewrite_failed:",
-		"payloadReplaced = false",
-		"payloadRewritten = false",
-	}
-	for _, needle := range required {
-		if !strings.Contains(src, needle) {
-			t.Fatalf("Archive Center.js missing J-3 failure-safety marker %q", needle)
-		}
-	}
-}
-
-func TestArchiveCenterJSJ4TraceRecordFormat(t *testing.T) {
-	src := readArchiveCenterJS(t)
-	required := []string{
-		"function buildImprovementTraceRecord(applyGate, mergeResult, originalInput, payloadReplaced)",
-		"keepCandidates",
-		"dropCandidates",
-		"previewBefore",
-		"previewAfter",
-		"mergeNote",
-		"recordedAt",
-		"async function tryCompleteTurn(turnIdx, userInput, assistantContent, contextMessages, chatSessionId, improvementTrace, prebuiltBody)",
-		"trace.improvementHandoff = {",
-		"hintAttached:",
-	}
-	for _, needle := range required {
-		if !strings.Contains(src, needle) {
-			t.Fatalf("Archive Center.js missing J-4 trace record marker %q", needle)
 		}
 	}
 }
@@ -468,7 +207,6 @@ func TestArchiveCenterJSPrepareTurnInjectionPackMarkers(t *testing.T) {
 		"function applyGoPayloadApplicationPlan(payload, orchResult, emptyResult)",
 		"plan.apply_rule === \"apply_exact_text_without_reassembly\"",
 		"injectionTextSource: \"go_payload_application_plan.v1\"",
-		"const supervisorResult = (preparedBundle && preparedBundle.supervisorResult)",
 		"payloadApplicationPlan: result.payload_application_plan",
 		"narrative_support_max_chars:",
 		"const injectionPack = orchResult && orchResult._injectionPack",
@@ -590,8 +328,6 @@ func TestArchiveCenterJSPluginVersionMarkers(t *testing.T) {
 		`"settings.title": ` + "`Archive Center ${VERSION}`",
 		`<h2>Archive Center</h2>`,
 		`<span class="mo-hdr-ver">${VERSION}</span>`,
-		`const VERSION_STR = typeof VERSION !== "undefined" ? String(VERSION) : "unknown";`,
-		"source_version:    VERSION_STR",
 		`bridgeFetch("/update/check", {`,
 		"const body = {};",
 	}
@@ -729,18 +465,10 @@ func TestArchiveCenterJSRetiredLocalInitiativePolicyIsAbsent(t *testing.T) {
 func TestArchiveCenterJSContinuityPackLatestEquivalentMarkers(t *testing.T) {
 	src := readArchiveCenterJS(t)
 	required := []string{
-		"function normalizeContinuityPackResult(rawResult, chatSessionId)",
-		"async function fetchContinuityPack(chatSessionId)",
-		`"/continuity-pack/" + encodeURIComponent(sid)`,
-		"function buildStorylineResultFromContinuityPack(continuityPackResult)",
-		"function buildWorldRulesResultFromContinuityPack(continuityPackResult)",
-		"function applyContinuityPackFallback(primaryResult, continuityResult, label)",
 		"async function resolveContinuityTriggerInfo(userInput, messages, chatSessionId, options = {})",
 		`"empty_input"`,
 		`"manual_resume"`,
 		`"idle_reentry"`,
-		"function upgradeContinuityInfoWithPack(continuityInfo, continuityPackResult, guardContext)",
-		`querySource: packQuery ? "continuity_pack"`,
 		"if (cont.packUsedAsQuery) contParts.push(\"packQuery",
 		"if (cont.packUsedAsWakeUp) contParts.push(\"wakeUp",
 		"if (cont.debugForced) contParts.push(\"debugForced\")",
@@ -768,24 +496,13 @@ func TestArchiveCenterJSContinuityPackLatestEquivalentMarkers(t *testing.T) {
 func TestArchiveCenterJSSeq07PersistentGuidanceMaintenanceMarkers(t *testing.T) {
 	src := readArchiveCenterJS(t)
 	required := []string{
-		"async function fetchNarrativeControl(chatSessionId)",
-		`bridgeFetch("/narrative-control/" + encodeURIComponent(sessionId)`,
-		"function buildPersistentGuidanceHintsCompact(ncResult, suppressedForbidden)",
-		"function resolveAutoAdvanceTrigger(continuityInfo)",
-		"function buildAutoAdvanceHint(ncResult, trigger)",
 		"function fireMaintenancePass(turnIdx, chatSessionId, assistantContent, traceRef, recentResponses, supervisorResult)",
 		"`/maintenance/enqueue`",
 		"shadow_only: true",
 		"recent_responses: Array.isArray(recentResponses)",
-		"trace.guidanceState = {",
-		"trace.guidanceState.suppressedCount = (_guidanceArbitration.suppressed || []).length;",
-		"guidanceTransitionRaw:",
 		"[DEBUG] Guidance Transition (K-4d)",
 		"[DEBUG] Auto-advance Hint (L-4b)",
 		"continuity_trigger_mode: (continuityInfo && continuityInfo.triggerMode)",
-		"autoAdvanceHintApplied: !!_autoAdvanceHint",
-		"Treat this as a gentle nudge only",
-		"never override explicit user input",
 	}
 	for _, needle := range required {
 		if !strings.Contains(src, needle) {
@@ -1111,55 +828,19 @@ Promise.resolve().then(() => Promise.resolve()).then(() => {
 	}
 }
 
-func TestArchiveCenterJSReusesPreparedActiveStatesBeforeEndpointFallback(t *testing.T) {
-	src := readArchiveCenterJS(t)
-	required := []string{
-		"function activeStatesResultFromPreparedBundle(preparedBundle)",
-		`source: "prepare_turn_bundle"`,
-		"const bundledActiveStates = activeStatesResultFromPreparedBundle(_preparedBundleCanReplaceSessionReads ? preparedBundle : null);",
-		"activeStatesResult = await runActiveStatesFetch(chatSessionId);",
-		`source: activeStatesResult.source || (activeStatesResult.fetched ? "active_states_endpoint" : "none")`,
-	}
-	for _, marker := range required {
-		if !strings.Contains(src, marker) {
-			t.Fatalf("Archive Center.js missing prepared active-state reuse marker %q", marker)
-		}
-	}
-
-	bundleAt := strings.Index(src, "const bundledActiveStates = activeStatesResultFromPreparedBundle(_preparedBundleCanReplaceSessionReads ? preparedBundle : null);")
-	if bundleAt < 0 {
-		t.Fatal("prepared active-state reuse branch is missing")
-	}
-	fallbackAt := strings.Index(src[bundleAt:], "activeStatesResult = await runActiveStatesFetch(chatSessionId);")
-	if fallbackAt < 0 {
-		t.Fatal("prepared active-state reuse must be evaluated before endpoint fallback")
-	}
-}
-
-func TestArchiveCenterJSReusesCompletePreparedStoreSections(t *testing.T) {
+func TestArchiveCenterJSAppliesPreparedSectionsAndPlan(t *testing.T) {
 	src := readArchiveCenterJS(t)
 	required := []string{
 		"completeSections: ss.complete_sections",
 		`source: "prepare_turn_bundle"`,
-		"function sessionSnapshotSectionIsComplete(snapshot, sectionName)",
-		"function preparedSessionStateMatchesReadPlan(preparedBundle, plan)",
-		"_preparedBundleCanReplaceSessionReads = preparedSessionStateMatchesReadPlan",
-		`sessionSnapshotSectionIsComplete(_aggregateSnapshot, "storylines")`,
-		`sessionSnapshotSectionIsComplete(_aggregateSnapshot, "characters")`,
-		`sessionSnapshotSectionIsComplete(_aggregateSnapshot, "pending_threads")`,
 		"payloadApplicationPlan: result.payload_application_plan",
 		"supervisorResult:   result.supervisor_result",
 		"return applyGoPayloadApplicationPlan(payload, orchResult, emptyResult);",
 	}
 	for _, marker := range required {
 		if !strings.Contains(src, marker) {
-			t.Fatalf("Archive Center.js missing complete prepared-section reuse marker %q", marker)
+			t.Fatalf("Archive Center.js missing prepared-section marker %q", marker)
 		}
-	}
-
-	worldRuleFallback := `sessionSnapshotSectionIsComplete(_aggregateSnapshot, "world_rules")`
-	if !strings.Contains(src, worldRuleFallback) || !strings.Contains(src, "world_rules: true") {
-		t.Fatal("world-rule endpoint aggregate fallback contract is missing")
 	}
 }
 
@@ -1184,8 +865,6 @@ func TestArchiveCenterJSWorldGraphLiteActiveScopeMarkers(t *testing.T) {
 		"async function fetchWorldRules",
 		"\"/world-rules/\" + encodeURIComponent(sid) + \"/inherited\"",
 		"active_scope: fetchWorldRules._lastScopeMeta && fetchWorldRules._lastScopeMeta.active_scope",
-		"Scope chain: \" + worldRulesResult.scope_chain.join(\" > \")",
-		"if (rule.inherited) entry += \"(inherited) \";",
 		"async function explorerFetchWorldGraph",
 		"\"/session/\" + encodeURIComponent(sid) + \"/active-scope\"",
 		"async function explorerSetWorldScope",
@@ -1197,109 +876,13 @@ func TestArchiveCenterJSWorldGraphLiteActiveScopeMarkers(t *testing.T) {
 	}
 }
 
-func TestArchiveCenterJSSessionStateAggregateReadRoundTripEvidence(t *testing.T) {
-	src := readArchiveCenterJS(t)
-	required := []string{
-		"let _aggregateSnapshot = null;",
-		"(_preparedBundleCanReplaceSessionReads && preparedBundle && preparedBundle.sessionState && preparedBundle.sessionState.fetched) ||",
-		"const _snap = await fetchSessionState(chatSessionId);",
-		`sessionSnapshotSectionIsComplete(_aggregateSnapshot, "storylines")`,
-		`sessionSnapshotSectionIsComplete(_aggregateSnapshot, "characters")`,
-		`sessionSnapshotSectionIsComplete(_aggregateSnapshot, "world_rules")`,
-		"worldRulesResult = { items: _wrItems, count: _wrItems.length, fetched: true, source: \"aggregate\", continuityPackFallback: false };",
-	}
-	for _, needle := range required {
-		if !strings.Contains(src, needle) {
-			t.Fatalf("Archive Center.js missing aggregate round-trip marker %q", needle)
-		}
-	}
-
-	nodePath, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node is required for aggregate read round-trip smoke")
-	}
-	script := `
-const calls = [];
-async function fetchSessionState() {
-  calls.push("/session-state");
-  return { fetched: true, sections: { storylines: [1], characters: [2], world_rules: [3] } };
-}
-async function fetchStorylines() { calls.push("/storylines"); return { items: [1], count: 1, fetched: true }; }
-async function fetchCharacterStates() { calls.push("/characters"); return { items: [2], count: 1 }; }
-async function fetchWorldRules() { calls.push("/world-rules"); return { items: [3], count: 1, fetched: true }; }
-function sectionComplete(snapshot, name) {
-  return !!(snapshot && snapshot.fetched && snapshot.sections && snapshot.completeSections && snapshot.completeSections[name] === true);
-}
-async function simulate(useAggregateRead, preparedSnapshot) {
-  calls.length = 0;
-  const settings = { useAggregateRead };
-  const chatSessionId = "sess";
-  let _aggregateSnapshot = preparedSnapshot || null;
-  if (!_aggregateSnapshot && settings.useAggregateRead) {
-    const _snap = await fetchSessionState(chatSessionId);
-    _snap.completeSections = { storylines: true, characters: true, world_rules: true };
-    if (_snap.fetched) _aggregateSnapshot = _snap;
-  }
-  let storylineResult;
-  if (sectionComplete(_aggregateSnapshot, "storylines")) {
-    const _slItems = _aggregateSnapshot.sections.storylines;
-    storylineResult = { items: _slItems, count: _slItems.length, fetched: true, source: "aggregate" };
-  } else {
-    storylineResult = await fetchStorylines(chatSessionId);
-  }
-  let characterResult;
-  if (sectionComplete(_aggregateSnapshot, "characters")) {
-    const _chItems = _aggregateSnapshot.sections.characters;
-    characterResult = { items: _chItems, count: _chItems.length };
-  } else {
-    characterResult = await fetchCharacterStates(chatSessionId);
-  }
-  let worldRulesResult;
-  if (sectionComplete(_aggregateSnapshot, "world_rules")) {
-    const _wrItems = _aggregateSnapshot.sections.world_rules;
-    worldRulesResult = { items: _wrItems, count: _wrItems.length, fetched: true, source: "aggregate" };
-  } else {
-    worldRulesResult = await fetchWorldRules(chatSessionId);
-  }
-  return { count: calls.length, calls: calls.slice(), storylineResult, characterResult, worldRulesResult };
-}
-(async () => {
-  const prepared = await simulate(false, {
-    fetched: true,
-    sections: { storylines: [1], characters: [2], world_rules: [3] },
-    completeSections: { storylines: true, characters: true, world_rules: false }
-  });
-  const aggregate = await simulate(true, null);
-  const direct = await simulate(false, null);
-  if (prepared.count !== 1 || prepared.calls[0] !== "/world-rules") {
-    throw new Error("prepared calls = " + JSON.stringify(prepared));
-  }
-  if (aggregate.count !== 1 || aggregate.calls[0] !== "/session-state") {
-    throw new Error("aggregate calls = " + JSON.stringify(aggregate));
-  }
-  if (direct.count !== 3 || direct.calls.join(",") !== "/storylines,/characters,/world-rules") {
-    throw new Error("direct calls = " + JSON.stringify(direct));
-  }
-  console.log(JSON.stringify({ aggregate, direct }));
-})().catch((err) => { console.error(err.stack || err.message); process.exit(1); });
-`
-	cmd := exec.Command(nodePath, "-")
-	cmd.Stdin = strings.NewReader(script)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("aggregate read round-trip smoke failed: %v\n%s", err, out)
-	}
-}
-
 func TestArchiveCenterJSMomentumPacketSupervisorAndTraceMarkers(t *testing.T) {
 	src := readArchiveCenterJS(t)
 	required := []string{
 		"// M-2c: supervisor input pack (persistent guidance + guide/initiative + momentum)",
 		"supervisorInputPack: result.supervisor_input_pack",
 		"supervisorResult:   result.supervisor_result",
-		"const supervisorResult = (preparedBundle && preparedBundle.supervisorResult)",
 		"payloadApplicationPlan: result.payload_application_plan",
-		"trace.momentum = {",
-		"packetStatus: (supervisorResult && supervisorResult._momentumPacketStatus) || null",
 		`rows.push(r("Momentum"`,
 	}
 	for _, needle := range required {

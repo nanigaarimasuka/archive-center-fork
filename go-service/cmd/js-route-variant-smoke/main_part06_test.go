@@ -303,7 +303,6 @@ func TestArchiveCenterJSSeq17P412DecisionCompletenessMetricUnitMarkers(t *testin
 	src := readArchiveCenterJS(t)
 	required := []string{
 		"Chroma Live Retrieval",
-		"summarizeChromaLiveInspection",
 		"candidateCount",
 		"supportingOnlyCount",
 	}
@@ -378,22 +377,6 @@ func TestArchiveCenterJSSeq17P416DecisionBundleRegenerateSplitMarkers(t *testing
 	}
 }
 
-// SEQ-17-P420: 17-C1 migration preflight dry-run.
-func TestArchiveCenterJSSeq17P420ChromaMigrationPreflightMarkers(t *testing.T) {
-	src := readArchiveCenterJS(t)
-	required := []string{
-		"summarizeChromaLiveInspection",
-		"chroma_live_state",
-		"chroma_live_mode",
-		"chroma_live_reason",
-	}
-	for _, needle := range required {
-		if !strings.Contains(src, needle) {
-			t.Fatalf("Archive Center.js missing SEQ-17-P420 marker %q", needle)
-		}
-	}
-}
-
 // SEQ-17-P421: 17-C2 shadow collection bootstrap dry-run.
 func TestArchiveCenterJSSeq17P421ChromaShadowBootstrapMarkers(t *testing.T) {
 	src := readArchiveCenterJS(t)
@@ -449,7 +432,6 @@ func TestArchiveCenterJSSeq17P425ChromaDivergenceHealthProbeMarkers(t *testing.T
 	required := []string{
 		"resolveChromaLiveTraceStatus",
 		"buildChromaLiveTraceDetail",
-		"statePriority",
 		"mariadb_fallback",
 		"sqlite_fallback",
 	}

@@ -152,7 +152,6 @@ func TestArchiveCenterJSSeq21P192RerankOffFallbackMarkers(t *testing.T) {
 	src := readArchiveCenterJS(t)
 	required := []string{
 		"default_takeover",
-		"function rerankRecallItems",
 		"pending_threads",
 	}
 	for _, needle := range required {

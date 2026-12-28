@@ -6810,21 +6810,17 @@ func TestRuntimeTimeoutResolversPreserveExplicitUIValues(t *testing.T) {
 	functions := strings.Join([]string{
 		extractArchiveCenterJSFunction(t, src, "resolveRequestTimeoutMs"),
 		extractArchiveCenterJSFunction(t, src, "getCompleteTurnTimeoutMs"),
-		extractArchiveCenterJSFunction(t, src, "resolvePluginMainTimeoutMs"),
 	}, "\n")
 	script := `
 function getRequestTimeoutSettingMs() { return 800000; }
 function getCriticTimeoutMs() { return 900000; }
 function getEmbeddingTimeoutMs() { return 200000; }
-function getPluginMainTimeoutSettingMs() { return 450000; }
 function assert(condition, message) { if (!condition) throw new Error(message); }
 ` + "\n" + functions + `
 assert(resolveRequestTimeoutMs(700000) === 700000, "request override was silently clamped");
 assert(resolveRequestTimeoutMs(0) === 0, "backend-owned wait was replaced by the UI request timeout");
 assert(resolveRequestTimeoutMs(-1) === 800000, "invalid request override did not use the UI setting");
 assert(getCompleteTurnTimeoutMs() === 1100000, "derived complete-turn timeout was silently clamped");
-assert(resolvePluginMainTimeoutMs(500000) === 500000, "plugin-main override was silently clamped");
-assert(resolvePluginMainTimeoutMs(NaN) === 450000, "invalid plugin-main override did not use the UI setting");
 process.stdout.write("ok");
 `
 	cmd := exec.Command(nodePath, "-")

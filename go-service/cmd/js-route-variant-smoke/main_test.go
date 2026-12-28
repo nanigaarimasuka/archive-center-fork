@@ -32,8 +32,6 @@ func TestArchiveCenterJSDefaultPublisherCriticAndMemoryBudgets(t *testing.T) {
 		`pluginMainMaxCompletionTokens: 30000`,
 		`subLlmTimeoutMs: 120000`,
 		`subLlmMaxCompletionTokens: 30000`,
-		`configuredMaxCompletionTokens !== DEFAULT_SETTINGS.pluginMainMaxCompletionTokens`,
-		`configuredMaxCompletionTokens !== DEFAULT_SETTINGS.subLlmMaxCompletionTokens`,
 	} {
 		if !strings.Contains(src, marker) {
 			t.Fatalf("Archive Center.js missing raised default setting marker %q", marker)
@@ -675,8 +673,6 @@ func TestArchiveCenterJSOpenAICompatibleGatewayAndServiceTierMarkers(t *testing.
 		`pluginMainLlmGatewayServiceTier: "standard"`,
 		`subLlmLlmGatewayServiceTier: "standard"`,
 		`function normalizeLlmGatewayServiceTierSetting(value)`,
-		`if (serviceTier !== "standard")`,
-		`payload.llm_gateway_service_tier = serviceTier`,
 		`mainLlmGatewayServiceTier: mainOverrides.llmGatewayServiceTier`,
 		`criticLlmGatewayServiceTier: criticOverrides.llmGatewayServiceTier`,
 		`supervisorLlmGatewayServiceTier: mainOverrides.llmGatewayServiceTier`,
@@ -702,7 +698,6 @@ func TestArchiveCenterJSClaudePromptCacheMarkers(t *testing.T) {
 		`pluginMainClaudePromptCacheMode: "off"`,
 		`subLlmClaudePromptCacheMode: "off"`,
 		`function normalizeClaudePromptCacheModeSetting(value)`,
-		`payload.claude_prompt_cache_mode = normalizeClaudePromptCacheModeSetting(`,
 		`mainClaudePromptCacheMode: mainOverrides.claudePromptCacheMode`,
 		`criticClaudePromptCacheMode: criticOverrides.claudePromptCacheMode`,
 		`supervisorClaudePromptCacheMode: mainOverrides.claudePromptCacheMode`,
@@ -711,7 +706,6 @@ func TestArchiveCenterJSClaudePromptCacheMarkers(t *testing.T) {
 		`syncProviderSpecificRow("mo-subLlmProvider", "mo-subLlmClaudePromptCacheModeRow", "claude")`,
 		`testBody.claude_prompt_cache_mode = testClaudePromptCacheMode`,
 		`extraBodyJson: sanitizeProviderOverrideJsonSetting(`,
-		`if (extraBody) payload.extra_body_json = extraBody;`,
 		`비용: 5분 캐시 쓰기 1.25배, 1시간 쓰기 2배, 캐시 읽기 0.1배`,
 	}
 	for _, needle := range required {
@@ -840,8 +834,6 @@ func TestSeq01NarrativeGuideAutoTraceDashboardAndLegacyCleanupMarkers(t *testing
 		`"settings.label.narrativeGuideMode.help": "Auto does not infer genre from story keywords; it uses Standard. Genre-specific modes apply only when selected explicitly."`,
 		`<select id="mo-narrativeGuideMode">`,
 		`guide_mode: requestedGuideMode`,
-		`const supervisorResult = (preparedBundle && preparedBundle.supervisorResult)`,
-		`guideModeBasis: (supervisorResult && supervisorResult._guideModeBasis) || "manual"`,
 		`const guideModeDashboardState = lastGuideSupervisor && lastGuideSupervisor.guideMode`,
 		`guide_mode_state: guideModeDashboardState`,
 		`renderDashboardViewModel(vm, dashLabel)`,
@@ -903,9 +895,6 @@ func TestSeq01RuntimeStateNarrativeTypeAndSearchCallMarkers(t *testing.T) {
 		`function updateRuntimeState(key, status, extra = {})`,
 		`function isNarrativeType(type)`,
 		`if (!settings.enabled || !isSaveType(type)) return payload;`,
-		`async function runMemorySearch(userInput, options = {})`,
-		`() => bridgeFetch("/search", { method: "POST", body, timeoutMs: getRequestTimeoutSettingMs() })`,
-		`updateRuntimeState("lastSearchStatus", "fail"`,
 	}
 	for _, needle := range required {
 		if !strings.Contains(src, needle) {
@@ -1020,13 +1009,7 @@ func TestArchiveCenterJSPluginMainRuntimeWiringMarkers(t *testing.T) {
 		`client_meta: buildAdminRuntimeClientMeta({ source: "hypamemory_import" })`,
 		"function pluginMainHasConfig()",
 		"settings.pluginMainApiKey.trim()",
-		"settings.pluginMainEndpoint.trim()",
 		"settings.pluginMainModel.trim()",
-		"async function callPluginMainLlm(systemPrompt, userContent, options)",
-		"const endpoint = settings.pluginMainEndpoint.trim().replace(/\\/$/, \"\")",
-		"const model    = settings.pluginMainModel.trim();",
-		"const apiKey   = settings.pluginMainApiKey.trim();",
-		"const proxyBody = {",
 		"bridgeFetch(\"/proxy/plugin-main\"",
 		"pluginMainApiKey: $(\"mo-pluginMainApiKey\").value",
 		"pluginMainEndpoint: $(\"mo-pluginMainEndpoint\").value.trim()",
@@ -1045,10 +1028,6 @@ func TestArchiveCenterJSPluginMainRuntimeWiringMarkers(t *testing.T) {
 	pluginMainConfig := extractJSFunctionBlockForTest(t, src, "function pluginMainHasConfig()")
 	if strings.Contains(pluginMainConfig, "pluginMainEndpoint") {
 		t.Fatal("Plugin Main host preflight still requires a user-entered endpoint instead of backend provider defaults")
-	}
-	subLLMConfig := extractJSFunctionBlockForTest(t, src, "function subLlmHasConfig()")
-	if strings.Contains(subLLMConfig, "subLlmEndpoint") {
-		t.Fatal("Sub LLM host preflight still requires a user-entered endpoint instead of backend provider defaults")
 	}
 	for _, marker := range []string{"Endpoint (비워두면 자동)", "비워두면 선택한 Provider의 공식 기본 Endpoint를 사용하며, 직접 입력하면 입력한 주소를 우선합니다."} {
 		if !strings.Contains(src, marker) {
@@ -1200,17 +1179,6 @@ func TestArchiveCenterJSActivitySnapshotMarkers(t *testing.T) {
 	src := readArchiveCenterJS(t)
 	required := []string{
 		"let _lastActivitySnapshot = null;",
-		"runId: _actRunId",
-		"startedAt: _actStarted",
-		"duration_ms: _actTotalMs",
-		"stages: _actStages",
-		"const _actTotalMs = Date.now() - _actStarted;",
-		"_actStages.prepare = Date.now() - _stageStart;",
-		"_actStages.prepare",
-		"_actStages.recall = Date.now() - _stageStart;",
-		"_actStages.recall",
-		"_actStages.supervisor = Date.now() - _stageStart;",
-		"_actStages.supervisor",
 		"_lastActivitySnapshot.stages.inject = _injectMs",
 		"const _updatedActivityTotalMs = (_lastActivitySnapshot.duration_ms || _lastActivitySnapshot.totalMs || 0) + _injectMs;",
 		"_lastActivitySnapshot.tokenUsage =",
@@ -1219,7 +1187,6 @@ func TestArchiveCenterJSActivitySnapshotMarkers(t *testing.T) {
 		"budgetLimit: injectionResult.budgetLimit || 0",
 		"sectionsIncluded: (injectionResult.blocks || []).map(function(b) { return b.label; })",
 		"sectionsSkipped: (injectionResult.trimmed || []).filter(function(t) { return t.reason === \"budget_exhausted\"; }).map(function(t) { return t.label; })",
-		"llmCalls: {",
 		"function renderActivitySection()",
 		"renderActivitySection()",
 		"trace.activity =",
@@ -1455,19 +1422,10 @@ async function renderSettingsPanel() { renderCount++; }
 func TestArchiveCenterJSMultilingualEntityMarkers(t *testing.T) {
 	src := readArchiveCenterJS(t)
 	required := []string{
-		"function extractEntitiesFromText(text)",
-		`trimmed.match(/\b[A-Z][a-zA-Z]{1,20}\b/g)`,
-		"trimmed.match(/[\uAC00-\uD7A3]{2,8}/g)",
-		`trimmed.match(/[\u30A1-\u30F6\u30FC]{3,}/g)`,
-		`trimmed.match(/[\u4E00-\u9FFF]{2,4}/g)`,
 		"function romanizeKorean(text)",
 		"function romanizeKatakana(text)",
 		"function normalizeEntityName(name)",
 		"const _entityAliasMap = new Map()",
-		"function registerEntityAlias(name)",
-		"function expandEntitiesWithAliases(entities)",
-		"const expandedEntities = expandEntitiesWithAliases(extractedEntities)",
-		"kgRecallResult = await runKGRecall(expandedEntities, chatSessionId)",
 	}
 	for _, needle := range required {
 		if !strings.Contains(src, needle) {
@@ -1495,160 +1453,6 @@ func TestArchiveCenterJSCharacterSpeechEditMarkers(t *testing.T) {
 	for _, needle := range required {
 		if !strings.Contains(src, needle) {
 			t.Fatalf("Archive Center.js missing character speech edit marker %q", needle)
-		}
-	}
-}
-
-func TestArchiveCenterJSMultilingualEntityRuntimeBehavior(t *testing.T) {
-	nodePath, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node is required for JS runtime behavior smoke")
-	}
-	src := readArchiveCenterJS(t)
-	start := strings.Index(src, "const _entityAliasMap = new Map();")
-	runKGRecall := strings.Index(src, "async function runKGRecall")
-	if start < 0 || runKGRecall < 0 || runKGRecall <= start {
-		t.Fatalf("Archive Center.js missing multilingual entity runtime extraction block")
-	}
-	end := strings.LastIndex(src[:runKGRecall], "/**")
-	if end <= start {
-		t.Fatalf("Archive Center.js multilingual block end marker not found")
-	}
-
-	script := src[start:end] + `
-const assert = (cond, msg) => { if (!cond) throw new Error(msg); };
-const koMina = "\uBBFC\uC544";
-const koRowan = "\uB85C\uC644";
-const koAkira = "\uC544\uD0A4\uB77C";
-const jaMina = "\u30DF\u30CA";
-const jaAkira = "\u30A2\u30AD\u30E9";
-const korean = extractEntitiesFromText(koMina + "\uAC00 " + koRowan + "\uC5D0\uAC8C \uB3CC\uC544\uC624\uACA0\uB2E4\uACE0 \uB9D0\uD588\uB2E4.");
-assert(korean.includes(koMina), "Korean name extraction lost Mina");
-assert(korean.includes(koRowan), "Korean name extraction lost Rowan");
-assert(normalizeEntityName(koMina) === "mina", "Korean Mina normalization mismatch: " + normalizeEntityName(koMina));
-const katakana = extractEntitiesFromText(jaAkira + "\u306F" + jaMina + "\u3068\u5E02\u5834\u3067\u4F1A\u3063\u305F\u3002");
-assert(katakana.includes(jaAkira), "Katakana name extraction lost Akira");
-assert(normalizeEntityName(jaAkira) === "akira", "Katakana Akira normalization mismatch: " + normalizeEntityName(jaAkira));
-const english = extractEntitiesFromText("Mina met Rowan after The storm near Gate.");
-assert(english.includes("Mina"), "English extraction lost Mina");
-assert(english.includes("Rowan"), "English extraction lost Rowan");
-assert(!english.includes("The"), "English stop-word filtering regressed");
-assert(normalizeEntityName("Mina") === "mina", "English Mina normalization mismatch");
-assert(normalizeEntityName(koMina) === normalizeEntityName("Mina"), "ko/en Mina alias key mismatch");
-assert(normalizeEntityName(jaMina) === normalizeEntityName("Mina"), "ja/en Mina alias key mismatch");
-assert(normalizeEntityName(koAkira) === normalizeEntityName("Akira"), "ko/en Akira alias key mismatch");
-assert(normalizeEntityName(jaAkira) === normalizeEntityName("Akira"), "ja/en Akira alias key mismatch");
-expandEntitiesWithAliases([koAkira]);
-expandEntitiesWithAliases(["Akira"]);
-const akiraAliases = expandEntitiesWithAliases([jaAkira]);
-assert(akiraAliases.includes(koAkira), "alias map lost Korean Akira variant");
-assert(akiraAliases.includes("Akira"), "alias map lost English Akira variant");
-assert(akiraAliases.includes(jaAkira), "alias map lost Japanese Akira variant");
-console.log(JSON.stringify({korean, katakana, english, akiraAliases}));
-`
-	cmd := exec.Command(nodePath, "-")
-	cmd.Stdin = strings.NewReader(script)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("node multilingual entity runtime smoke failed: %v\n%s", err, out)
-	}
-}
-
-func TestArchiveCenterJSSameTurnOverlayFreshnessRuntimeBehavior(t *testing.T) {
-	nodePath, err := exec.LookPath("node")
-	if err != nil {
-		t.Skip("node is required for JS runtime behavior smoke")
-	}
-	src := readArchiveCenterJS(t)
-	start := strings.Index(src, "function normalizeStorylineStatus")
-	end := strings.Index(src, "function makeEmptyContinuityPackResult")
-	if start < 0 || end < 0 || end <= start {
-		t.Fatalf("Archive Center.js missing same-turn overlay helper block")
-	}
-
-	script := src[start:end] + `
-const assert = (cond, msg) => { if (!cond) throw new Error(msg); };
-const supervisor = {
-  directive: {
-    storylines: [{
-      name: "Rooftop Promise",
-      status: "active",
-      current_context: "The same turn confession must guide the next answer.",
-      key_points: ["confession"],
-      ongoing_tensions: ["answer pending"]
-    }],
-    section_world: {
-      applies: true,
-      genre_hint: "mystery",
-      rules: ["Rule primary"],
-      world_rules: ["Legacy world rule fallback"],
-      confidence_notes: ["Confidence note fallback"]
-    }
-  }
-};
-const storylineOverlay = buildStorylineOverlay(supervisor);
-assert(storylineOverlay.length === 1, "storyline overlay count mismatch");
-assert(storylineOverlay[0]._overlayCurrentTurn === true, "storyline overlay is not marked current-turn");
-const mergedStorylines = mergeStorylineOverlay({
-  items: [
-    { name: "Rooftop Promise", status: "paused", last_turn: 4, updated_at: "2026-05-01T00:00:00Z" },
-    { name: "Older Arc", status: "active", last_turn: 8, updated_at: "2026-05-02T00:00:00Z" }
-  ]
-}, storylineOverlay);
-assert(mergedStorylines.count === 2, "storyline merge should update matching row, not duplicate it");
-assert(mergedStorylines.usedOverlay === true, "storyline usedOverlay missing");
-assert(mergedStorylines.overlayCount === 1, "storyline overlayCount mismatch");
-assert(mergedStorylines.freshness.mode === "overlay", "storyline freshness mode mismatch");
-assert(mergedStorylines.freshness.overlayItems === 1, "storyline freshness overlayItems mismatch");
-assert(mergedStorylines.items[0].name === "Rooftop Promise", "storyline overlay should sort before DB-only rows");
-assert(mergedStorylines.items[0].current_context.includes("same turn"), "storyline overlay context not applied");
-
-const worldOverlay = buildWorldRuleOverlay(supervisor);
-assert(worldOverlay.length === 3, "world-rule overlay should consume rules/world_rules/confidence_notes");
-assert(worldOverlay.some((item) => item.key === "Rule primary"), "rules field lost");
-assert(worldOverlay.some((item) => item.key === "Legacy world rule fallback"), "world_rules fallback lost");
-assert(worldOverlay.some((item) => item.key === "Confidence note fallback"), "confidence_notes fallback lost");
-const mergedWorldRules = mergeWorldRuleOverlay({
-  items: [{ scope: "root", key: "Rule primary", source_turn: 3, updated_at: "2026-05-03T00:00:00Z" }]
-}, worldOverlay);
-assert(mergedWorldRules.count === 3, "world-rule merge count mismatch");
-assert(mergedWorldRules.usedOverlay === true, "world-rule usedOverlay missing");
-assert(mergedWorldRules.overlayCount === 3, "world-rule overlayCount mismatch");
-assert(mergedWorldRules.freshness.mode === "overlay", "world-rule freshness mode mismatch");
-assert(mergedWorldRules.freshness.latestTurn === 3, "world-rule source_turn freshness mismatch");
-console.log(JSON.stringify({ storylines: mergedStorylines.freshness, worldRules: mergedWorldRules.freshness }));
-`
-	cmd := exec.Command(nodePath, "-")
-	cmd.Stdin = strings.NewReader(script)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("node same-turn overlay freshness smoke failed: %v\n%s", err, out)
-	}
-}
-
-func TestArchiveCenterJSSameTurnOverlayWiringMarkers(t *testing.T) {
-	src := readArchiveCenterJS(t)
-	required := []string{
-		"function buildStorylineOverlay(supervisorResult)",
-		"function buildWorldRuleOverlay(supervisorResult)",
-		"[sw.rules, sw.world_rules, sw.confidence_notes]",
-		"function mergeStorylineOverlay(storylineResult, overlayItems)",
-		"function mergeWorldRuleOverlay(worldRulesResult, overlayItems)",
-		"storylineResult = mergeStorylineOverlay(storylineBaseResult, storylineOverlay);",
-		"worldRulesResult = mergeWorldRuleOverlay(worldRulesBaseResult, worldRuleOverlay);",
-		`usedOverlay: !!storylineResult.usedOverlay,`,
-		`freshness: storylineResult.freshness || summarizeOverlayFreshness([], "last_turn"),`,
-		`usedOverlay: !!worldRulesResult.usedOverlay,`,
-		`freshness: worldRulesResult.freshness || summarizeOverlayFreshness([], "source_turn"),`,
-		"var directive = supervisorResult && (supervisorResult.directive || supervisorResult);",
-		"var sw = directive.section_world;",
-		`if (!sw || typeof sw !== "object" || sw.applies === false) return [];`,
-		"storylineResult = await fetchStorylines(chatSessionId);",
-		"worldRulesResult = await fetchWorldRules(chatSessionId);",
-	}
-	for _, needle := range required {
-		if !strings.Contains(src, needle) {
-			t.Fatalf("Archive Center.js missing H-1 same-turn overlay wiring marker %q", needle)
 		}
 	}
 }

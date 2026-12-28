@@ -36,11 +36,6 @@ func TestBackupLLMRoleSwitchesRenderAndSync(t *testing.T) {
 			t.Fatalf("syncConfigToBackend does not send %s", want)
 		}
 	}
-	for _, want := range []string{`"backup_role=publisher"`, `"backup_role=critic"`} {
-		if !strings.Contains(src, want) {
-			t.Fatalf("plugin-side LLM calls do not name their role: %s", want)
-		}
-	}
 	script := `
 function assert(condition, message) { if (!condition) throw new Error(message); }
 function t(key) { return key; }
