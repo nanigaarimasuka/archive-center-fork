@@ -1,8 +1,8 @@
 //@name Archive Center Fork
-//@display-name Archive Center Fork 4.9.0.36
+//@display-name Archive Center Fork 4.9.0.37
 //@author memory-scaffold
 //@api 3.0
-//@version 4.9.0.36
+//@version 4.9.0.37
 //@update-url https://raw.githubusercontent.com/nanigaarimasuka/archive-center-fork/custom/release/Archive%20Center.js
 
 // ════════════════════════════════════════════════════════════════
@@ -39,7 +39,7 @@
   const LOG_PREFIX = "[MemOrch]";
   // The upstream release this fork is based on, then the fork revision.
   // Risu offers an update when the @version above grows.
-  const VERSION = "4.9.0.36";
+  const VERSION = "4.9.0.37";
   const BUILD_ID = VERSION;
   const BUILD_CHANNEL = "stable";
   const BUILD_TIME = "2026-09-27 KST";
@@ -17917,6 +17917,7 @@
         chat_session_id: sessionId || "",
         request_type: type || "model",
         response_projection: "prepare_turn.production_compact.v1",
+        shared_texts: true,
         raw_user_input: String(userInput || ""),
         narrative_support_max_chars: Number(settings.narrativeSupportMaxChars ?? DEFAULT_SETTINGS.narrativeSupportMaxChars),
         publisher_guidance_format: settings.publisherGuidanceFormat || DEFAULT_SETTINGS.publisherGuidanceFormat,
@@ -18027,6 +18028,7 @@
         body: body,
         timeoutMs: prepareOptions.sourceDecisionOnly === true ? getRequestTimeoutSettingMs() : 0,
       });
+      if (result && Array.isArray(result.shared_texts)) forkJoinSharedTexts(result);
 
       if (!result) {
         if (workflowRequestId) {
@@ -52658,6 +52660,25 @@ ${renderDebugTabPanel(s, settingsDatabaseResetButtonHtml, rs)}
       role: getPayloadMessageRoleAndText(message).role || null,
       evidence_state: "text_omitted",
     };
+  }
+
+  // Puts the long texts the backend sends once, in shared_texts, back where an
+  // object {"shared_text": index} stands for them (see shared_texts_fork.go).
+  function forkJoinSharedTexts(answer) {
+    const texts = [];
+    for (const entry of answer.shared_texts) {
+      texts.push(Array.isArray(entry) ? entry.map((piece) => typeof piece === "number" ? texts[piece] : piece).join("") : entry);
+    }
+    delete answer.shared_texts;
+    const join = (holder) => {
+      for (const key in holder) {
+        const value = holder[key];
+        if (!value || typeof value !== "object") continue;
+        if (typeof value.shared_text === "number") holder[key] = texts[value.shared_text];
+        else join(value);
+      }
+    };
+    join(answer);
   }
 
   // The newest messages holding the given number of completed conversations,

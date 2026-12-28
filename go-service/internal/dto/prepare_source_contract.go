@@ -61,6 +61,7 @@ type PrepareTurnContractRequest struct {
 	RecentConversationMessages []map[string]any                     `json:"recent_conversation_messages,omitempty"`
 	SourceDecisionOnly         bool                                 `json:"source_decision_only,omitempty"`
 	ResponseProjection         string                               `json:"response_projection,omitempty"`
+	SharedTexts                bool                                 `json:"shared_texts,omitempty"` // see withSharedTexts
 	NarrativeSupportMaxChars   *int                                 `json:"narrative_support_max_chars,omitempty"`
 	PublisherGuidanceFormat    *string                              `json:"publisher_guidance_format,omitempty"`
 	SourceObservation          *PrepareTurnSourceObservationV1      `json:"source_observation,omitempty"`

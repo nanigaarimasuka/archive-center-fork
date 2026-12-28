@@ -2085,6 +2085,9 @@ func (run *prepareTurnRun) writeAnswer() {
 	}
 	if !clientDebugRequested(run.r) {
 		response = withoutRepeatedPlans(response)
+		if run.request.SharedTexts {
+			response = withSharedTexts(response)
+		}
 	}
 	writeLargeJSON(run.w, http.StatusOK, response)
 }
