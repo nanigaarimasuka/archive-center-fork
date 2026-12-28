@@ -363,7 +363,7 @@ func TestReferenceSourceDiscoveryPendingApprovalVectorAndPrepareTurnIntegration(
 		t.Fatalf("reference binding was not created: %#v", binding)
 	}
 
-	prepare := referenceLibraryTestRequest(t, mux, http.MethodPost, "/prepare-turn", map[string]any{
+	prepare := preparedTurnAnswer(t, srv, map[string]any{
 		"chat_session_id": "reference-pipeline-session", "turn_index": 1,
 		"raw_user_input": "What rule governs the archive gate?",
 		"messages":       []map[string]any{{"role": "user", "content": "What rule governs the archive gate?"}},

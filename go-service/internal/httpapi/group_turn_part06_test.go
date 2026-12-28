@@ -381,7 +381,7 @@ func TestPrepareTurnStorylineSelectionPreventsStaleAmplification(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/prepare-turn", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
+	servePreparedTurn(t, srv, rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
 	}
@@ -442,7 +442,7 @@ func TestPrepareTurnBundleKeepsEligibleMemoryWithoutChatLogFallback(t *testing.T
 	req := httptest.NewRequest(http.MethodPost, "/prepare-turn", bytes.NewReader([]byte(body)))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
+	servePreparedTurn(t, srv, rec, req)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
@@ -479,32 +479,6 @@ func TestPrepareTurnBundleKeepsEligibleMemoryWithoutChatLogFallback(t *testing.T
 		t.Errorf("injection_pack counts memory/fallback = %v/%v, want 1/0", packCounts["memory_count"], packCounts["fallback_count"])
 	}
 
-	recall, ok := resp["recall_result"].(map[string]any)
-	if !ok {
-		t.Fatalf("recall_result is not an object")
-	}
-	items, ok := recall["items"].([]any)
-	if !ok {
-		t.Fatalf("recall_result.items is not an array")
-	}
-	foundMemoryItem := false
-	for _, item := range items {
-		m, _ := item.(map[string]any)
-		if m["source"] == "memory" && strings.Contains(fmt.Sprint(m["summary"]), "brass key") {
-			foundMemoryItem = true
-			break
-		}
-	}
-	if !foundMemoryItem {
-		t.Fatalf("recall_result.items missing eligible memory item: %#v", items)
-	}
-	recallCounts, ok := recall["counts"].(map[string]any)
-	if !ok {
-		t.Fatalf("recall_result.counts is not an object")
-	}
-	if recallCounts["memory_count"] != float64(1) || recallCounts["fallback_count"] != float64(0) {
-		t.Errorf("recall_result counts memory/fallback = %v/%v, want 1/0", recallCounts["memory_count"], recallCounts["fallback_count"])
-	}
 }
 
 func TestPrepareTurnTopKPrioritizesRelevantMemoryOverRecentTail(t *testing.T) {
@@ -545,7 +519,7 @@ func TestPrepareTurnTopKPrioritizesRelevantMemoryOverRecentTail(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/prepare-turn", bytes.NewReader([]byte(body)))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
+	servePreparedTurn(t, srv, rec, req)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
@@ -593,33 +567,6 @@ func TestPrepareTurnTopKPrioritizesRelevantMemoryOverRecentTail(t *testing.T) {
 		t.Fatalf("topK/recent counts mismatch: %+v", counts)
 	}
 
-	recall := resp["recall_result"].(map[string]any)
-	searchBundle := recall["search"].(map[string]any)
-	if searchBundle["memory_count"] != float64(3) || searchBundle["fallback_count"] != float64(0) {
-		t.Fatalf("recall_result.search counts mismatch: %+v", searchBundle)
-	}
-	recallLanes := recall["recall_lanes"].(map[string]any)
-	recent := recallLanes["recent"].(map[string]any)
-	if recent["count"] != float64(0) {
-		t.Fatalf("recent lane count = %v, want 0 when relevant lane fills topK: %+v", recent["count"], recent)
-	}
-	relevant := recallLanes["relevant"].(map[string]any)
-	items := relevant["items"].([]any)
-	if len(items) != 3 {
-		t.Fatalf("relevant lane item count = %d, want 3: %+v", len(items), items)
-	}
-	wantTurns := []float64{3, 2, 1}
-	for i, item := range items {
-		row := item.(map[string]any)
-		if row["turn_index"] != wantTurns[i] {
-			t.Fatalf("relevant lane item %d turn_index = %v, want %v: %+v", i, row["turn_index"], wantTurns[i], items)
-		}
-	}
-	trace := recall["trace"].(map[string]any)
-	laneTrace := trace["r2_recall_lanes"].(map[string]any)
-	if laneTrace["top_k_memory_target"] != counts["top_k_memory_target"] || laneTrace["recent_memory_count"] != float64(0) || laneTrace["relevant_memory_count"] != float64(3) {
-		t.Fatalf("trace topK/recent mismatch: %+v", laneTrace)
-	}
 }
 
 func TestRecentPrepareTurnRawTurnKeepsOnlyPreviousLogicalTurn(t *testing.T) {
@@ -695,66 +642,6 @@ func TestCollapsePrepareTurnWorldRulesKeepsSameKeyDifferentValues(t *testing.T) 
 	}
 }
 
-func TestPrepareTurnRecallLanesDoNotUseRawFallbackWhenVectorIndexNotReady(t *testing.T) {
-	fake := &turnRecordingStore{
-		returnMemories: []store.Memory{
-			{ID: 1, ChatSessionID: "sess-vector-degrade", TurnIndex: 1, SummaryJSON: `{"turn_summary":"old memory one"}`},
-			{ID: 2, ChatSessionID: "sess-vector-degrade", TurnIndex: 2, SummaryJSON: `{"turn_summary":"old memory two"}`},
-		},
-		returnChatLogs: []store.ChatLog{
-			{ID: 101, ChatSessionID: "sess-vector-degrade", TurnIndex: 1, Role: "user", Content: "first raw turn"},
-			{ID: 102, ChatSessionID: "sess-vector-degrade", TurnIndex: 1, Role: "assistant", Content: "first assistant raw turn"},
-			{ID: 201, ChatSessionID: "sess-vector-degrade", TurnIndex: 2, Role: "user", Content: "second raw turn"},
-			{ID: 202, ChatSessionID: "sess-vector-degrade", TurnIndex: 2, Role: "assistant", Content: "second assistant raw turn"},
-		},
-	}
-
-	cfg := config.Default()
-	cfg.StoreMode = config.StoreModeDualShadow
-	cfg.ChromaEndpoint = "http://127.0.0.1:8000"
-	cfg.Readiness.ChromaConfigured = true
-	srv := NewServer(cfg)
-	srv.Store = fake
-	srv.Vector = vector.NewFakeVectorStore()
-	srv.VectorOpenError = nil
-
-	mux := http.NewServeMux()
-	srv.RegisterRoutes(mux)
-
-	body := `{"chat_session_id":"sess-vector-degrade","turn_index":3,"raw_user_input":"Continue","settings":{"injection_enabled":true,"input_context_enabled":false,"top_k":2}}`
-	req := httptest.NewRequest(http.MethodPost, "/prepare-turn", bytes.NewReader([]byte(body)))
-	req.Header.Set("Content-Type", "application/json")
-	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
-	}
-	var resp map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-	recall := resp["recall_result"].(map[string]any)
-	readiness := recall["vector_readiness"].(map[string]any)
-	if readiness["status"] != "embedding_model_not_ready" || readiness["fallback_recommended"] != true || readiness["reindex_recommended"] != true {
-		t.Fatalf("vector readiness mismatch: %+v", readiness)
-	}
-	recallLanes := recall["recall_lanes"].(map[string]any)
-	rawFallback := recallLanes["raw_fallback"].(map[string]any)
-	if rawFallback["active"] != false || rawFallback["count"] != float64(0) {
-		t.Fatalf("raw_fallback lane mismatch: %+v", rawFallback)
-	}
-	deliverySurfaces := mustCompactJSON(map[string]any{
-		"items":        recall["items"],
-		"search":       recall["search"],
-		"documents":    recall["documents"],
-		"recall_lanes": recall["recall_lanes"],
-	})
-	if strings.Contains(deliverySurfaces, "first raw turn") || strings.Contains(deliverySurfaces, "second assistant raw turn") {
-		t.Fatalf("raw chat reentered recall delivery after public projection boundary: %s", deliverySurfaces)
-	}
-}
-
 func TestPrepareTurnChromaRecallReadUsesClientMetaVector(t *testing.T) {
 	fake := &turnRecordingStore{}
 	cfg := config.Default()
@@ -778,7 +665,7 @@ func TestPrepareTurnChromaRecallReadUsesClientMetaVector(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/prepare-turn", bytes.NewReader([]byte(body)))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
+	servePreparedTurn(t, srv, rec, req)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
@@ -787,14 +674,7 @@ func TestPrepareTurnChromaRecallReadUsesClientMetaVector(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	recall, ok := resp["recall_result"].(map[string]any)
-	if !ok {
-		t.Fatalf("recall_result missing or not object")
-	}
-	if recall["would_call_vector"] != true {
-		t.Errorf("recall_result.would_call_vector = %v, want true", recall["would_call_vector"])
-	}
-	vectorShadow, ok := recall["vector_shadow"].(map[string]any)
+	vectorShadow, ok := resp["vector_shadow"].(map[string]any)
 	if !ok {
 		t.Fatalf("vector_shadow missing or not object")
 	}
@@ -845,7 +725,7 @@ func TestPrepareTurnChromaEndpointMarksR2Source(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/prepare-turn", bytes.NewReader([]byte(body)))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
+	servePreparedTurn(t, srv, rec, req)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
@@ -854,14 +734,7 @@ func TestPrepareTurnChromaEndpointMarksR2Source(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	recall, ok := resp["recall_result"].(map[string]any)
-	if !ok {
-		t.Fatalf("recall_result missing or not object")
-	}
-	if recall["source"] != "go_r2_chromadb_product_read" {
-		t.Errorf("recall_result.source = %v, want go_r2_chromadb_product_read", recall["source"])
-	}
-	vectorShadow, ok := recall["vector_shadow"].(map[string]any)
+	vectorShadow, ok := resp["vector_shadow"].(map[string]any)
 	if !ok {
 		t.Fatalf("vector_shadow missing or not object")
 	}
@@ -929,7 +802,7 @@ func TestPrepareTurnChromaRecallAutoEmbedsRawUserInput(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/prepare-turn", bytes.NewReader([]byte(body)))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
+	servePreparedTurn(t, srv, rec, req)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
@@ -938,11 +811,7 @@ func TestPrepareTurnChromaRecallAutoEmbedsRawUserInput(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	recall, ok := resp["recall_result"].(map[string]any)
-	if !ok {
-		t.Fatalf("recall_result missing or not object")
-	}
-	vectorShadow, ok := recall["vector_shadow"].(map[string]any)
+	vectorShadow, ok := resp["vector_shadow"].(map[string]any)
 	if !ok {
 		t.Fatalf("vector_shadow missing or not object")
 	}
@@ -997,7 +866,7 @@ func TestPrepareTurnCharCapsAndTruncation(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/prepare-turn", bytes.NewReader([]byte(body)))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
+	servePreparedTurn(t, srv, rec, req)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
@@ -1008,24 +877,11 @@ func TestPrepareTurnCharCapsAndTruncation(t *testing.T) {
 		t.Fatalf("decode: %v", err)
 	}
 
-	gp, ok := resp["generation_packet"].(map[string]any)
-	if !ok {
-		t.Fatalf("generation_packet is not an object")
-	}
-
-	injection, _ := gp["injection_text"].(string)
+	injection, _ := resp["injection_text"].(string)
 	if len(injection) > 50 {
 		t.Errorf("injection_text length %d exceeds cap 50", len(injection))
 	}
 
-	trace, ok := gp["trace_summary"].(map[string]any)
-	if !ok {
-		t.Fatalf("trace_summary is not an object")
-	}
-
-	if trace["injection_truncated"] != true {
-		t.Errorf("injection_truncated = %v, want true (injection was truncated)", trace["injection_truncated"])
-	}
 }
 
 // prepareTurnNotEnabledStore returns ErrNotEnabled for all narrative/read methods.
@@ -1081,112 +937,6 @@ func (n *prepareTurnNotEnabledStore) ListEpisodeSummaries(ctx context.Context, s
 	return nil, store.ErrNotEnabled
 }
 
-func TestPrepareTurnErrNotEnabledSafeFallback(t *testing.T) {
-	cfg := config.Default()
-	srv := NewServer(cfg)
-	srv.Store = &prepareTurnNotEnabledStore{}
-
-	mux := http.NewServeMux()
-	srv.RegisterRoutes(mux)
-
-	body := `{"chat_session_id":"sess-ne","turn_index":1,"raw_user_input":"hello"}`
-	req := httptest.NewRequest(http.MethodPost, "/prepare-turn", bytes.NewReader([]byte(body)))
-	req.Header.Set("Content-Type", "application/json")
-	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200", rec.Code)
-	}
-
-	var resp map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-
-	gp, ok := resp["generation_packet"].(map[string]any)
-	if !ok {
-		t.Fatalf("generation_packet missing")
-	}
-	if gp["degraded"] != true {
-		t.Errorf("degraded = %v, want true", gp["degraded"])
-	}
-	if gp["packet_mode"] != "off" {
-		t.Errorf("packet_mode = %v, want off", gp["packet_mode"])
-	}
-
-	rr, ok := resp["recall_result"].(map[string]any)
-	if !ok {
-		t.Fatalf("recall_result missing or not object")
-	}
-	if rr["status"] != "degraded" {
-		t.Errorf("recall_result.status = %v, want degraded", rr["status"])
-	}
-	if rr["source"] != "go_r1_read_shadow" {
-		t.Errorf("recall_result.source = %v, want go_r1_read_shadow", rr["source"])
-	}
-	if rr["would_write"] != false {
-		t.Errorf("would_write = %v, want false", rr["would_write"])
-	}
-	vs, ok := rr["vector_shadow"].(map[string]any)
-	if !ok {
-		t.Fatalf("recall_result.vector_shadow missing")
-	}
-	if vs["status"] != "shadow" {
-		t.Errorf("vector_shadow.status = %v, want shadow", vs["status"])
-	}
-	if vs["health_checked"] != true {
-		t.Errorf("vector_shadow.health_checked = %v, want true", vs["health_checked"])
-	}
-	if vs["search_attempted"] != false {
-		t.Errorf("vector_shadow.search_attempted = %v, want false", vs["search_attempted"])
-	}
-
-	ss, ok := resp["session_state"].(map[string]any)
-	if !ok {
-		t.Fatalf("session_state is not an object")
-	}
-	if ss["snapshot_status"] != "degraded" {
-		t.Errorf("session_state.snapshot_status = %v, want degraded", ss["snapshot_status"])
-	}
-	ssMeta, _ := ss["section_meta"].(map[string]any)
-	if ssMeta["storyline_count"] != float64(0) {
-		t.Errorf("session_state.section_meta.storyline_count = %v, want 0", ssMeta["storyline_count"])
-	}
-
-	nc, ok := resp["narrative_control"].(map[string]any)
-	if !ok {
-		t.Fatalf("narrative_control is not an object")
-	}
-	if nc["state_status"] != "skeleton" {
-		t.Errorf("narrative_control.state_status = %v, want skeleton", nc["state_status"])
-	}
-	if nc["storyline_count"] != float64(0) {
-		t.Errorf("narrative_control.storyline_count = %v, want 0", nc["storyline_count"])
-	}
-	if nc["would_call_llm"] != false {
-		t.Errorf("narrative_control.would_call_llm = %v, want false", nc["would_call_llm"])
-	}
-
-	cp, ok := resp["continuity_pack"].(map[string]any)
-	if !ok {
-		t.Fatalf("continuity_pack is not an object")
-	}
-	if cp["status"] != "degraded" {
-		t.Errorf("continuity_pack.status = %v, want degraded", cp["status"])
-	}
-	if cp["resume_pack_present"] != false {
-		t.Errorf("continuity_pack.resume_pack_present = %v, want false", cp["resume_pack_present"])
-	}
-	cpItems, _ := cp["items"].([]any)
-	if len(cpItems) != 0 {
-		t.Errorf("continuity_pack.items len = %d, want 0", len(cpItems))
-	}
-	if cp["would_call_llm"] != false {
-		t.Errorf("continuity_pack.would_call_llm = %v, want false", cp["would_call_llm"])
-	}
-}
-
 func TestPrepareTurnRespectsDisabledFlags(t *testing.T) {
 	fake := &turnRecordingStore{
 		returnMemories: []store.Memory{
@@ -1209,7 +959,7 @@ func TestPrepareTurnRespectsDisabledFlags(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/prepare-turn", bytes.NewReader([]byte(body)))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
+	servePreparedTurn(t, srv, rec, req)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rec.Code)
@@ -1227,22 +977,6 @@ func TestPrepareTurnRespectsDisabledFlags(t *testing.T) {
 		t.Errorf("input_context_text = %v, want nil when disabled", resp["input_context_text"])
 	}
 
-	rr, ok := resp["recall_result"].(map[string]any)
-	if !ok {
-		t.Fatalf("recall_result missing or not object")
-	}
-	if rr["status"] != "ready" {
-		t.Errorf("recall_result.status = %v, want ready", rr["status"])
-	}
-	if rr["query_preview"] != "test" {
-		t.Errorf("query_preview = %v, want test", rr["query_preview"])
-	}
-	if _, ok := rr["counts"]; !ok {
-		t.Errorf("recall_result.counts missing")
-	}
-	if _, ok := rr["vector_shadow"]; !ok {
-		t.Errorf("recall_result.vector_shadow missing")
-	}
 }
 
 // TestPrepareTurnDegradedFailOpenPreservesTruthFloor proves that a degraded store
@@ -1262,7 +996,7 @@ func TestPrepareTurnDegradedFailOpenPreservesTruthFloor(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/prepare-turn", bytes.NewReader([]byte(body)))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
+	servePreparedTurn(t, srv, rec, req)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200 (main turn must not be blocked)", rec.Code)
@@ -1275,21 +1009,6 @@ func TestPrepareTurnDegradedFailOpenPreservesTruthFloor(t *testing.T) {
 
 	if resp["status"] != "ok" {
 		t.Fatalf("status = %v, want ok", resp["status"])
-	}
-
-	gp, ok := resp["generation_packet"].(map[string]any)
-	if !ok {
-		t.Fatalf("generation_packet missing")
-	}
-	if gp["degraded"] != true {
-		t.Fatalf("degraded = %v, want true", gp["degraded"])
-	}
-	if gp["packet_mode"] != "off" {
-		t.Fatalf("packet_mode = %v, want off", gp["packet_mode"])
-	}
-
-	if _, ok := resp["injection_text"]; !ok {
-		t.Fatalf("injection_text key must be present to preserve turn contract")
 	}
 
 	pl, ok := resp["progression_ledger"].(map[string]any)
@@ -1314,14 +1033,4 @@ func TestPrepareTurnDegradedFailOpenPreservesTruthFloor(t *testing.T) {
 		t.Fatalf("trace_preview.would_call_llm = %v, want false", tracePreview["would_call_llm"])
 	}
 
-	rr, ok := resp["recall_result"].(map[string]any)
-	if !ok {
-		t.Fatalf("recall_result missing")
-	}
-	if rr["status"] != "degraded" {
-		t.Fatalf("recall_result.status = %v, want degraded", rr["status"])
-	}
-	if rr["would_write"] != false {
-		t.Fatalf("recall_result.would_write = %v, want false", rr["would_write"])
-	}
 }

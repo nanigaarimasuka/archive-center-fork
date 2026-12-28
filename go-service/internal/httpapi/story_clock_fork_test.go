@@ -3,10 +3,11 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
-	"github.com/risulongmemory/archive-center-go/internal/config"
-	"github.com/risulongmemory/archive-center-go/internal/store"
 	"testing"
 	"time"
+
+	"github.com/risulongmemory/archive-center-go/internal/config"
+	"github.com/risulongmemory/archive-center-go/internal/store"
 )
 
 // staleCurrentClockStore hides a newer current clock from the read and

@@ -246,9 +246,14 @@ func prepareTurnPreprocessingSearchTrace(shadow map[string]any) map[string]any {
 	return trace
 }
 
-// handlePrepareTurn finds what the model should remember for the turn that is
-// about to be sent. Each step leaves its results in run for the later ones.
 func (s *Server) handlePrepareTurn(w http.ResponseWriter, r *http.Request) {
+	s.prepareTurn(w, r)
+}
+
+// prepareTurn finds what the model should remember for the turn that is about
+// to be sent and answers the request. Each step leaves its results in run for
+// the later ones.
+func (s *Server) prepareTurn(w http.ResponseWriter, r *http.Request) *prepareTurnRun {
 	run := &prepareTurnRun{s: s, w: w, r: r}
 	defer releaseJSONMapCacheAfterRequest()
 	run.measurement = newPrepareTurnMeasurement()
@@ -256,7 +261,7 @@ func (s *Server) handlePrepareTurn(w http.ResponseWriter, r *http.Request) {
 	run.decodeStartedAt = time.Now()
 	if err := dto.DecodeWithDefaults(run.r.Body, &run.request); err != nil {
 		writeError(run.w, http.StatusBadRequest, "bad_request", err.Error())
-		return
+		return run
 	}
 	run.req = run.request.PrepareTurnRequest
 	run.timing.addElapsed("request_decode", run.decodeStartedAt)
@@ -264,7 +269,7 @@ func (s *Server) handlePrepareTurn(w http.ResponseWriter, r *http.Request) {
 	run.sid = strings.TrimSpace(run.req.ChatSessionID)
 	if run.sid == "" {
 		writeError(run.w, http.StatusBadRequest, "missing_param", "chat_session_id is required")
-		return
+		return run
 	}
 	run.prepareSourceContract = buildPrepareTurnSourceContract(run.request, run.sid)
 	run.diagnosticID = prepareTurnWorkflowRequestID(run.prepareSourceContract, run.request)
@@ -272,10 +277,10 @@ func (s *Server) handlePrepareTurn(w http.ResponseWriter, r *http.Request) {
 	run.diagnosticCtx, finishDiagnostic = diagnosticTurnRequest(run.r.Context(), "prepare_turn", run.diagnosticID)
 	defer finishDiagnostic()
 	if run.checkInput() {
-		return
+		return run
 	}
 	if run.checkMigration() {
-		return
+		return run
 	}
 	run.resolveSettings()
 	run.resolveScope()
@@ -284,7 +289,7 @@ func (s *Server) handlePrepareTurn(w http.ResponseWriter, r *http.Request) {
 	run.readRows()
 	run.keepHistory()
 	if run.selectLorebook() {
-		return
+		return run
 	}
 	run.filterRecollections()
 	run.selectState()
@@ -292,19 +297,16 @@ func (s *Server) handlePrepareTurn(w http.ResponseWriter, r *http.Request) {
 	run.recallReferences()
 	run.selectInputContext()
 	run.buildInputPacks()
-	run.describeRetrieval()
 	if run.prepareGuidance() {
-		return
+		return run
 	}
 	if run.callPublisher() {
-		return
+		return run
 	}
 	run.planPayload()
 	run.describeAnswer()
-	if run.writeCompactAnswer() {
-		return
-	}
-	run.writeFullAnswer()
+	run.writeAnswer()
+	return run
 }
 
 func (s *Server) resolvePrepareTurnCurrentLogicalTurn(

@@ -51,7 +51,7 @@ func TestPrepareTurnCharacterPrivateRecollectionLane(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/prepare-turn", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
+	servePreparedTurn(t, srv, rec, req)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
@@ -90,13 +90,6 @@ func TestPrepareTurnCharacterPrivateRecollectionLane(t *testing.T) {
 	}
 	if policy["visible_to_player"] != false || policy["narrator_reveal_blocked"] != true || policy["canonical_write"] != false {
 		t.Fatalf("character private policy must block reveal/write: %+v", policy)
-	}
-	surface, ok := resp["character_private_recollection"].(map[string]any)
-	if !ok {
-		t.Fatalf("character_private_recollection surface missing")
-	}
-	if surface["status"] != "ready" || surface["count"] != float64(1) || surface["visible_to_player"] != false || surface["narrator_reveal_blocked"] != true {
-		t.Fatalf("character private surface mismatch: %+v", surface)
 	}
 	if len(fake.savedMemories) != 0 || len(fake.savedKGTriples) != 0 || len(fake.savedEvidence) != 0 {
 		t.Fatalf("prepare-turn character private recollection must not write canonical rows: mem=%d kg=%d evi=%d", len(fake.savedMemories), len(fake.savedKGTriples), len(fake.savedEvidence))
@@ -249,7 +242,7 @@ func TestPrepareTurnHTTPPrioritizesEachDirectlyRecalledCharacterWithoutPromoting
 	req := httptest.NewRequest(http.MethodPost, "/prepare-turn", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
+	servePreparedTurn(t, srv, rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 	}
@@ -364,7 +357,7 @@ func TestPrepareTurnCharacterPrivateRecollectionTreatsMisunderstandingAsInterpre
 	req := httptest.NewRequest(http.MethodPost, "/prepare-turn", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
+	servePreparedTurn(t, srv, rec, req)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
@@ -407,16 +400,6 @@ func TestPrepareTurnCharacterPrivateRecollectionTreatsMisunderstandingAsInterpre
 	}
 	if policy["truth_authority"] != false || policy["canonical_write"] != false || policy["current_world_fact"] != false {
 		t.Fatalf("character private policy must remain support-only: %+v", policy)
-	}
-	surface, ok := resp["character_private_recollection"].(map[string]any)
-	if !ok {
-		t.Fatalf("character_private_recollection surface missing")
-	}
-	if surface["interpretation_not_fact"] != true || surface["private_conflict_guard"] != true || surface["narrator_fact_reveal_blocked"] != true {
-		t.Fatalf("character private surface missing PMC-20 guard fields: %+v", surface)
-	}
-	if surface["visible_to_player"] != false || surface["narrator_reveal_blocked"] != true {
-		t.Fatalf("character private surface must block reveal: %+v", surface)
 	}
 	if len(fake.savedMemories) != 0 || len(fake.savedKGTriples) != 0 || len(fake.savedEvidence) != 0 {
 		t.Fatalf("prepare-turn character private recollection must not write canonical rows: mem=%d kg=%d evi=%d", len(fake.savedMemories), len(fake.savedKGTriples), len(fake.savedEvidence))
@@ -484,7 +467,7 @@ func TestPrepareTurnEntityRecollectionRelevanceFiltersUnrelatedNPCMemory(t *test
 	req := httptest.NewRequest(http.MethodPost, "/prepare-turn", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
+	servePreparedTurn(t, srv, rec, req)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
@@ -499,23 +482,6 @@ func TestPrepareTurnEntityRecollectionRelevanceFiltersUnrelatedNPCMemory(t *test
 	}
 	if strings.Contains(injectionText, "Saori") || strings.Contains(injectionText, "kitchen promise") || strings.Contains(injectionText, "kitchen confession") {
 		t.Fatalf("unrelated Saori memory leaked into prepare-turn injection: %q", injectionText)
-	}
-	surface, ok := resp["character_private_recollection"].(map[string]any)
-	if !ok {
-		t.Fatalf("character_private_recollection surface missing")
-	}
-	if surface["status"] != "ready" || surface["count"] != float64(1) {
-		t.Fatalf("expected exactly one relevant private recollection, got %+v", surface)
-	}
-	relevance, ok := resp["entity_recollection_relevance"].(map[string]any)
-	if !ok {
-		t.Fatalf("entity_recollection_relevance surface missing")
-	}
-	if relevance["character_private_before_filter"] != float64(2) || relevance["character_private_after_filter"] != float64(1) || relevance["character_private_dropped_count"] != float64(1) {
-		t.Fatalf("unexpected relevance counts: %+v", relevance)
-	}
-	if relevance["blocks_unrelated_session_memory"] != true || relevance["blocks_unrelated_entity_memory"] != true {
-		t.Fatalf("relevance surface must expose unrelated memory guards: %+v", relevance)
 	}
 }
 
@@ -573,7 +539,7 @@ func TestPrepareTurnCharacterPrivateRecollectionBlocksStaleOwnerMention(t *testi
 	req := httptest.NewRequest(http.MethodPost, "/prepare-turn", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
+	servePreparedTurn(t, srv, rec, req)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
@@ -588,16 +554,6 @@ func TestPrepareTurnCharacterPrivateRecollectionBlocksStaleOwnerMention(t *testi
 	}
 	if !strings.Contains(injectionText, "owner Niv") {
 		t.Fatalf("current-scene private recollection missing: %q", injectionText)
-	}
-	relevance, ok := resp["entity_recollection_relevance"].(map[string]any)
-	if !ok {
-		t.Fatalf("entity_recollection_relevance surface missing")
-	}
-	if relevance["character_private_before_filter"] != float64(1) || relevance["character_private_after_filter"] != float64(1) {
-		t.Fatalf("unexpected stale-owner relevance counts: %+v", relevance)
-	}
-	if relevance["character_private_gate"] != "owner_entity_must_match_current_user_input_or_observed_current_scene_entity" {
-		t.Fatalf("unexpected private recollection gate: %+v", relevance)
 	}
 }
 
@@ -637,7 +593,7 @@ func TestPrepareTurnCharacterPrivateRecollectionAllowsMentionedOffscreenOwner(t 
 	req := httptest.NewRequest(http.MethodPost, "/prepare-turn", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
+	servePreparedTurn(t, srv, rec, req)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
@@ -649,13 +605,6 @@ func TestPrepareTurnCharacterPrivateRecollectionAllowsMentionedOffscreenOwner(t 
 	injectionText, _ := resp["injection_text"].(string)
 	if !strings.Contains(injectionText, "owner Ashley Silvertrail") {
 		t.Fatalf("explicitly mentioned offscreen owner should remain eligible: %q", injectionText)
-	}
-	relevance, ok := resp["entity_recollection_relevance"].(map[string]any)
-	if !ok {
-		t.Fatalf("entity_recollection_relevance surface missing")
-	}
-	if relevance["character_private_after_filter"] != float64(1) {
-		t.Fatalf("mentioned owner should pass private relevance gate: %+v", relevance)
 	}
 }
 
@@ -705,7 +654,7 @@ func TestPrepareTurnCharacterPrivateRecollectionKeepsRelevantSameOwnerFill(t *te
 	req := httptest.NewRequest(http.MethodPost, "/prepare-turn", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
+	servePreparedTurn(t, srv, rec, req)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
@@ -717,24 +666,6 @@ func TestPrepareTurnCharacterPrivateRecollectionKeepsRelevantSameOwnerFill(t *te
 	injectionText, _ := resp["injection_text"].(string)
 	if !strings.Contains(injectionText, "first hallway warning") || !strings.Contains(injectionText, "second hallway warning") {
 		t.Fatalf("same-owner relevant recollection fill failed: %q", injectionText)
-	}
-	surface, ok := resp["character_private_recollection"].(map[string]any)
-	if !ok {
-		t.Fatalf("character_private_recollection surface missing")
-	}
-	if surface["count"] != float64(2) {
-		t.Fatalf("expected both relevant private recollections within the lane budget, got %+v", surface)
-	}
-	relevance, ok := resp["entity_recollection_relevance"].(map[string]any)
-	if !ok {
-		t.Fatalf("entity_recollection_relevance surface missing")
-	}
-	if relevance["character_private_before_filter"] != float64(2) || relevance["character_private_after_filter"] != float64(2) || relevance["character_private_owner_cap"] != "removed_after_eligibility" {
-		t.Fatalf("unexpected coverage-first relevance surface: %+v", relevance)
-	}
-	dropped, ok := relevance["dropped"].([]any)
-	if !ok || len(dropped) != 0 {
-		t.Fatalf("distinct relevant same-owner recollections were unexpectedly dropped: %+v", relevance)
 	}
 }
 
@@ -770,7 +701,7 @@ func TestPrepareTurnAttachedNPCPrivateCapsuleUsesCharacterPrivateLane(t *testing
 	req := httptest.NewRequest(http.MethodPost, "/prepare-turn", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
+	servePreparedTurn(t, srv, rec, req)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
@@ -788,25 +719,6 @@ func TestPrepareTurnAttachedNPCPrivateCapsuleUsesCharacterPrivateLane(t *testing
 	}
 	if !strings.Contains(injectionText, "Chloe remembers from a previous loop that Siwoo should avoid the broken bridge.") {
 		t.Fatalf("attached NPC capsule omitted exact protected memory: %q", injectionText)
-	}
-	surface, ok := resp["character_private_recollection"].(map[string]any)
-	if !ok {
-		t.Fatalf("character_private_recollection surface missing")
-	}
-	if surface["status"] != "ready" || surface["count"] != float64(1) || surface["visible_to_player"] != false {
-		t.Fatalf("character private attached capsule surface mismatch: %+v", surface)
-	}
-	items, ok := surface["items"].([]any)
-	if !ok || len(items) != 1 {
-		t.Fatalf("character private items missing: %+v", surface["items"])
-	}
-	first, ok := items[0].(map[string]any)
-	if !ok || first["owner_entity_key"] != "chloe" || first["owner_visibility"] != "owner_private" {
-		t.Fatalf("attached NPC capsule owner metadata not restored: %+v", first)
-	}
-	personaSurface, ok := resp["persona_recollection"].(map[string]any)
-	if !ok || personaSurface["status"] != "empty" || personaSurface["count"] != float64(0) {
-		t.Fatalf("persona surface should remain empty for NPC-private capsule: %+v", personaSurface)
 	}
 }
 
@@ -996,7 +908,7 @@ func TestPrepareTurnNarrativeGuideAutoModeBundle(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/prepare-turn", bytes.NewReader([]byte(body)))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
+	servePreparedTurn(t, srv, rec, req)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
@@ -1397,7 +1309,7 @@ func TestStep29RegressionPrepareTurnVectorIsInjectedNotShadowOnly(t *testing.T) 
 	req := httptest.NewRequest(http.MethodPost, "/prepare-turn", bytes.NewReader([]byte(body)))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
+	servePreparedTurn(t, srv, rec, req)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
@@ -1428,15 +1340,6 @@ func TestStep29RegressionPrepareTurnVectorIsInjectedNotShadowOnly(t *testing.T) 
 		if got := counts[key]; got != want {
 			t.Fatalf("injection_pack.counts[%s] = %v, want %v; counts=%#v", key, got, want, counts)
 		}
-	}
-	recall := resp["recall_result"].(map[string]any)
-	searchBundle := recall["search"].(map[string]any)
-	if searchBundle["memory_count"] != float64(1) || searchBundle["fallback_count"] != float64(0) {
-		t.Fatalf("recall_result.search should expose injected vector memory count, got %#v", searchBundle)
-	}
-	vectorShadow := recall["vector_shadow"].(map[string]any)
-	if vectorShadow["search_result"] != "ok" {
-		t.Fatalf("vector_shadow.search_result = %v, want ok", vectorShadow["search_result"])
 	}
 }
 
@@ -1649,7 +1552,7 @@ func TestMEMADeliveryLineageConnectsRowsVectorHitsAndFinalTopKConsumption(t *tes
 	req := httptest.NewRequest(http.MethodPost, "/prepare-turn", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
+	servePreparedTurn(t, srv, rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
 	}

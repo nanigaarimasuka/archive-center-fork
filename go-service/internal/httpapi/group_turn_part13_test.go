@@ -195,7 +195,7 @@ func TestArchiveCenter24ReplayRegressionGate(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, "/prepare-turn", strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		rec := httptest.NewRecorder()
-		mux.ServeHTTP(rec, req)
+		servePreparedTurn(t, srv, rec, req)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
 		}
@@ -266,7 +266,7 @@ func TestArchiveCenter24ReplayRegressionGate(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPost, "/prepare-turn", strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		rec := httptest.NewRecorder()
-		mux.ServeHTTP(rec, req)
+		servePreparedTurn(t, srv, rec, req)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
 		}

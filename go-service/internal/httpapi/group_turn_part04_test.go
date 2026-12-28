@@ -453,7 +453,7 @@ func TestPrepareTurnStoreBackedAssembly(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/prepare-turn", bytes.NewReader([]byte(body)))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
+	servePreparedTurn(t, srv, rec, req)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
@@ -469,19 +469,7 @@ func TestPrepareTurnStoreBackedAssembly(t *testing.T) {
 	}
 	requireBackendTimingStages(t, resp, "store_reads", "vector_recall", "injection_assembly", "response_assembly")
 
-	gp, ok := resp["generation_packet"].(map[string]any)
-	if !ok {
-		t.Fatalf("generation_packet is not an object")
-	}
-
-	if gp["packet_mode"] != "store_backed_shadow" {
-		t.Errorf("packet_mode = %v, want store_backed_shadow", gp["packet_mode"])
-	}
-	if gp["degraded"] != false {
-		t.Errorf("degraded = %v, want false", gp["degraded"])
-	}
-
-	injection, _ := gp["injection_text"].(string)
+	injection, _ := resp["injection_text"].(string)
 	if injection == "" {
 		t.Error("injection_text is empty")
 	}
@@ -497,51 +485,6 @@ func TestPrepareTurnStoreBackedAssembly(t *testing.T) {
 		t.Errorf("input_context_text length %d exceeds cap 400", len(ict))
 	}
 
-	trace, ok := gp["trace_summary"].(map[string]any)
-	if !ok {
-		t.Fatalf("trace_summary is not an object")
-	}
-
-	if trace["reads_ok"] != float64(15) {
-		t.Errorf("reads_ok = %v, want 15", trace["reads_ok"])
-	}
-	if trace["memory_count"] != float64(2) {
-		t.Errorf("memory_count = %v, want 2", trace["memory_count"])
-	}
-	if trace["storyline_count"] != float64(1) {
-		t.Errorf("storyline_count = %v, want 1", trace["storyline_count"])
-	}
-	if trace["world_rule_count"] != float64(1) {
-		t.Errorf("world_rule_count = %v, want 1", trace["world_rule_count"])
-	}
-	if trace["character_state_count"] != float64(1) {
-		t.Errorf("character_state_count = %v, want 1", trace["character_state_count"])
-	}
-	if trace["pending_thread_count"] != float64(1) {
-		t.Errorf("pending_thread_count = %v, want 1", trace["pending_thread_count"])
-	}
-	if trace["active_state_count"] != float64(1) {
-		t.Errorf("active_state_count = %v, want 1", trace["active_state_count"])
-	}
-	if trace["canonical_layer_count"] != float64(1) {
-		t.Errorf("canonical_layer_count = %v, want 1", trace["canonical_layer_count"])
-	}
-	if trace["episode_summary_count"] != float64(1) {
-		t.Errorf("episode_summary_count = %v, want 1", trace["episode_summary_count"])
-	}
-	if trace["scoped_verbatim_support_count"] != float64(1) {
-		t.Errorf("scoped_verbatim_support_count = %v, want 1", trace["scoped_verbatim_support_count"])
-	}
-	verbatimSupport, ok := trace["verbatim_support"].(map[string]any)
-	if !ok {
-		t.Fatalf("verbatim_support is not an object")
-	}
-	if verbatimSupport["active"] != true {
-		t.Errorf("verbatim_support.active = %v, want true", verbatimSupport["active"])
-	}
-	if verbatimSupport["policy_version"] != "vr18a.v1" {
-		t.Errorf("verbatim_support.policy_version = %v, want vr18a.v1", verbatimSupport["policy_version"])
-	}
 	earlyInjectionPack, ok := resp["injection_pack"].(map[string]any)
 	if !ok {
 		t.Fatalf("injection_pack is not an object")
@@ -667,144 +610,6 @@ func TestPrepareTurnStoreBackedAssembly(t *testing.T) {
 		t.Errorf("canon_text missing canonical layer: %q", canonText)
 	}
 
-	recall, ok := resp["recall_result"].(map[string]any)
-	if !ok {
-		t.Fatalf("recall_result is not an object")
-	}
-	if recall["status"] != "ready" {
-		t.Errorf("recall_result.status = %v, want ready", recall["status"])
-	}
-	items, ok := recall["items"].([]any)
-	if !ok {
-		t.Fatalf("recall_result.items is not an array")
-	}
-	if len(items) != 3 {
-		t.Errorf("recall_result.items length = %d, want 3", len(items))
-	}
-	kgRecall, ok := recall["kg_triples"].([]any)
-	if !ok {
-		t.Fatalf("recall_result.kg_triples is not an array")
-	}
-	if len(kgRecall) != 1 {
-		t.Errorf("recall_result.kg_triples length = %d, want 1", len(kgRecall))
-	}
-	episodeRecall, ok := recall["episodes"].([]any)
-	if !ok {
-		t.Fatalf("recall_result.episodes is not an array")
-	}
-	if len(episodeRecall) != 1 {
-		t.Errorf("recall_result.episodes length = %d, want 1", len(episodeRecall))
-	}
-	counts, ok := recall["counts"].(map[string]any)
-	if !ok {
-		t.Fatalf("recall_result.counts is not an object")
-	}
-	if counts["memories_total"] != float64(2) {
-		t.Errorf("recall_result.counts.memories_total = %v, want 2", counts["memories_total"])
-	}
-	if counts["kg_total"] != float64(1) {
-		t.Errorf("recall_result.counts.kg_total = %v, want 1", counts["kg_total"])
-	}
-	vectorShadow, ok := recall["vector_shadow"].(map[string]any)
-	if !ok {
-		t.Fatalf("recall_result.vector_shadow is not an object")
-	}
-	if vectorShadow["status"] != "shadow" {
-		t.Errorf("recall_result.vector_shadow.status = %v, want shadow", vectorShadow["status"])
-	}
-	if recall["would_call_vector"] != false {
-		t.Errorf("recall_result.would_call_vector = %v, want false", recall["would_call_vector"])
-	}
-	if recall["would_write"] != false {
-		t.Errorf("recall_result.would_write = %v, want false", recall["would_write"])
-	}
-
-	ss, ok := resp["session_state"].(map[string]any)
-	if !ok {
-		t.Fatalf("session_state is not an object")
-	}
-	if ss["snapshot_status"] != "ready" {
-		t.Errorf("session_state.snapshot_status = %v, want ready", ss["snapshot_status"])
-	}
-	if ss["fetched"] != true {
-		t.Errorf("session_state.fetched = %v, want true", ss["fetched"])
-	}
-	ssMeta, _ := ss["section_meta"].(map[string]any)
-	if ssMeta["storyline_count"] != float64(1) {
-		t.Errorf("session_state.section_meta.storyline_count = %v, want 1", ssMeta["storyline_count"])
-	}
-	if ssMeta["character_count"] != float64(1) {
-		t.Errorf("session_state.section_meta.character_count = %v, want 1", ssMeta["character_count"])
-	}
-	if ssMeta["world_rule_count"] != float64(1) {
-		t.Errorf("session_state.section_meta.world_rule_count = %v, want 1", ssMeta["world_rule_count"])
-	}
-	if ssMeta["pending_thread_count"] != float64(1) {
-		t.Errorf("session_state.section_meta.pending_thread_count = %v, want 1", ssMeta["pending_thread_count"])
-	}
-	if ssMeta["active_state_count"] != float64(1) {
-		t.Errorf("session_state.section_meta.active_state_count = %v, want 1", ssMeta["active_state_count"])
-	}
-
-	nc, ok := resp["narrative_control"].(map[string]any)
-	if !ok {
-		t.Fatalf("narrative_control is not an object")
-	}
-	if nc["state_status"] != "shadow_evidence" {
-		t.Errorf("narrative_control.state_status = %v, want shadow_evidence", nc["state_status"])
-	}
-	if nc["storyline_count"] != float64(1) {
-		t.Errorf("narrative_control.storyline_count = %v, want 1", nc["storyline_count"])
-	}
-	if nc["world_rule_count"] != float64(1) {
-		t.Errorf("narrative_control.world_rule_count = %v, want 1", nc["world_rule_count"])
-	}
-	if nc["pending_thread_count"] != float64(1) {
-		t.Errorf("narrative_control.pending_thread_count = %v, want 1", nc["pending_thread_count"])
-	}
-	if nc["character_count"] != float64(1) {
-		t.Errorf("narrative_control.character_count = %v, want 1", nc["character_count"])
-	}
-	if nc["would_call_llm"] != false {
-		t.Errorf("narrative_control.would_call_llm = %v, want false", nc["would_call_llm"])
-	}
-	if nc["would_write"] != false {
-		t.Errorf("narrative_control.would_write = %v, want false", nc["would_write"])
-	}
-
-	cp, ok := resp["continuity_pack"].(map[string]any)
-	if !ok {
-		t.Fatalf("continuity_pack is not an object")
-	}
-	if cp["status"] != "ready" {
-		t.Errorf("continuity_pack.status = %v, want ready", cp["status"])
-	}
-	if cp["resume_pack_present"] != true {
-		t.Errorf("continuity_pack.resume_pack_present = %v, want true", cp["resume_pack_present"])
-	}
-	if cp["episode_count"] != float64(1) {
-		t.Errorf("continuity_pack.episode_count = %v, want 1", cp["episode_count"])
-	}
-	if cp["chat_log_count"] != float64(2) {
-		t.Errorf("continuity_pack.chat_log_count = %v, want 2", cp["chat_log_count"])
-	}
-	if cp["active_state_count"] != float64(1) {
-		t.Errorf("continuity_pack.active_state_count = %v, want 1", cp["active_state_count"])
-	}
-	if cp["canonical_layer_count"] != float64(1) {
-		t.Errorf("continuity_pack.canonical_layer_count = %v, want 1", cp["canonical_layer_count"])
-	}
-	cpItems, _ := cp["items"].([]any)
-	if len(cpItems) == 0 {
-		t.Errorf("continuity_pack.items is empty")
-	}
-	if cp["would_call_llm"] != false {
-		t.Errorf("continuity_pack.would_call_llm = %v, want false", cp["would_call_llm"])
-	}
-	if cp["would_write"] != false {
-		t.Errorf("continuity_pack.would_write = %v, want false", cp["would_write"])
-	}
-
 	progressionLedger, ok := resp["progression_ledger"].(map[string]any)
 	if !ok {
 		t.Fatalf("progression_ledger is not an object")
@@ -902,20 +707,6 @@ func TestPrepareTurnStoreBackedAssembly(t *testing.T) {
 		}
 	}
 
-	writebackPreview, ok := resp["writeback_preview"].(map[string]any)
-	if !ok {
-		t.Fatalf("writeback_preview is not an object")
-	}
-	if writebackPreview["status"] != "ready" {
-		t.Errorf("writeback_preview.status = %v, want ready", writebackPreview["status"])
-	}
-	targets, _ := writebackPreview["targets"].([]any)
-	if len(targets) != 6 {
-		t.Errorf("writeback_preview.targets len = %d, want 6", len(targets))
-	}
-	if writebackPreview["would_write"] != false {
-		t.Errorf("writeback_preview.would_write = %v, want false", writebackPreview["would_write"])
-	}
 }
 
 func TestPrepareTurnGuideNonePreservesStorylineMemoryWithoutGuidance(t *testing.T) {
@@ -935,7 +726,7 @@ func TestPrepareTurnGuideNonePreservesStorylineMemoryWithoutGuidance(t *testing.
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/prepare-turn", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
-	mux.ServeHTTP(rec, req)
+	servePreparedTurn(t, srv, rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 	}
@@ -991,7 +782,7 @@ func TestPrepareTurnPersonaRecollectionSupportLane(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/prepare-turn", strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
+	servePreparedTurn(t, srv, rec, req)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
@@ -1037,16 +828,6 @@ func TestPrepareTurnPersonaRecollectionSupportLane(t *testing.T) {
 	secretGuard, ok := policy["secret_guard"].(map[string]any)
 	if !ok || secretGuard["active"] != true {
 		t.Fatalf("persona policy secret_guard mismatch: %+v", policy["secret_guard"])
-	}
-	surface, ok := resp["persona_recollection"].(map[string]any)
-	if !ok {
-		t.Fatalf("persona_recollection surface missing")
-	}
-	if surface["status"] != "ready" || surface["count"] != float64(1) || surface["would_write"] != false {
-		t.Fatalf("persona surface mismatch: %+v", surface)
-	}
-	if surface["secret_guard_active"] != true {
-		t.Fatalf("persona surface missing active secret guard: %+v", surface)
 	}
 	if len(fake.savedMemories) != 0 || len(fake.savedKGTriples) != 0 || len(fake.savedEvidence) != 0 {
 		t.Fatalf("prepare-turn persona recollection must not write canonical rows: mem=%d kg=%d evi=%d", len(fake.savedMemories), len(fake.savedKGTriples), len(fake.savedEvidence))

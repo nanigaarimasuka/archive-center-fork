@@ -11,27 +11,6 @@ import (
 	"github.com/risulongmemory/archive-center-go/internal/store"
 )
 
-// buildWritebackPreview assembles the JS-adapter-consumable writeback_preview bundle.
-func buildWritebackPreview(degraded bool) map[string]any {
-	status := "ready"
-	if degraded {
-		status = "degraded"
-	}
-	return map[string]any{
-		"status":      status,
-		"would_write": false,
-		"targets": []string{
-			"memories",
-			"direct_evidence",
-			"kg_triples",
-			"storylines",
-			"world_rules",
-			"pending_threads",
-		},
-		"notes": "R1 read-shadow: no writes performed. Writeback requires authority elevation and store-write mode.",
-	}
-}
-
 // buildWritebackPlan assembles the JS-adapter-consumable writeback_plan bundle.
 func buildWritebackPlan(sid string, turnIndex int, storeWriteEnabled bool, writeSource string, req dto.M4CompleteTurnRequest) map[string]any {
 	preview := ""
@@ -469,13 +448,6 @@ func maxInt(a, b int) int {
 	return b
 }
 
-func firstMapOrNil(items []map[string]any) any {
-	if len(items) == 0 {
-		return nil
-	}
-	return items[0]
-}
-
 func q1FirstNonEmptyString(values ...string) string {
 	for _, v := range values {
 		if strings.TrimSpace(v) != "" {
@@ -483,32 +455,4 @@ func q1FirstNonEmptyString(values ...string) string {
 		}
 	}
 	return ""
-}
-
-func q1TimePtrAny(t *time.Time) any {
-	if t == nil {
-		return nil
-	}
-	return t.Format(time.RFC3339)
-}
-
-func chapterFromResumePack(rp *store.ResumePack) *store.ChapterSummary {
-	if rp == nil {
-		return nil
-	}
-	return rp.Chapter
-}
-
-func arcFromResumePack(rp *store.ResumePack) *store.ArcSummary {
-	if rp == nil {
-		return nil
-	}
-	return rp.Arc
-}
-
-func sagaFromResumePack(rp *store.ResumePack) *store.SagaDigest {
-	if rp == nil {
-		return nil
-	}
-	return rp.Saga
 }

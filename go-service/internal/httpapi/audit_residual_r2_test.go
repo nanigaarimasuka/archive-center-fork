@@ -3,9 +3,10 @@ package httpapi
 import (
 	"crypto/sha256"
 	"fmt"
-	"github.com/risulongmemory/archive-center-go/internal/store"
 	"strings"
 	"testing"
+
+	"github.com/risulongmemory/archive-center-go/internal/store"
 )
 
 func TestAuditResidualNormalizedNoQueryAndGenuineMatches(t *testing.T) {

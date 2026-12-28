@@ -3,10 +3,11 @@ package httpapi
 import (
 	"context"
 	"fmt"
-	"github.com/risulongmemory/archive-center-go/internal/config"
-	"github.com/risulongmemory/archive-center-go/internal/store"
 	"os"
 	"testing"
+
+	"github.com/risulongmemory/archive-center-go/internal/config"
+	"github.com/risulongmemory/archive-center-go/internal/store"
 )
 
 func TestSessionStitchCurrentChatUsesOffsetAfterRestart(t *testing.T) {

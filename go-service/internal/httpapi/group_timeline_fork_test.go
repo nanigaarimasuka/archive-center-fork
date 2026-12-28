@@ -2,13 +2,14 @@ package httpapi
 
 import (
 	"encoding/json"
-	"github.com/risulongmemory/archive-center-go/internal/config"
-	"github.com/risulongmemory/archive-center-go/internal/store"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"testing"
 	"time"
+
+	"github.com/risulongmemory/archive-center-go/internal/config"
+	"github.com/risulongmemory/archive-center-go/internal/store"
 )
 
 func TestTimelinePagesNeverSplitATurn(t *testing.T) {

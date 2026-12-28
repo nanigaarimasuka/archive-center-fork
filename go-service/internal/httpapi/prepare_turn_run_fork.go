@@ -42,7 +42,6 @@ type prepareTurnRun struct {
 	hostContextReferenceEvidence dto.PrepareTurnHostContextReferenceEvidenceV1
 	turnFinalizationMode         string
 	turnFinalizationPolicy       map[string]any
-	responseProjection           string
 	currentLogicalTurnTrace      map[string]any
 	currentTurnFence             int
 
@@ -98,7 +97,6 @@ type prepareTurnRun struct {
 	storylines                          []store.Storyline
 	worldRules                          []store.WorldRule
 	charStates                          []store.CharacterState
-	charEvents                          []store.CharacterEvent
 	pendingThreads                      []store.PendingThread
 	activeStates                        []store.ActiveState
 	canonicalLayers                     []store.CanonicalStateLayer
@@ -111,10 +109,6 @@ type prepareTurnRun struct {
 	personaEntries                      []store.PersonaMemoryEntry
 	characterPrivateMemories            []store.ProtagonistEntityMemory
 	attachedCharacterPrivateMemoryCount int
-	entityOwnerIndexCount               int
-	entityOwnerScopeMatchCount          int
-	entityMemoryReadCount               int
-	entityMemoryReadPolicy              string
 	narrativeCurrentValues              []store.StatusCurrentValue
 	storyClockCurrentValues             []store.StatusCurrentValue
 	bodyTrackingCurrentValues           []store.StatusCurrentValue
@@ -126,7 +120,6 @@ type prepareTurnRun struct {
 	characterMemoryReadContext          map[string]any
 	readErrs                            []error
 	readsOK                             int
-	sessionStateReads                   map[string]bool
 	materializationTrace                map[string]any
 	storeReadsStartedAt                 time.Time
 
@@ -139,7 +132,6 @@ type prepareTurnRun struct {
 
 	// From filterRecollections.
 	entityIdentityAliases map[string]any
-	recollectionRelevance map[string]any
 
 	// From selectState.
 	degraded                              bool
@@ -195,59 +187,20 @@ type prepareTurnRun struct {
 	injectionText         string
 
 	// From buildInputPacks.
-	responseAssemblyStartedAt    time.Time
-	temporalRelationLedger19     []map[string]any
-	temporalSupportPacket        map[string]any
-	requestType                  string
-	applyMode                    string
-	promptAssembly               map[string]any
-	evidenceCounts               map[string]any
-	sectionSummary               []map[string]any
-	supervisorInputPack          map[string]any
-	criticInputPack              map[string]any
-	injectionPack                map[string]any
-	recallResult                 map[string]any
-	packetMode                   string
-	injectionOut                 any
-	inputContextOut              any
-	sessionState                 map[string]any
-	narrativeControl             map[string]any
-	continuityPack               map[string]any
-	progressionLedger            map[string]any
-	personaRecollection          map[string]any
-	characterPrivateRecollection map[string]any
+	responseAssemblyStartedAt time.Time
+	temporalRelationLedger19  []map[string]any
+	temporalSupportPacket     map[string]any
+	requestType               string
+	applyMode                 string
+	promptAssembly            map[string]any
+	evidenceCounts            map[string]any
+	sectionSummary            []map[string]any
+	supervisorInputPack       map[string]any
+	criticInputPack           map[string]any
+	injectionPack             map[string]any
+	progressionLedger         map[string]any
 
 	// From describeRetrieval.
-	retrievalRoleBoundary                    map[string]any
-	retrievalIndexIR                         map[string]any
-	retrievalExtendAuthority                 map[string]any
-	temporalReadValidityFirst                map[string]any
-	sessionMemoryBoundary                    map[string]any
-	bridgePromotionEntry                     map[string]any
-	sessionFirstPermanentFallbackReadRule    map[string]any
-	promotionWaitVisibility                  map[string]any
-	retrievalUnitsIR                         map[string]any
-	directEvidenceDualRepresentation         map[string]any
-	sourceTaggedRetrievalUnitSurface         map[string]any
-	rawTurnSpanMetadata                      map[string]any
-	signalMixContract                        map[string]any
-	queryClassRouting                        map[string]any
-	retrievalResultInspection                map[string]any
-	sparseTailRecall                         map[string]any
-	validityWindowReading                    map[string]any
-	truthCoexistenceRules                    map[string]any
-	temporalDisambiguationContract           map[string]any
-	promotionLagInvisibilitySplit            map[string]any
-	sessionPermanentAuthorityReplay          map[string]any
-	normalizedUnitSupportOnlyReplay          map[string]any
-	multiSignalRetrievalInspectionReplay     map[string]any
-	validityWindowTemporalReplay             map[string]any
-	sourceTaggedAuthorityAwareAssemblyReplay map[string]any
-	criticTruncationSpilloverReplay          map[string]any
-	sessionPartitionedIndex                  map[string]any
-	indexLifecycle                           map[string]any
-	sourceLookupAudit                        map[string]any
-	runtimeToggle                            map[string]any
 
 	// From prepareGuidance.
 	inputAnchorGovernor          map[string]any
@@ -271,10 +224,7 @@ type prepareTurnRun struct {
 	memoryInjectionBaseline map[string]any
 
 	// From describeAnswer.
-	helperBudgetGovernorTrace map[string]any
 	tracePreview              map[string]any
-	writebackPreview          map[string]any
-	shadowCompareRecord       map[string]any
 	inputTransparencyModel    map[string]any
 	effectiveInputPreview     map[string]any
 	backendTiming             map[string]any
@@ -296,7 +246,6 @@ type prepareTurnReads struct {
 	resumePack          *prepareTurnPrefetch[*store.ResumePack]
 	storylines          *prepareTurnPrefetch[[]store.Storyline]
 	worldRules          *prepareTurnPrefetch[[]store.WorldRule]
-	characterEvents     *prepareTurnPrefetch[[]store.CharacterEvent]
 	pendingThreads      *prepareTurnPrefetch[[]store.PendingThread]
 	activeStates        *prepareTurnPrefetch[[]store.ActiveState]
 	canonicalLayers     *prepareTurnPrefetch[[]store.CanonicalStateLayer]
@@ -322,7 +271,6 @@ func (run *prepareTurnRun) checkInput() (answered bool) {
 	run.hostContextReferenceEvidence = buildPrepareTurnHostContextReferenceEvidence(run.hostContextSnapshot)
 	run.turnFinalizationMode = normalizePrepareTurnFinalizationMode(stringPtrValue(run.req.Settings.TurnFinalizationMode, prepareTurnFinalizationImmediate))
 	run.turnFinalizationPolicy = buildPrepareTurnFinalizationPolicy(run.turnFinalizationMode)
-	run.responseProjection = strings.TrimSpace(run.request.ResponseProjection)
 	if slog.Default().Enabled(run.r.Context(), slog.LevelDebug) {
 		group, ordinal := prepareTurnObservedInputGroup(run.request.HostObservations, stringPtrValue(run.currentInputDecision.SelectedObservationRef, ""))
 		slog.DebugContext(run.r.Context(), "prepare input decision", "request_id", run.diagnosticID,
@@ -652,9 +600,6 @@ func (run *prepareTurnRun) startReads() {
 		run.reads.resumePack = startPrepareTurnPrefetch(func() (*store.ResumePack, error) { return run.s.Store.GetResumePack(readsCtx, run.sid, "prepare_turn") })
 		run.reads.storylines = startPrepareTurnPrefetch(func() ([]store.Storyline, error) { return run.s.Store.ListStorylines(readsCtx, run.sid) })
 		run.reads.worldRules = startPrepareTurnPrefetch(func() ([]store.WorldRule, error) { return run.s.Store.ListWorldRules(readsCtx, run.sid) })
-		if run.responseProjection != prepareTurnProductionProjectionV1 {
-			run.reads.characterEvents = startPrepareTurnPrefetch(func() ([]store.CharacterEvent, error) { return run.s.Store.ListCharacterEvents(readsCtx, run.sid, "") })
-		}
 		run.reads.pendingThreads = startPrepareTurnPrefetch(func() ([]store.PendingThread, error) { return run.s.Store.ListPendingThreads(readsCtx, run.sid, "") })
 		episodeLimit := run.supportRecallLimit
 		run.reads.episodeSummaries = startPrepareTurnPrefetch(func() ([]store.EpisodeSummary, error) {
@@ -717,8 +662,6 @@ func (run *prepareTurnRun) recallVectors() {
 func (run *prepareTurnRun) readRows() {
 	// Read assembly from Store (no writes, no LLM).
 
-	run.entityMemoryReadPolicy = "semantic_scope_then_all_matching_rows"
-
 	run.prioritySemanticTrace = map[string]any{
 		"contract_version": "prepare_turn.precise_fact_vector_hydration.v1",
 		"status":           "unavailable", "reason": "general_precise_memory_reader_unavailable",
@@ -729,7 +672,6 @@ func (run *prepareTurnRun) readRows() {
 	run.measurement.record("db.character_memory_context", 1, characterMemoryElapsed)
 
 	run.readErrs = []error{}
-	run.sessionStateReads = map[string]bool{}
 	historyFromTurn := 0
 	historyToTurn := 0
 	if run.currentTurnFence > 0 {
@@ -764,7 +706,6 @@ func (run *prepareTurnRun) readRows() {
 			run.prioritySemanticTrace["candidate_snapshot"] = run.priorityPreciseCandidateTrace
 			if status := strings.TrimSpace(extractionStringFromAny(run.prioritySemanticTrace["status"])); status == "ready" || status == "partial" {
 				run.readsOK++
-				run.sessionStateReads["precise_memory_vector_facts"] = true
 			}
 		}
 		if _, ok := run.s.Store.(store.ActiveInteractionMemoryReader); ok {
@@ -772,7 +713,6 @@ func (run *prepareTurnRun) readRows() {
 			if err == nil {
 				run.activeInteractionUnits = units
 				run.readsOK++
-				run.sessionStateReads["active_interaction_projection"] = true
 			} else if !errors.Is(err, store.ErrNotEnabled) && !errors.Is(err, store.ErrNotFound) {
 				run.readErrs = append(run.readErrs, err)
 			}
@@ -783,7 +723,6 @@ func (run *prepareTurnRun) readRows() {
 				if err == nil {
 					run.characterPerspectiveUnits = units
 					run.readsOK++
-					run.sessionStateReads["character_perspective"] = true
 				} else if !errors.Is(err, store.ErrNotEnabled) && !errors.Is(err, store.ErrNotFound) {
 					run.readErrs = append(run.readErrs, err)
 				}
@@ -830,7 +769,6 @@ func (run *prepareTurnRun) readRows() {
 		if c, err := prepareTurnRecordPrefetchedRead(run.measurement, "db.listPrepareTurnHistoryChatLogs", run.reads.chatLogs); err == nil {
 			run.chatLogs = c
 			run.readsOK++
-			run.sessionStateReads["chat_logs"] = true
 		} else if !errors.Is(err, store.ErrNotEnabled) {
 			run.readErrs = append(run.readErrs, err)
 		}
@@ -843,7 +781,6 @@ func (run *prepareTurnRun) readRows() {
 		if sl, err := prepareTurnRecordPrefetchedRead(run.measurement, "db.ListStorylines", run.reads.storylines); err == nil {
 			run.storylines = sl
 			run.readsOK++
-			run.sessionStateReads["storylines"] = true
 		} else if !errors.Is(err, store.ErrNotEnabled) {
 			run.readErrs = append(run.readErrs, err)
 		}
@@ -856,22 +793,12 @@ func (run *prepareTurnRun) readRows() {
 		run.charStates, run.characterStateReadErr = prepareTurnRecordPrefetchedRead(run.measurement, run.reads.characterStatesName, run.reads.characterStates)
 		if run.characterStateReadErr == nil {
 			run.readsOK++
-			run.sessionStateReads["character_states"] = true
 		} else if !errors.Is(run.characterStateReadErr, store.ErrNotEnabled) {
 			run.readErrs = append(run.readErrs, run.characterStateReadErr)
-		}
-		if run.responseProjection != prepareTurnProductionProjectionV1 {
-			if ce, err := prepareTurnRecordPrefetchedRead(run.measurement, "db.ListCharacterEvents", run.reads.characterEvents); err == nil {
-				run.charEvents = ce
-				run.sessionStateReads["character_events"] = true
-			} else if !errors.Is(err, store.ErrNotEnabled) {
-				run.readErrs = append(run.readErrs, err)
-			}
 		}
 		if pt, err := prepareTurnRecordPrefetchedRead(run.measurement, "db.ListPendingThreads", run.reads.pendingThreads); err == nil {
 			run.pendingThreads = pt
 			run.readsOK++
-			run.sessionStateReads["pending_threads"] = true
 		} else {
 			run.pendingThreadReadErr = err
 			if !errors.Is(err, store.ErrNotEnabled) {
@@ -886,7 +813,6 @@ func (run *prepareTurnRun) readRows() {
 		}
 		if activeStateReadErr == nil {
 			run.readsOK++
-			run.sessionStateReads["active_states"] = true
 		} else if !errors.Is(activeStateReadErr, store.ErrNotEnabled) {
 			run.readErrs = append(run.readErrs, activeStateReadErr)
 		}
@@ -930,7 +856,6 @@ func (run *prepareTurnRun) readRows() {
 			if _, ownerOK := run.s.Store.(store.ProtagonistEntityMemoryOwnerIndexStore); ownerOK {
 				owners, ownerErr := prepareTurnRecordPrefetchedRead(run.measurement, "db.ListProtagonistEntityMemoryOwners", run.reads.entityOwners)
 				if ownerErr == nil {
-					run.entityOwnerIndexCount = len(owners)
 					ownerIdentityMemories := make([]store.ProtagonistEntityMemory, 0, len(owners))
 					for _, owner := range owners {
 						ownerIdentityMemories = append(ownerIdentityMemories, store.ProtagonistEntityMemory{
@@ -949,35 +874,20 @@ func (run *prepareTurnRun) readRows() {
 						}),
 					)
 					scopedOwners := prepareTurnDirectEntityMemoryOwnersWithAliases(ownerScopeQuery, owners, ownerIdentityAliases)
-					run.entityOwnerScopeMatchCount = len(scopedOwners)
 					for _, owner := range scopedOwners {
 						if key := strings.TrimSpace(owner.OwnerEntityKey); key != "" {
 							memoryFilter.OwnerEntityKeys = append(memoryFilter.OwnerEntityKeys, key)
 						}
 					}
-					switch {
-					case len(owners) == 0:
-						run.entityMemoryReadPolicy = "owner_index_empty_all_rows_then_semantic_filter"
-					case len(memoryFilter.OwnerEntityKeys) == 0:
-						run.entityMemoryReadPolicy = "owner_index_no_current_owner_match_all_rows_then_semantic_filter"
-					default:
-						run.entityMemoryReadPolicy = "owner_index_exact_scope"
-					}
 				} else if !errors.Is(ownerErr, store.ErrNotEnabled) {
 					run.readErrs = append(run.readErrs, ownerErr)
-					run.entityMemoryReadPolicy = "owner_index_failed_all_rows_then_semantic_filter"
-				} else {
-					run.entityMemoryReadPolicy = "owner_index_unavailable_all_rows_then_semantic_filter"
 				}
-			} else {
-				run.entityMemoryReadPolicy = "owner_index_unavailable_all_rows_then_semantic_filter"
 			}
 			memories, err := prepareTurnMeasureRead(run.measurement, "db.ListProtagonistEntityMemories", func() ([]store.ProtagonistEntityMemory, error) {
 				return entityStore.ListProtagonistEntityMemories(ctx, memoryFilter)
 			})
 			if err == nil {
 				run.characterPrivateMemories = append(run.characterPrivateMemories, memories...)
-				run.entityMemoryReadCount = len(memories)
 				if len(memories) > 0 {
 					run.readsOK++
 				}
@@ -1026,7 +936,7 @@ func (run *prepareTurnRun) readRows() {
 
 // keepHistory drops the rows that do not come before the current turn.
 func (run *prepareTurnRun) keepHistory() {
-	materializedBeforeCurrentTurnFence := len(run.memories) + len(run.kgTriples) + len(run.evidence) + len(run.chatLogs) + len(run.storylines) + len(run.worldRules) + len(run.charStates) + len(run.charEvents) + len(run.pendingThreads) + len(run.activeStates) + len(run.canonicalLayers) + len(run.episodeSums) + len(run.personaEntries) + len(run.characterPrivateMemories) + len(run.characterPerspectiveUnits) + len(run.activeInteractionUnits) + len(run.narrativeCurrentValues) + len(run.storyClockCurrentValues) + len(run.reversibleCurrentValues)
+	materializedBeforeCurrentTurnFence := len(run.memories) + len(run.kgTriples) + len(run.evidence) + len(run.chatLogs) + len(run.storylines) + len(run.worldRules) + len(run.charStates) + len(run.pendingThreads) + len(run.activeStates) + len(run.canonicalLayers) + len(run.episodeSums) + len(run.personaEntries) + len(run.characterPrivateMemories) + len(run.characterPerspectiveUnits) + len(run.activeInteractionUnits) + len(run.narrativeCurrentValues) + len(run.storyClockCurrentValues) + len(run.reversibleCurrentValues)
 	run.memories = prepareTurnHistoryBeforeCurrent(run.memories, run.currentTurnFence, func(item store.Memory) int { return item.TurnIndex })
 	run.evidence = prepareTurnHistoryBeforeCurrent(run.evidence, run.currentTurnFence, func(item store.DirectEvidence) int {
 		return maxInt(item.SourceTurnStart, maxInt(item.SourceTurnEnd, item.TurnAnchor))
@@ -1038,7 +948,6 @@ func (run *prepareTurnRun) keepHistory() {
 	})
 	run.worldRules = prepareTurnHistoryBeforeCurrent(run.worldRules, run.currentTurnFence, func(item store.WorldRule) int { return item.SourceTurn })
 	run.charStates = prepareTurnHistoryBeforeCurrent(run.charStates, run.currentTurnFence, func(item store.CharacterState) int { return item.TurnIndex })
-	run.charEvents = prepareTurnHistoryBeforeCurrent(run.charEvents, run.currentTurnFence, func(item store.CharacterEvent) int { return item.TurnIndex })
 	run.pendingThreads = prepareTurnHistoryBeforeCurrent(run.pendingThreads, run.currentTurnFence, func(item store.PendingThread) int {
 		return maxInt(item.SourceTurn, maxInt(item.CreatedTurn, item.ResolvedTurn))
 	})
@@ -1056,7 +965,7 @@ func (run *prepareTurnRun) keepHistory() {
 	run.storyClockCurrentValues = prepareTurnHistoryBeforeCurrent(run.storyClockCurrentValues, run.currentTurnFence, func(item store.StatusCurrentValue) int { return item.SourceTurn })
 	run.bodyTrackingCurrentValues = prepareTurnHistoryBeforeCurrent(run.bodyTrackingCurrentValues, run.currentTurnFence, store.StatusCurrentObservationTurn)
 	run.reversibleCurrentValues = prepareTurnHistoryBeforeCurrent(run.reversibleCurrentValues, run.currentTurnFence, func(item store.StatusCurrentValue) int { return item.SourceTurn })
-	materializedAfterCurrentTurnFence := len(run.memories) + len(run.kgTriples) + len(run.evidence) + len(run.chatLogs) + len(run.storylines) + len(run.worldRules) + len(run.charStates) + len(run.charEvents) + len(run.pendingThreads) + len(run.activeStates) + len(run.canonicalLayers) + len(run.episodeSums) + len(run.personaEntries) + len(run.characterPrivateMemories) + len(run.characterPerspectiveUnits) + len(run.activeInteractionUnits) + len(run.narrativeCurrentValues) + len(run.storyClockCurrentValues) + len(run.reversibleCurrentValues)
+	materializedAfterCurrentTurnFence := len(run.memories) + len(run.kgTriples) + len(run.evidence) + len(run.chatLogs) + len(run.storylines) + len(run.worldRules) + len(run.charStates) + len(run.pendingThreads) + len(run.activeStates) + len(run.canonicalLayers) + len(run.episodeSums) + len(run.personaEntries) + len(run.characterPrivateMemories) + len(run.characterPerspectiveUnits) + len(run.activeInteractionUnits) + len(run.narrativeCurrentValues) + len(run.storyClockCurrentValues) + len(run.reversibleCurrentValues)
 	run.materializationTrace["current_turn_fence_applied"] = run.currentTurnFence > 0
 	run.materializationTrace["current_turn_fence_dropped_rows"] = materializedBeforeCurrentTurnFence - materializedAfterCurrentTurnFence
 	var supersededOpenGoalTrace map[string]any
@@ -1075,10 +984,9 @@ func (run *prepareTurnRun) keepHistory() {
 	run.materializationTrace["character_state_rows"] = len(run.charStates)
 	run.materializationTrace["active_state_rows"] = len(run.activeStates)
 	run.materializationTrace["canonical_state_rows"] = len(run.canonicalLayers)
-	run.materializationTrace["character_event_rows"] = len(run.charEvents)
 	run.materializationTrace["active_interaction_rows"] = len(run.activeInteractionUnits)
 	run.materializationTrace["total_history_rows"] = len(run.memories) + len(run.kgTriples) + len(run.evidence) + len(run.chatLogs)
-	run.materializationTrace["total_materialized_rows"] = len(run.memories) + len(run.kgTriples) + len(run.evidence) + len(run.chatLogs) + len(run.charStates) + len(run.activeStates) + len(run.canonicalLayers) + len(run.charEvents)
+	run.materializationTrace["total_materialized_rows"] = len(run.memories) + len(run.kgTriples) + len(run.evidence) + len(run.chatLogs) + len(run.charStates) + len(run.activeStates) + len(run.canonicalLayers)
 	run.supportRecallLimit = len(run.memories) + len(run.kgTriples) + len(run.evidence) + len(run.chatLogs) + len(run.storylines) + len(run.worldRules) + len(run.charStates) + len(run.pendingThreads) + len(run.canonicalLayers) + len(run.episodeSums) + len(run.personaEntries) + len(run.characterPrivateMemories)
 	run.timing.addElapsed("store_reads", run.storeReadsStartedAt)
 }
@@ -1124,8 +1032,7 @@ func (run *prepareTurnRun) selectLorebook() (answered bool) {
 // memories that belong to the scene.
 func (run *prepareTurnRun) filterRecollections() {
 	recollectionStartedAt := time.Now()
-	var personaRoleTrace map[string]any
-	run.characterPrivateMemories, personaRoleTrace = excludeRisuPersonaFromStoredNPCMemories(run.characterPrivateMemories, run.req.ClientMeta)
+	run.characterPrivateMemories, _ = excludeRisuPersonaFromStoredNPCMemories(run.characterPrivateMemories, run.req.ClientMeta)
 	// These four read identities from the store one surface at a time. Each
 	// reads only the values above and none uses another's result, so they
 	// run concurrently and are assigned in the original order afterwards.
@@ -1150,25 +1057,14 @@ func (run *prepareTurnRun) filterRecollections() {
 	}()
 	go func() {
 		defer recollectionReads.Done()
-		characterProjection = run.s.canonicalCharacterReadProjection(run.r.Context(), run.sid, run.charStates, run.charEvents)
+		characterProjection = run.s.canonicalCharacterReadProjection(run.r.Context(), run.sid, run.charStates, nil)
 	}()
 	recollectionReads.Wait()
 	run.characterPrivateMemories = canonicalCharacterMemories
 	run.kgTriples = canonicalKGTriples
 	run.charStates = characterProjection.States
-	run.charEvents = characterProjection.Events
-	var personaRelevanceTrace map[string]any
-	run.personaEntries, personaRelevanceTrace = filterPrepareTurnPersonaRecollections(run.rawUserInput, run.memories, run.activeStates, run.canonicalLayers, run.pendingThreads, run.personaEntries, run.chatLogs)
-	run.recollectionRelevance = filterPrepareTurnEntityRecollectionsWithAliases(run.rawUserInput, run.memories, run.activeStates, run.canonicalLayers, run.pendingThreads, run.personaEntries, &run.characterPrivateMemories, run.entityIdentityAliases, run.chatLogs)
-	run.recollectionRelevance["risu_persona_role_resolution"] = personaRoleTrace
-	run.recollectionRelevance["persona_recollection_relevance"] = personaRelevanceTrace
-	run.recollectionRelevance["candidate_read_policy"] = run.entityMemoryReadPolicy
-	run.recollectionRelevance["candidate_count_limit"] = nil
-	run.recollectionRelevance["relevance_before_delivery_cap"] = true
-	run.recollectionRelevance["owner_index_count"] = run.entityOwnerIndexCount
-	run.recollectionRelevance["relevant_owner_scope_match_count"] = run.entityOwnerScopeMatchCount
-	run.recollectionRelevance["scoped_owner_memory_read_count"] = run.entityMemoryReadCount
-	run.recollectionRelevance["scoped_owner_batch_query"] = run.entityOwnerScopeMatchCount > 0
+	run.personaEntries, _ = filterPrepareTurnPersonaRecollections(run.rawUserInput, run.memories, run.activeStates, run.canonicalLayers, run.pendingThreads, run.personaEntries, run.chatLogs)
+	filterPrepareTurnEntityRecollectionsWithAliases(run.rawUserInput, run.memories, run.activeStates, run.canonicalLayers, run.pendingThreads, run.personaEntries, &run.characterPrivateMemories, run.entityIdentityAliases, run.chatLogs)
 	run.timing.addElapsed("recollection_filter", recollectionStartedAt)
 }
 
@@ -1674,97 +1570,7 @@ func (run *prepareTurnRun) buildInputPacks() {
 	run.injectionPack["primary_canon_base_status"] = run.primaryCanonBase.Status
 	run.injectionPack["injection_text"] = nilIfEmpty(run.injectionText)
 
-	queryPreview := run.rawUserInput
-
-	run.recallResult = map[string]any{}
-	if run.responseProjection != prepareTurnProductionProjectionV1 {
-		run.recallResult = buildRecallResult(
-			run.sid,
-			queryPreview,
-			run.degraded,
-			run.memories,
-			run.evidence,
-			run.kgTriples,
-			run.episodeSums,
-			run.chatLogs,
-			run.resumePack,
-			run.vectorShadow,
-			run.storylines,
-			run.worldRules,
-			run.pendingThreads,
-			run.profile,
-			run.memoryTopK,
-			run.injectionAssembly.MemoryRecallQuery,
-		)
-	}
-
-	run.packetMode = "store_backed_shadow"
-	if run.degraded {
-		run.packetMode = "off"
-	}
-
-	if run.injectionText != "" {
-		run.injectionOut = run.injectionText
-	}
-	if run.inputContextText != "" {
-		run.inputContextOut = run.inputContextText
-	}
-
-	run.sessionState = map[string]any{}
-	run.narrativeControl = map[string]any{}
-	run.continuityPack = map[string]any{}
 	run.progressionLedger = buildProgressionLedger(run.sid, run.degraded, run.storylines, run.worldRules, run.pendingThreads, run.episodeSums, run.supportRecallLimit)
-	run.personaRecollection = map[string]any{}
-	run.characterPrivateRecollection = map[string]any{}
-	if run.responseProjection != prepareTurnProductionProjectionV1 {
-		run.sessionState = buildSessionState(run.sid, run.degraded, run.activeStates, run.storylines, run.charStates, run.charEvents, run.chatLogs, run.worldRules, run.pendingThreads, run.sessionStateReads)
-		run.narrativeControl = buildNarrativeControl(run.degraded, run.storylines, run.worldRules, run.pendingThreads, run.charStates)
-		run.continuityPack = buildContinuityPack(run.sid, queryPreview, run.degraded, run.resumePack, run.episodeSums, run.chatLogs, run.activeStates, run.canonicalLayers, run.supportRecallLimit)
-		run.personaRecollection = buildPersonaRecollectionSurface(run.sid, run.personaEntries, run.injectionAssembly.PersonaText)
-		run.characterPrivateRecollection = buildCharacterPrivateRecollectionSurface(run.sid, run.characterPrivateMemories, run.injectionAssembly.CharacterPrivateText)
-	}
-}
-
-// describeRetrieval fills the retrieval descriptions only the full answer shows.
-func (run *prepareTurnRun) describeRetrieval() {
-	// Historical migration/debug surfaces are excluded from the production
-	// compact projection. They remain available to explicit legacy callers.
-
-	var indexSnapshot map[string]any
-	if run.responseProjection != prepareTurnProductionProjectionV1 {
-		run.retrievalRoleBoundary = buildRetrievalRoleBoundary(run.sid, run.storylines, run.worldRules, run.charStates, run.activeStates, run.pendingThreads, run.chatLogs)
-		run.retrievalIndexIR = buildRetrievalIndexIRSupportOnly(run.recallResult, run.memories, run.evidence, run.kgTriples, run.chatLogs, run.resumePack)
-		run.retrievalExtendAuthority = buildRetrievalExtendAuthority(run.retrievalRoleBoundary)
-		run.temporalReadValidityFirst = buildTemporalReadValidityFirst(run.chatLogs, run.episodeSums, len(run.chatLogs))
-		run.sessionMemoryBoundary = buildSessionMemoryBoundary(run.sid, run.activeStates, run.pendingThreads, run.chatLogs, run.storylines, run.worldRules, run.charStates)
-		run.bridgePromotionEntry = buildBridgePromotionEntry(run.sid, run.pendingThreads, run.canonicalLayers)
-		run.sessionFirstPermanentFallbackReadRule = buildSessionFirstPermanentFallbackReadRule(run.sid, run.sessionMemoryBoundary, run.retrievalRoleBoundary)
-		run.promotionWaitVisibility = buildPromotionWaitVisibility(run.sid, run.pendingThreads, run.canonicalLayers, run.chatLogs)
-		run.retrievalUnitsIR = buildRetrievalUnitsIR(run.sid, run.memories, run.evidence, run.kgTriples, run.chatLogs, run.resumePack)
-		run.directEvidenceDualRepresentation = buildDirectEvidenceDualRepresentation(run.evidence)
-		run.sourceTaggedRetrievalUnitSurface = buildSourceTaggedRetrievalUnitSurface(run.memories, run.evidence, run.kgTriples, run.chatLogs, run.resumePack)
-		run.rawTurnSpanMetadata = buildRawTurnSpanMetadata(run.chatLogs, run.episodeSums, run.memories, run.evidence, run.resumePack)
-		run.signalMixContract = buildSignalMixContract(run.sid, run.memories, run.evidence, run.kgTriples, run.chatLogs, run.episodeSums)
-		run.queryClassRouting = buildQueryClassRouting(run.sid, run.memories, run.evidence, run.kgTriples, run.chatLogs, run.episodeSums)
-		run.retrievalResultInspection = buildRetrievalResultInspection(run.sid, run.memories, run.evidence, run.kgTriples, run.chatLogs, run.episodeSums, run.supportRecallLimit)
-		run.sparseTailRecall = buildSparseTailRecall(run.sid, run.memories, run.evidence, run.kgTriples, run.chatLogs, run.episodeSums)
-		run.validityWindowReading = buildValidityWindowReading(run.sid, run.chatLogs, run.episodeSums, run.evidence, run.memories)
-		run.truthCoexistenceRules = buildTruthCoexistenceRules(run.sid, run.evidence, run.memories, run.chatLogs)
-		run.temporalDisambiguationContract = buildTemporalDisambiguationContract(run.sid, run.chatLogs, run.episodeSums, run.evidence, run.memories)
-		run.promotionLagInvisibilitySplit = buildPromotionLagInvisibilitySplit(run.sid, run.pendingThreads, run.canonicalLayers, run.chatLogs, run.evidence)
-		run.sessionPermanentAuthorityReplay = buildSessionPermanentAuthorityReplay(run.sid, run.retrievalRoleBoundary)
-		run.normalizedUnitSupportOnlyReplay = buildNormalizedUnitSupportOnlyReplay(run.sid, run.retrievalUnitsIR)
-		run.multiSignalRetrievalInspectionReplay = buildMultiSignalRetrievalInspectionReplay(run.sid, run.signalMixContract, run.retrievalResultInspection)
-		run.validityWindowTemporalReplay = buildValidityWindowTemporalReplay(run.sid, run.temporalReadValidityFirst, run.validityWindowReading)
-		run.sourceTaggedAuthorityAwareAssemblyReplay = buildSourceTaggedAuthorityAwareAssemblyReplay(run.sid, run.sourceTaggedRetrievalUnitSurface, run.retrievalRoleBoundary)
-		run.criticTruncationSpilloverReplay = buildCriticTruncationSpilloverReplay(run.sid, run.rawTurnSpanMetadata, run.sparseTailRecall, run.retrievalUnitsIR)
-		documents := run.retrievalDocuments()
-		indexSnapshot = retrievalIndexSnapshotFromDocuments(run.sid, documents)
-		run.sessionPartitionedIndex = buildSessionPartitionedIndex(run.sid, documents, indexSnapshot)
-		run.indexLifecycle = buildIndexLifecycle(run.sid, run.vectorShadow)
-		run.sourceLookupAudit = buildSourceLookupAudit(run.sid, run.evidence, run.memories, run.kgTriples, run.chatLogs)
-		run.runtimeToggle = buildRuntimeToggle(run.sid, run.degraded, run.injectionEnabled, run.inputContextEnabled, run.maxInjectionChars, run.maxInputContextChars)
-	}
 }
 
 // prepareGuidance decides whether the Publisher may guide this turn.
@@ -2118,17 +1924,6 @@ func (run *prepareTurnRun) planPayload() {
 
 // describeAnswer builds the previews and timings that go with the answer.
 func (run *prepareTurnRun) describeAnswer() {
-	if run.injectionText == "" {
-		run.injectionOut = nil
-	} else {
-		run.injectionOut = run.injectionText
-	}
-	if run.inputContextText == "" {
-		run.inputContextOut = nil
-	} else {
-		run.inputContextOut = run.inputContextText
-	}
-	run.helperBudgetGovernorTrace = buildHelperBudgetGovernorTrace(run.injectionAssembly, run.maxInjectionChars)
 
 	run.tracePreview = map[string]any{
 		"source":          "go_r1_read_shadow",
@@ -2160,8 +1955,6 @@ func (run *prepareTurnRun) describeAnswer() {
 	for k, v := range progressionLedgerTracePreviewFields(run.progressionLedger) {
 		run.tracePreview[k] = v
 	}
-	run.writebackPreview = buildWritebackPreview(run.degraded)
-	run.shadowCompareRecord = buildGenerationPacketShadowCompareRecord(run.injectionAssembly, run.inputContextText)
 	run.inputTransparencyModel = buildPrepareTurnInputTransparencyRenderModel(run.sid, run.turnIndex, run.rawUserInput, run.inputContextText, run.injectionEnabled, run.inputContextEnabled, run.inputContextTruncated, run.degraded, run.fallbackReason, run.injectionAssembly)
 	run.inputTransparencyModel["payload_application_plan"] = run.payloadApplicationPlan
 	run.inputTransparencyModel["memory_transport_plan"] = run.memoryTransportPlan
@@ -2195,107 +1988,103 @@ func (run *prepareTurnRun) describeAnswer() {
 	run.publisherCallBudgetLedger = nilIfEmptyMap(mapFromAny(mapFromAny(run.supervisorInputPack["llm_trace"])["provider_call_budget_ledger"]))
 }
 
-// writeCompactAnswer answers the plugin.
-func (run *prepareTurnRun) writeCompactAnswer() (answered bool) {
-	if run.responseProjection == prepareTurnProductionProjectionV1 {
-		compactEffectiveInputPreview := make(map[string]any, len(run.effectiveInputPreview))
-		for key, value := range run.effectiveInputPreview {
-			compactEffectiveInputPreview[key] = value
-		}
-		delete(compactEffectiveInputPreview, "payload_application_plan")
-		delete(compactEffectiveInputPreview, "memory_transport_plan")
-		responseMemoryDeliveryPlan := compactPrepareTurnMemoryQueryText(mapFromAny(run.injectionPack["memory_delivery_plan"]))
-		responseInputTransparencyModel := run.inputTransparencyModel
-		responseMemoryRecallPlan := mapFromAny(run.injectionPack["memory_recall_plan"])
-		if !clientDebugRequested(run.r) {
-			// Normal mode: keep the LLM payload and decisions, drop diagnostic
-			// texts the plugin never reads (see prepare_turn_lean_response.go).
-			responseMemoryDeliveryPlan = leanPrepareTurnMemoryDeliveryPlan(responseMemoryDeliveryPlan)
-			languageTrace := []string{"counts", "language_aware_injection"}
-			compactEffectiveInputPreview = withoutNestedKey(compactEffectiveInputPreview, languageTrace, "memory_language_trace")
-			responseInputTransparencyModel = withoutNestedKey(responseInputTransparencyModel, languageTrace, "memory_language_trace")
-			responseInputTransparencyModel = withoutNestedKey(responseInputTransparencyModel, []string{"language_injection_trace"}, "memory_language_trace")
-			characterMemory := []string{"counts", "character_memory_delivery"}
-			compactEffectiveInputPreview = withoutNestedKey(compactEffectiveInputPreview, characterMemory, "eligible_items")
-			responseInputTransparencyModel = withoutNestedKey(responseInputTransparencyModel, characterMemory, "eligible_items")
-			responseInputTransparencyModel = withoutRenderBlockTexts(responseInputTransparencyModel)
-			responseMemoryRecallPlan = withoutNestedKey(responseMemoryRecallPlan, []string{"selection"}, "selected_lineage_items")
-		}
-		run.tracePreview["response_projection"] = map[string]any{
-			"contract_version": prepareTurnProductionProjectionV1,
-			"status":           "ready",
-			"legacy_surfaces":  "omitted",
-		}
-		compactInjectionPack := map[string]any{
-			"contract_version": "prepare_turn.compact_injection_pack.v1",
-			"counts": map[string]any{
-				"retrieval_methods": run.injectionAssembly.Counts["retrieval_methods"],
-			},
-			"payload_application_plan":        run.payloadApplicationPlan,
-			"memory_recall_plan":              responseMemoryRecallPlan,
-			"memory_delivery_plan":            responseMemoryDeliveryPlan,
-			"memory_delivery_lineage":         run.boundedMemoryDeliveryLineage,
-			"source_to_payload_lineage":       run.sourceToPayloadLineage,
-			"memory_injection_baseline":       run.memoryInjectionBaseline,
-			"memory_transport_plan":           run.memoryTransportPlan,
-			"turn_finalization_policy":        run.turnFinalizationPolicy,
-			"temporal_packet":                 run.injectionPack["temporal_packet"],
-			"temporal_packet_text":            run.injectionPack["temporal_packet_text"],
-			"character_perspective_packet":    run.injectionPack["character_perspective_packet"],
-			"character_perspective_text":      run.injectionPack["character_perspective_text"],
-			"active_interaction_packet":       run.injectionPack["active_interaction_packet"],
-			"active_interaction_public_text":  run.injectionPack["active_interaction_public_text"],
-			"active_interaction_guarded_text": run.injectionPack["active_interaction_guarded_text"],
-			"reversible_state_packet":         run.injectionPack["reversible_state_packet"],
-			"reversible_state_text":           run.injectionPack["reversible_state_text"],
-			"lorebook_reference_recall":       run.lorebookReference,
-		}
-		response := map[string]any{
-			"status":                          "ok",
-			"backend_instance_id":             run.s.backendInstanceID(),
-			"source":                          "shadow",
-			"response_projection":             prepareTurnProductionProjectionV1,
-			"chat_session_id":                 run.sid,
-			"generated_at":                    time.Now().UTC().Format(time.RFC3339),
-			"request_type":                    run.requestType,
-			"fallback_reason":                 run.fallbackReason,
-			"supervisor_result":               run.supervisorResult,
-			"publisher_call_budget_ledger":    run.publisherCallBudgetLedger,
-			"injection_pack":                  compactInjectionPack,
-			"payload_application_plan":        run.payloadApplicationPlan,
-			"source_to_payload_lineage":       run.sourceToPayloadLineage,
-			"memory_injection_baseline":       run.memoryInjectionBaseline,
-			"memory_transport_plan":           run.memoryTransportPlan,
-			"turn_finalization_policy":        run.turnFinalizationPolicy,
-			"memory_transport_payload":        run.memoryTransportPayload,
-			"memory_budget_resolution":        run.memoryBudgetResolution,
-			"language_context":                run.languageContext,
-			"input_transparency_model":        responseInputTransparencyModel,
-			"effective_input_preview":         compactEffectiveInputPreview,
-			"backend_timing":                  run.backendTiming,
-			"turn_workflow_hud":               run.turnWorkflowHUD,
-			"source_contract":                 run.prepareSourceContract,
-			"current_input_decision":          run.currentInputDecision,
-			"message_source_envelope":         run.currentInputDecision.Envelope,
-			"session_bootstrap":               run.sessionBootstrap,
-			"host_context_reference_evidence": run.hostContextReferenceEvidence,
-			"response_execution_contract":     run.responseExecutionContract,
-			"trace_preview":                   run.tracePreview,
-			"reference_injection": map[string]any{
-				"enabled":          run.referenceInjectionEnabled,
-				"applied":          run.referenceText != "",
-				"selected_count":   len(run.referenceRecall.InjectionItems),
-				"injected_count":   run.referenceInjectedCount,
-				"scene_used_chars": run.referenceSceneUsedChars,
-				"budget_policy":    run.referenceBudgetPolicy,
-			},
-			"lorebook_reference": run.lorebookReference,
-		}
-		if !clientDebugRequested(run.r) {
-			response = withoutRepeatedPlans(response)
-		}
-		writeLargeJSON(run.w, http.StatusOK, response)
-		return true
+// writeAnswer answers the plugin.
+func (run *prepareTurnRun) writeAnswer() {
+	compactEffectiveInputPreview := make(map[string]any, len(run.effectiveInputPreview))
+	for key, value := range run.effectiveInputPreview {
+		compactEffectiveInputPreview[key] = value
 	}
-	return false
+	delete(compactEffectiveInputPreview, "payload_application_plan")
+	delete(compactEffectiveInputPreview, "memory_transport_plan")
+	responseMemoryDeliveryPlan := compactPrepareTurnMemoryQueryText(mapFromAny(run.injectionPack["memory_delivery_plan"]))
+	responseInputTransparencyModel := run.inputTransparencyModel
+	responseMemoryRecallPlan := mapFromAny(run.injectionPack["memory_recall_plan"])
+	if !clientDebugRequested(run.r) {
+		// Normal mode: keep the LLM payload and decisions, drop diagnostic
+		// texts the plugin never reads (see prepare_turn_lean_response.go).
+		responseMemoryDeliveryPlan = leanPrepareTurnMemoryDeliveryPlan(responseMemoryDeliveryPlan)
+		languageTrace := []string{"counts", "language_aware_injection"}
+		compactEffectiveInputPreview = withoutNestedKey(compactEffectiveInputPreview, languageTrace, "memory_language_trace")
+		responseInputTransparencyModel = withoutNestedKey(responseInputTransparencyModel, languageTrace, "memory_language_trace")
+		responseInputTransparencyModel = withoutNestedKey(responseInputTransparencyModel, []string{"language_injection_trace"}, "memory_language_trace")
+		characterMemory := []string{"counts", "character_memory_delivery"}
+		compactEffectiveInputPreview = withoutNestedKey(compactEffectiveInputPreview, characterMemory, "eligible_items")
+		responseInputTransparencyModel = withoutNestedKey(responseInputTransparencyModel, characterMemory, "eligible_items")
+		responseInputTransparencyModel = withoutRenderBlockTexts(responseInputTransparencyModel)
+		responseMemoryRecallPlan = withoutNestedKey(responseMemoryRecallPlan, []string{"selection"}, "selected_lineage_items")
+	}
+	run.tracePreview["response_projection"] = map[string]any{
+		"contract_version": prepareTurnProductionProjectionV1,
+		"status":           "ready",
+		"legacy_surfaces":  "omitted",
+	}
+	compactInjectionPack := map[string]any{
+		"contract_version": "prepare_turn.compact_injection_pack.v1",
+		"counts": map[string]any{
+			"retrieval_methods": run.injectionAssembly.Counts["retrieval_methods"],
+		},
+		"payload_application_plan":        run.payloadApplicationPlan,
+		"memory_recall_plan":              responseMemoryRecallPlan,
+		"memory_delivery_plan":            responseMemoryDeliveryPlan,
+		"memory_delivery_lineage":         run.boundedMemoryDeliveryLineage,
+		"source_to_payload_lineage":       run.sourceToPayloadLineage,
+		"memory_injection_baseline":       run.memoryInjectionBaseline,
+		"memory_transport_plan":           run.memoryTransportPlan,
+		"turn_finalization_policy":        run.turnFinalizationPolicy,
+		"temporal_packet":                 run.injectionPack["temporal_packet"],
+		"temporal_packet_text":            run.injectionPack["temporal_packet_text"],
+		"character_perspective_packet":    run.injectionPack["character_perspective_packet"],
+		"character_perspective_text":      run.injectionPack["character_perspective_text"],
+		"active_interaction_packet":       run.injectionPack["active_interaction_packet"],
+		"active_interaction_public_text":  run.injectionPack["active_interaction_public_text"],
+		"active_interaction_guarded_text": run.injectionPack["active_interaction_guarded_text"],
+		"reversible_state_packet":         run.injectionPack["reversible_state_packet"],
+		"reversible_state_text":           run.injectionPack["reversible_state_text"],
+		"lorebook_reference_recall":       run.lorebookReference,
+	}
+	response := map[string]any{
+		"status":                          "ok",
+		"backend_instance_id":             run.s.backendInstanceID(),
+		"source":                          "shadow",
+		"response_projection":             prepareTurnProductionProjectionV1,
+		"chat_session_id":                 run.sid,
+		"generated_at":                    time.Now().UTC().Format(time.RFC3339),
+		"request_type":                    run.requestType,
+		"fallback_reason":                 run.fallbackReason,
+		"supervisor_result":               run.supervisorResult,
+		"publisher_call_budget_ledger":    run.publisherCallBudgetLedger,
+		"injection_pack":                  compactInjectionPack,
+		"payload_application_plan":        run.payloadApplicationPlan,
+		"source_to_payload_lineage":       run.sourceToPayloadLineage,
+		"memory_injection_baseline":       run.memoryInjectionBaseline,
+		"memory_transport_plan":           run.memoryTransportPlan,
+		"turn_finalization_policy":        run.turnFinalizationPolicy,
+		"memory_transport_payload":        run.memoryTransportPayload,
+		"memory_budget_resolution":        run.memoryBudgetResolution,
+		"language_context":                run.languageContext,
+		"input_transparency_model":        responseInputTransparencyModel,
+		"effective_input_preview":         compactEffectiveInputPreview,
+		"backend_timing":                  run.backendTiming,
+		"turn_workflow_hud":               run.turnWorkflowHUD,
+		"source_contract":                 run.prepareSourceContract,
+		"current_input_decision":          run.currentInputDecision,
+		"message_source_envelope":         run.currentInputDecision.Envelope,
+		"session_bootstrap":               run.sessionBootstrap,
+		"host_context_reference_evidence": run.hostContextReferenceEvidence,
+		"response_execution_contract":     run.responseExecutionContract,
+		"trace_preview":                   run.tracePreview,
+		"reference_injection": map[string]any{
+			"enabled":          run.referenceInjectionEnabled,
+			"applied":          run.referenceText != "",
+			"selected_count":   len(run.referenceRecall.InjectionItems),
+			"injected_count":   run.referenceInjectedCount,
+			"scene_used_chars": run.referenceSceneUsedChars,
+			"budget_policy":    run.referenceBudgetPolicy,
+		},
+		"lorebook_reference": run.lorebookReference,
+	}
+	if !clientDebugRequested(run.r) {
+		response = withoutRepeatedPlans(response)
+	}
+	writeLargeJSON(run.w, http.StatusOK, response)
 }

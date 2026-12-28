@@ -1,10 +1,11 @@
 package httpapi
 
 import (
-	"github.com/risulongmemory/archive-center-go/internal/dto"
-	"github.com/risulongmemory/archive-center-go/internal/store"
 	"strings"
 	"testing"
+
+	"github.com/risulongmemory/archive-center-go/internal/dto"
+	"github.com/risulongmemory/archive-center-go/internal/store"
 )
 
 func TestBoundaryCarryIntegrationR1ArrayRecordDelivery(t *testing.T) {

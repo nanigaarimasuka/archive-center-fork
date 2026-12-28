@@ -1275,7 +1275,7 @@ func TestPersonaCapsuleLiveSmokeCreateAttachPrepareTurnSupportOnly(t *testing.T)
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodPost, "/prepare-turn", strings.NewReader(prepareBody))
 	req.Header.Set("Content-Type", "application/json")
-	mux.ServeHTTP(rec, req)
+	servePreparedTurn(t, srv, rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("prepare-turn status = %d body=%s", rec.Code, rec.Body.String())
 	}
@@ -1311,13 +1311,6 @@ func TestPersonaCapsuleLiveSmokeCreateAttachPrepareTurnSupportOnly(t *testing.T)
 	secretGuard, ok := policy["secret_guard"].(map[string]any)
 	if !ok || secretGuard["active"] != true {
 		t.Fatalf("persona recollection policy secret_guard mismatch: %+v", policy["secret_guard"])
-	}
-	surface, ok := prepareResp["persona_recollection"].(map[string]any)
-	if !ok || surface["status"] != "ready" || surface["would_write"] != false || surface["would_call_llm"] != false {
-		t.Fatalf("persona recollection surface mismatch: %+v", prepareResp["persona_recollection"])
-	}
-	if surface["secret_guard_active"] != true {
-		t.Fatalf("persona recollection surface missing active secret guard: %+v", surface)
 	}
 	if len(fake.memories) != 0 || len(fake.evidence) != 0 || len(fake.kgTriples) != 0 {
 		t.Fatalf("persona capsule smoke must not create canonical rows before target confirmation: mem=%d evi=%d kg=%d", len(fake.memories), len(fake.evidence), len(fake.kgTriples))
@@ -1371,7 +1364,7 @@ func TestPersonaCapsuleKoreanLoopSecretGuardPrepareTurn(t *testing.T) {
 	rec = httptest.NewRecorder()
 	req = httptest.NewRequest(http.MethodPost, "/prepare-turn", strings.NewReader(`{"chat_session_id":"new-loop-session","turn_index":1,"raw_user_input":"책상이 이상하게 낯익다.","settings":{"max_injection_chars":1600,"max_input_context_chars":1000,"injection_enabled":true,"input_context_enabled":true,"top_k":3}}`))
 	req.Header.Set("Content-Type", "application/json")
-	mux.ServeHTTP(rec, req)
+	servePreparedTurn(t, srv, rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("prepare-turn status = %d body=%s", rec.Code, rec.Body.String())
 	}
@@ -1399,20 +1392,13 @@ func TestPersonaCapsuleKoreanLoopSecretGuardPrepareTurn(t *testing.T) {
 		t.Fatalf("prepare-turn persona injection omitted the exact protected memory: %q", injectionText)
 	}
 
-	surface, ok := prepareResp["persona_recollection"].(map[string]any)
-	if !ok || surface["status"] != "ready" || surface["secret_guard_active"] != true {
-		t.Fatalf("persona recollection surface missing Korean loop secret guard: %+v", prepareResp["persona_recollection"])
-	}
-	if surface["would_write"] != false || surface["would_call_llm"] != false {
-		t.Fatalf("persona recollection must stay read-only support lane: %+v", surface)
-	}
-	policy, ok := surface["policy"].(map[string]any)
+	policy, ok := mapFromAny(prepareResp["injection_pack"])["persona_recollection_policy"].(map[string]any)
 	if !ok || policy["truth_authority"] != false || policy["canonical_write"] != false || policy["current_world_fact"] != false {
-		t.Fatalf("persona recollection policy promoted secret memory: %+v", surface["policy"])
+		t.Fatalf("persona recollection policy promoted secret memory: %+v", policy)
 	}
-	secretGuard, ok := surface["secret_guard"].(map[string]any)
+	secretGuard, ok := policy["secret_guard"].(map[string]any)
 	if !ok || secretGuard["active"] != true {
-		t.Fatalf("persona secret guard missing: %+v", surface["secret_guard"])
+		t.Fatalf("persona secret guard missing: %+v", policy["secret_guard"])
 	}
 	blockedReveals := toStringSetFromAny(secretGuard["blocked_reveals"])
 	for _, blocked := range []string{"dialogue_announces_regressor_or_reincarnation", "canonical_world_fact_from_capsule_only"} {

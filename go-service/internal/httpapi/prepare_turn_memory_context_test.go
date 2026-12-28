@@ -714,7 +714,7 @@ func Test45HTTPContextReachesPayloadAndPublisher(t *testing.T) {
 				request := map[string]any{"chat_session_id": "context45-http", "turn_index": 31, "raw_user_input": "Mira uses the return cube at the archive.", "settings": map[string]any{"injection_enabled": true, "max_injection_chars": 6000, "supervisor_enabled": publisher, "guide_mode": "standard", "guide_strength": "strong"}, "client_meta": map[string]any{"chroma_query_vector": []float64{.1, .2}}}
 				b, _ = json.Marshal(request)
 				rec = httptest.NewRecorder()
-				mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/prepare-turn", bytes.NewReader(b)))
+				servePreparedTurn(t, s, rec, httptest.NewRequest(http.MethodPost, "/prepare-turn", bytes.NewReader(b)))
 				if rec.Code != 200 {
 					t.Fatal(rec.Body.String())
 				}

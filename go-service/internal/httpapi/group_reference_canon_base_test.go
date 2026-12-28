@@ -20,7 +20,7 @@ func TestPrimaryCanonBaseIncludesDynamicWorkAndMembershipWithinReferenceBudget(t
 	mux := http.NewServeMux()
 	srv.RegisterRoutes(mux)
 
-	response := preparePrimaryCanonBase(t, mux, true, 1200, intPointer(1200))
+	response := preparePrimaryCanonBase(t, srv, true, 1200, intPointer(1200))
 	base := response["primary_canon_base"].(map[string]any)
 	if base["status"] != "ready" || base["configured_subbudget_chars"] != float64(1200) {
 		t.Fatalf("base diagnostics = %#v", base)
@@ -91,7 +91,7 @@ func TestPrimaryCanonBaseDoesNotApplyToSupplementOrMissingBinding(t *testing.T) 
 			}
 			mux := http.NewServeMux()
 			srv.RegisterRoutes(mux)
-			response := preparePrimaryCanonBase(t, mux, true, 300, intPointer(1200))
+			response := preparePrimaryCanonBase(t, srv, true, 300, intPointer(1200))
 			base := response["primary_canon_base"].(map[string]any)
 			if base["status"] != test.wantStatus || base["text"] != nil {
 				t.Fatalf("base = %#v", base)
@@ -118,7 +118,7 @@ func TestPrimaryCanonBaseRequiresExplicitBudgetAndInjectionEnablement(t *testing
 			_, _, _, srv := primaryCanonBaseFixtureServer(t, referenceModePrimary)
 			mux := http.NewServeMux()
 			srv.RegisterRoutes(mux)
-			response := preparePrimaryCanonBase(t, mux, test.enabled, 300, test.budget)
+			response := preparePrimaryCanonBase(t, srv, test.enabled, 300, test.budget)
 			base := response["primary_canon_base"].(map[string]any)
 			if base["status"] != test.wantStatus || base["text"] != nil || base["used_chars"] != float64(0) {
 				t.Fatalf("base = %#v", base)
@@ -142,7 +142,7 @@ func TestPrimaryCanonBaseSupplementPrepareDoesNotRunAdditionalPrimaryReads(t *te
 	fake, vectorStore, embeddingCalls, srv := primaryCanonBaseFixtureServer(t, referenceModeSupplement)
 	mux := http.NewServeMux()
 	srv.RegisterRoutes(mux)
-	response := preparePrimaryCanonBase(t, mux, true, 300, intPointer(1200))
+	response := preparePrimaryCanonBase(t, srv, true, 300, intPointer(1200))
 	base := response["primary_canon_base"].(map[string]any)
 	if base["status"] != "not_applicable" {
 		t.Fatalf("supplement base = %#v", base)
@@ -165,7 +165,7 @@ func TestPrimaryCanonBaseConfiguredCapIsBoundedByReferenceTotal(t *testing.T) {
 	srv.RegisterRoutes(mux)
 	mainCap := 120
 	configuredBaseCap := mainCap * 10
-	response := preparePrimaryCanonBase(t, mux, true, mainCap, intPointer(configuredBaseCap))
+	response := preparePrimaryCanonBase(t, srv, true, mainCap, intPointer(configuredBaseCap))
 	base := response["primary_canon_base"].(map[string]any)
 	if base["configured_subbudget_chars"] != float64(configuredBaseCap) || base["effective_subbudget_chars"] != float64(mainCap) || base["reference_total_cap_chars"] != float64(mainCap) {
 		t.Fatalf("bounded primary base = %#v", base)
@@ -202,7 +202,7 @@ func TestPrimaryCanonBaseFirstTurnUsesConfiguredReferenceBudgetBasis(t *testing.
 		},
 	})
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/prepare-turn", bytes.NewReader(body)))
+	servePreparedTurn(t, srv, rec, httptest.NewRequest(http.MethodPost, "/prepare-turn", bytes.NewReader(body)))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("prepare status=%d body=%s", rec.Code, rec.Body.String())
 	}
@@ -225,7 +225,7 @@ func TestPrimaryCanonBaseVectorFailureFallsBackToEligibleDirectCanon(t *testing.
 	vectorStore.exactErr = errors.New("vector unavailable")
 	mux := http.NewServeMux()
 	srv.RegisterRoutes(mux)
-	response := preparePrimaryCanonBase(t, mux, true, 300, intPointer(1200))
+	response := preparePrimaryCanonBase(t, srv, true, 300, intPointer(1200))
 	if response["status"] != "ok" {
 		t.Fatalf("main prepare failed: %#v", response)
 	}
@@ -251,7 +251,7 @@ func TestPrimaryCanonBaseIdentityOnlyIsUndercovered(t *testing.T) {
 	vectorStore.exactResults = nil
 	mux := http.NewServeMux()
 	srv.RegisterRoutes(mux)
-	response := preparePrimaryCanonBase(t, mux, true, 300, intPointer(1200))
+	response := preparePrimaryCanonBase(t, srv, true, 300, intPointer(1200))
 	base := response["primary_canon_base"].(map[string]any)
 	if base["status"] != "undercovered" || len(base["selected_source_ids"].([]any)) != 0 {
 		t.Fatalf("identity-only base = %#v", base)
@@ -265,7 +265,7 @@ func TestPrimaryCanonBaseDependencyFailureDoesNotFailPrepareTurn(t *testing.T) {
 	srv := NewServer(config.Default())
 	mux := http.NewServeMux()
 	srv.RegisterRoutes(mux)
-	response := preparePrimaryCanonBase(t, mux, true, 300, intPointer(1200))
+	response := preparePrimaryCanonBase(t, srv, true, 300, intPointer(1200))
 	if response["status"] != "ok" {
 		t.Fatalf("main prepare failed: %#v", response)
 	}
@@ -305,7 +305,7 @@ func primaryCanonBaseVectorDocument(kind, sourceID string) vector.VectorDocument
 	return doc
 }
 
-func preparePrimaryCanonBase(t *testing.T, handler http.Handler, injectionEnabled bool, mainBudget int, baseBudget *int) map[string]any {
+func preparePrimaryCanonBase(t *testing.T, srv *Server, injectionEnabled bool, mainBudget int, baseBudget *int) map[string]any {
 	t.Helper()
 	settings := map[string]any{
 		"injection_enabled":                      injectionEnabled,
@@ -323,7 +323,7 @@ func preparePrimaryCanonBase(t *testing.T, handler http.Handler, injectionEnable
 		"settings":        settings,
 	})
 	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/prepare-turn", bytes.NewReader(body)))
+	servePreparedTurn(t, srv, rec, httptest.NewRequest(http.MethodPost, "/prepare-turn", bytes.NewReader(body)))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("prepare status=%d body=%s", rec.Code, rec.Body.String())
 	}

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/risulongmemory/archive-center-go/internal/dto"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,6 +14,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/risulongmemory/archive-center-go/internal/dto"
 
 	"github.com/risulongmemory/archive-center-go/internal/store"
 )

@@ -747,23 +747,6 @@ func TestSeq15P130TraceSupervisorEquivalent(t *testing.T) {
 	}
 }
 
-func TestSeq15P131GenerationPacketEquivalent(t *testing.T) {
-	assembly := prepareTurnInjectionAssembly{
-		MemoryText: "Chapter 3: The Deep Forest - the hero enters the woods",
-	}
-	rec := buildGenerationPacketShadowCompareRecord(assembly, "user walks into the forest")
-
-	if _, ok := rec["new_has_chapter"]; !ok {
-		t.Fatal("shadow compare record missing new_has_chapter")
-	}
-	if _, ok := rec["divergence_chapter"]; !ok {
-		t.Fatal("shadow compare record missing divergence_chapter")
-	}
-	if got, _ := rec["new_has_chapter"].(bool); !got {
-		t.Fatal("new_has_chapter should be true for chapter-bearing memory text")
-	}
-}
-
 func TestSeq15P132AggregateContractEquivalent(t *testing.T) {
 	spJSON, _ := json.Marshal(map[string]any{"current_arc": "Aggregate Arc"})
 	dirJSON, _ := json.Marshal(map[string]any{"pressure_level": "calm"})

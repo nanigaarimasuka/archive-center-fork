@@ -38,7 +38,7 @@ func TestPrepareTurnRelationshipAndWorldStateTraceSurface(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/prepare-turn", bytes.NewReader([]byte(body)))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
+	servePreparedTurn(t, srv, rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
 	}
@@ -117,7 +117,7 @@ func TestPrepareTurnTM1aCanonicalConsistencyRecallDocumentsSurface(t *testing.T)
 	req := httptest.NewRequest(http.MethodPost, "/prepare-turn", bytes.NewReader([]byte(body)))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
+	servePreparedTurn(t, srv, rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
 	}
@@ -136,56 +136,6 @@ func TestPrepareTurnTM1aCanonicalConsistencyRecallDocumentsSurface(t *testing.T)
 		t.Fatalf("injection_text missing relationship text: %q", injectionText)
 	}
 
-	sessionState, ok := resp["session_state"].(map[string]any)
-	if !ok {
-		t.Fatalf("session_state is not an object")
-	}
-	threads, ok := sessionState["pending_threads"].([]any)
-	if !ok || len(threads) == 0 {
-		t.Fatalf("session_state.pending_threads missing or empty: %#v", sessionState["pending_threads"])
-	}
-	firstThread, ok := threads[0].(map[string]any)
-	if !ok {
-		t.Fatalf("first pending thread is not an object")
-	}
-	if firstThread["status"] != "open" {
-		t.Fatalf("pending thread status = %v, want open", firstThread["status"])
-	}
-
-	recallResult, ok := resp["recall_result"].(map[string]any)
-	if !ok {
-		t.Fatalf("recall_result is not an object")
-	}
-	documents, ok := recallResult["documents"].([]any)
-	if !ok || len(documents) == 0 {
-		t.Fatalf("recall_result.documents missing or empty: %#v", recallResult["documents"])
-	}
-	foundMemoryDoc := false
-	for _, d := range documents {
-		doc, ok := d.(map[string]any)
-		if !ok {
-			continue
-		}
-		if doc["source_type"] != "memory" {
-			continue
-		}
-		meta, ok := doc["metadata"].(map[string]any)
-		if !ok {
-			t.Fatalf("memory document missing metadata: %#v", doc)
-		}
-		if meta["place_wing"] != "North Wing" {
-			t.Fatalf("memory document place_wing = %v, want North Wing", meta["place_wing"])
-		}
-		if meta["place_room"] != "Scene Room" {
-			t.Fatalf("memory document place_room = %v, want Scene Room", meta["place_room"])
-		}
-		foundMemoryDoc = true
-		break
-	}
-	if !foundMemoryDoc {
-		t.Fatalf("no memory document with place_wing/place_room found in recall_result.documents")
-	}
-
 	injectionPack, ok := resp["injection_pack"].(map[string]any)
 	if !ok {
 		t.Fatalf("injection_pack is not an object")
@@ -194,9 +144,6 @@ func TestPrepareTurnTM1aCanonicalConsistencyRecallDocumentsSurface(t *testing.T)
 		t.Fatalf("injection_pack.would_write = %v, want false", injectionPack["would_write"])
 	}
 
-	if recallResult["would_write"] != false {
-		t.Fatalf("recall_result.would_write = %v, want false", recallResult["would_write"])
-	}
 }
 
 func TestSeq123P83LongMemoryPromotionCandidateMarkers(t *testing.T) {

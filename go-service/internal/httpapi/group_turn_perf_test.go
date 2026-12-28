@@ -23,7 +23,7 @@ func prepareTurnPerfRequest(t *testing.T, srv *Server, body string) (*httptest.R
 	req := httptest.NewRequest(http.MethodPost, "/prepare-turn", bytes.NewBufferString(body))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
+	servePreparedTurn(t, srv, rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("prepare-turn status=%d body=%s", rec.Code, rec.Body.String())
 	}
@@ -34,83 +34,40 @@ func prepareTurnPerfRequest(t *testing.T, srv *Server, body string) (*httptest.R
 	return rec, response
 }
 
-func TestPrepareTurnProductionProjectionPreservesPlanAndShrinksResponse(t *testing.T) {
-	legacyRec, legacy := prepareTurnPerfRequest(t, setupTestServer(), `{
+func TestPrepareTurnAnswerSendsEachPlanOnce(t *testing.T) {
+	_, answer := prepareTurnPerfRequest(t, setupTestServer(), `{
 		"chat_session_id":"perf-projection",
 		"raw_user_input":"Continue the current scene.",
 		"settings":{"guide_strength":"none"}
 	}`)
-	compactRec, compact := prepareTurnPerfRequest(t, setupTestServer(), `{
-		"chat_session_id":"perf-projection",
-		"raw_user_input":"Continue the current scene.",
-		"response_projection":"prepare_turn.production_compact.v1",
-		"settings":{"guide_strength":"none"}
-	}`)
-
-	if compact["response_projection"] != prepareTurnProductionProjectionV1 {
-		t.Fatalf("compact response projection=%v", compact["response_projection"])
+	if answer["response_projection"] != prepareTurnProductionProjectionV1 {
+		t.Fatalf("response projection=%v", answer["response_projection"])
 	}
-	if _, exists := compact["generation_packet"]; exists {
-		t.Fatal("compact production response must omit legacy generation_packet")
+	preview := mapFromAny(answer["effective_input_preview"])
+	if preview["contract_version"] != "effective_input_preview.v1" {
+		t.Fatalf("the effective-input preview contract is missing: %#v", preview)
 	}
-	if !reflect.DeepEqual(compact["payload_application_plan"], legacy["payload_application_plan"]) {
-		t.Fatal("compact projection changed the Go-owned payload application plan")
+	if preview["final_user_text"] != "Continue the current scene." {
+		t.Fatalf("the preview lost the requested user input: %#v", preview)
 	}
-	compactPreview := mapFromAny(compact["effective_input_preview"])
-	if compactPreview["contract_version"] != "effective_input_preview.v1" {
-		t.Fatalf("compact response omitted the effective-input preview contract: %#v", compactPreview)
-	}
-	if compactPreview["final_user_text"] != "Continue the current scene." {
-		t.Fatalf("compact preview lost the requested user input: %#v", compactPreview)
-	}
-	legacyPreview := mapFromAny(legacy["effective_input_preview"])
 	for _, key := range []string{"payload_application_plan", "memory_transport_plan"} {
-		if _, exists := compactPreview[key]; exists {
-			t.Fatalf("compact preview duplicates top-level %s", key)
-		}
-		if value, exists := legacyPreview[key]; !exists || !reflect.DeepEqual(value, legacy[key]) {
-			t.Fatalf("legacy preview lost its existing %s", key)
+		if _, exists := preview[key]; exists {
+			t.Fatalf("the preview duplicates top-level %s", key)
 		}
 	}
-	expectedPreview := map[string]any{}
-	for key, value := range legacyPreview {
-		if key != "payload_application_plan" && key != "memory_transport_plan" {
-			expectedPreview[key] = value
-		}
+	pack := mapFromAny(answer["injection_pack"])
+	if mapFromAny(pack["memory_recall_plan"])["contract_version"] != "memory_recall_plan.v1" {
+		t.Fatalf("memory recall plan missing: %#v", pack["memory_recall_plan"])
 	}
-	if !reflect.DeepEqual(compactPreview, expectedPreview) {
-		t.Fatalf("compact preview changed fields beyond the two repeated plans: compact=%#v legacy=%#v", compactPreview, expectedPreview)
+	if _, ok := pack["temporal_packet"]; !ok ||
+		strings.TrimSpace(extractionStringFromAny(pack["temporal_packet_text"])) == "" {
+		t.Fatalf("the temporal packet is missing: %#v", pack)
 	}
-	legacyRecallPlan := mapFromAny(mapFromAny(legacy["injection_pack"])["memory_recall_plan"])
-	compactRecallPlan := mapFromAny(mapFromAny(compact["injection_pack"])["memory_recall_plan"])
-	if legacyRecallPlan["contract_version"] != "memory_recall_plan.v1" ||
-		!reflect.DeepEqual(compactRecallPlan, legacyRecallPlan) {
-		t.Fatalf("compact projection changed memory recall plan: legacy=%#v compact=%#v", legacyRecallPlan, compactRecallPlan)
-	}
-	compactPack := mapFromAny(compact["injection_pack"])
-	if _, ok := compactPack["temporal_packet"]; !ok ||
-		strings.TrimSpace(extractionStringFromAny(compactPack["temporal_packet_text"])) == "" {
-		t.Fatalf("compact projection dropped the Go-owned temporal packet: %#v", compactPack)
-	}
-	trace := mapFromAny(compact["trace_preview"])
-	orchestration := mapFromAny(trace["compact_orchestration"])
+	orchestration := mapFromAny(mapFromAny(answer["trace_preview"])["compact_orchestration"])
 	if orchestration["contract_version"] != "prepare_turn.compact_orchestration.v1" ||
 		extractionStringFromAny(mapFromAny(orchestration["supervisor"])["status"]) != "disabled" {
-		t.Fatalf("compact orchestration projection is not Go-owned or truthful: %#v", orchestration)
+		t.Fatalf("compact orchestration is not truthful: %#v", orchestration)
 	}
-	if len(compactRec.Body.Bytes()) >= len(legacyRec.Body.Bytes()) {
-		t.Fatalf("compact response bytes=%d, legacy=%d", compactRec.Body.Len(), legacyRec.Body.Len())
-	}
-	if len(compactRec.Body.Bytes())*2 >= len(legacyRec.Body.Bytes()) {
-		t.Fatalf("compact response did not remove enough legacy material: compact=%d legacy=%d", compactRec.Body.Len(), legacyRec.Body.Len())
-	}
-	t.Logf("prepare-turn response bytes compact=%d legacy=%d", compactRec.Body.Len(), legacyRec.Body.Len())
-	previewWire, err := json.Marshal(compactPreview)
-	if err != nil {
-		t.Fatal(err)
-	}
-	keyWire, _ := json.Marshal("effective_input_preview")
-	t.Logf("compact effective-input preview adds %d bytes including its JSON key, colon and comma", len(previewWire)+len(keyWire)+2)
 }
 
 func TestPrepareTurnProductionProjectionExposesVectorRecallQueryDiagnostics(t *testing.T) {
@@ -170,52 +127,41 @@ func TestPrepareTurnCompactQueryTextIsSharedWithoutChangingDelivery(t *testing.T
 		"client_meta": map[string]any{"chroma_query_vector": []float32{1, 0}},
 		"settings":    map[string]any{"top_k": 1, "guide_strength": "none", "max_injection_chars": 4500},
 	}
-	run := func(compact bool) (*httptest.ResponseRecorder, map[string]any) {
-		t.Helper()
-		srv := setupTestServer()
-		srv.Store = &prepareTurnPerfRangeStore{turnRecordingStore: &turnRecordingStore{}, memoryTurn: 25, memorySummary: string(summary)}
-		srv.Vector = &prepareTurnPerfVectorStore{turnRecordingVectorStore: &turnRecordingVectorStore{}, results: []vector.VectorDocument{{
-			ID: "memory:compact-query-regression:25", ChatSessionID: "compact-query-regression", SourceTable: "memories", SourceRowID: "25",
-			Similarity: 0.91, SimilarityAvailable: true, SimilaritySource: "cosine_from_query_and_stored_embedding", DocumentText: "Mina completed the archive permit returns.",
-		}}}
-		srv.Cfg.ChromaEndpoint = "http://configured.invalid"
-		if compact {
-			request["response_projection"] = prepareTurnProductionProjectionV1
-		}
-		body, err := json.Marshal(request)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return prepareTurnPerfRequest(t, srv, string(body))
+	srv := setupTestServer()
+	srv.Store = &prepareTurnPerfRangeStore{turnRecordingStore: &turnRecordingStore{}, memoryTurn: 25, memorySummary: string(summary)}
+	srv.Vector = &prepareTurnPerfVectorStore{turnRecordingVectorStore: &turnRecordingVectorStore{}, results: []vector.VectorDocument{{
+		ID: "memory:compact-query-regression:25", ChatSessionID: "compact-query-regression", SourceTable: "memories", SourceRowID: "25",
+		Similarity: 0.91, SimilarityAvailable: true, SimilaritySource: "cosine_from_query_and_stored_embedding", DocumentText: "Mina completed the archive permit returns.",
+	}}}
+	srv.Cfg.ChromaEndpoint = "http://configured.invalid"
+	body, err := json.Marshal(request)
+	if err != nil {
+		t.Fatal(err)
 	}
-	_, legacy := run(false)
-	compactRec, compact := run(true)
-	if compact["response_projection"] != prepareTurnProductionProjectionV1 {
-		t.Fatal("compact response branch not exercised")
-	}
-	legacyPlan := mapFromAny(mapFromAny(legacy["injection_pack"])["memory_delivery_plan"])
+	compactRec, compact := prepareTurnPerfRequest(t, srv, string(body))
+	fullPlan := mapFromAny(compact["uncut_memory_plan"])
 	compactPlan := mapFromAny(mapFromAny(compact["injection_pack"])["memory_delivery_plan"])
 	catalog := mapFromAny(compactPlan["recall_query_texts"])
 	if len(catalog) != 1 {
 		t.Fatalf("one shared query expected, got %d entries", len(catalog))
 	}
 	compactItems := prepareTurnMemoryLineageSlice(compactPlan["priority_items"])
-	legacyItems := prepareTurnMemoryLineageSlice(legacyPlan["priority_items"])
-	if len(compactItems) < len(events) || len(compactItems) != len(legacyItems) {
-		t.Fatalf("candidate coverage changed: compact=%d legacy=%d events=%d", len(compactItems), len(legacyItems), len(events))
+	fullItems := prepareTurnMemoryLineageSlice(fullPlan["priority_items"])
+	if len(compactItems) < len(events) || len(compactItems) != len(fullItems) {
+		t.Fatalf("candidate coverage changed: compact=%d full=%d events=%d", len(compactItems), len(fullItems), len(events))
 	}
 	compactBytes, _ := json.Marshal(compactPlan)
-	legacyBytes, _ := json.Marshal(legacyPlan)
+	fullBytes, _ := json.Marshal(fullPlan)
 	observed := 0
 	for i, raw := range compactItems {
-		legacyQueries := prepareTurnMemoryLineageSlice(mapFromAny(mapFromAny(legacyItems[i])["score_lineage"])["recall_queries"])
+		fullQueries := prepareTurnMemoryLineageSlice(mapFromAny(mapFromAny(fullItems[i])["score_lineage"])["recall_queries"])
 		for j, rawObservation := range prepareTurnMemoryLineageSlice(mapFromAny(mapFromAny(raw)["score_lineage"])["recall_queries"]) {
 			observation := mapFromAny(rawObservation)
 			if _, exists := observation["query"]; exists {
 				t.Fatal("query text was repeated inside a compact candidate")
 			}
 			ref := extractionStringFromAny(observation["query_ref"])
-			if ref == "" || j >= len(legacyQueries) || catalog[ref] != mapFromAny(legacyQueries[j])["query"] {
+			if ref == "" || j >= len(fullQueries) || catalog[ref] != mapFromAny(fullQueries[j])["query"] {
 				t.Fatal("compact query reference lost exact original text")
 			}
 			// Re-expand only in this assertion to compare every existing diagnostic.
@@ -223,22 +169,19 @@ func TestPrepareTurnCompactQueryTextIsSharedWithoutChangingDelivery(t *testing.T
 			delete(observation, "query_ref")
 			observed++
 		}
-		if !reflect.DeepEqual(raw, legacyItems[i]) {
+		if !reflect.DeepEqual(raw, fullItems[i]) {
 			t.Fatalf("candidate %d changed beyond query representation", i)
 		}
 	}
-	if observed < len(events) || len(legacyBytes)-len(compactBytes) < (observed-len(catalog))*len(query)/2 {
-		t.Fatalf("query amplification remains: legacy=%d compact=%d observations=%d", len(legacyBytes), len(compactBytes), observed)
+	if observed < len(events) || len(fullBytes)-len(compactBytes) < (observed-len(catalog))*len(query)/2 {
+		t.Fatalf("query amplification remains: full=%d compact=%d observations=%d", len(fullBytes), len(compactBytes), observed)
 	}
 	for _, key := range []string{"final_text", "final_text_sha256", "rendering_hash", "selected_fact_ids", "selected_turn_summary_ids", "classes", "used_chars", "delivery_cap_chars", "exclusion_reasons", "turn_summary_items", "preprocessing"} {
-		if !reflect.DeepEqual(compactPlan[key], legacyPlan[key]) {
+		if !reflect.DeepEqual(compactPlan[key], fullPlan[key]) {
 			t.Fatalf("delivery plan %s changed", key)
 		}
 	}
-	if !reflect.DeepEqual(compact["payload_application_plan"], legacy["payload_application_plan"]) {
-		t.Fatal("wire compaction changed the Host application plan")
-	}
-	t.Logf("compact response bytes=%d; memory plan bytes before=%d after=%d; query bytes=%d repeated observations=%d; delivered chars=%v", compactRec.Body.Len(), len(legacyBytes), len(compactBytes), len(query), observed, compactPlan["used_chars"])
+	t.Logf("compact response bytes=%d; memory plan bytes before=%d after=%d; query bytes=%d repeated observations=%d; delivered chars=%v", compactRec.Body.Len(), len(fullBytes), len(compactBytes), len(query), observed, compactPlan["used_chars"])
 }
 
 func TestCompactPrepareTurnMemoryQueryTextPreservesObservations(t *testing.T) {

@@ -213,7 +213,7 @@ func TestReferenceRecallReportsOpenFailureWithoutBreakingPrepareTurn(t *testing.
 
 	mux := http.NewServeMux()
 	srv.RegisterRoutes(mux)
-	prepared := prepareTurnReferenceResponse(t, mux)
+	prepared := prepareTurnReferenceResponse(t, srv)
 	preparedRecall := prepared["reference_recall"].(map[string]any)
 	if preparedRecall["status"] != "failed" {
 		t.Fatalf("prepare reference recall = %#v", preparedRecall)
@@ -313,16 +313,16 @@ func TestPrepareTurnReferenceRecallAppliesWhenSessionIsLinked(t *testing.T) {
 	mux := http.NewServeMux()
 	srv.RegisterRoutes(mux)
 
-	live := prepareTurnReferenceResponse(t, mux)
+	live := prepareTurnReferenceResponse(t, srv)
 	if text, _ := live["injection_text"].(string); !containsAll(text, "[Original Work Reference]", "The gate opens only at night") {
 		t.Fatalf("live reference injection missing: %q", text)
 	}
 	liveState := live["reference_injection"].(map[string]any)
-	if liveState["applied"] != true || liveState["mode"] != "live" {
+	if liveState["applied"] != true {
 		t.Fatalf("live state = %#v", liveState)
 	}
 	for _, enabled := range []bool{false, true} {
-		response := prepareTurnReferenceSettingsResponse(t, mux, true, 3000, enabled)
+		response := prepareTurnReferenceSettingsResponse(t, srv, true, 3000, enabled)
 		state := response["reference_injection"].(map[string]any)
 		if state["applied"] != enabled {
 			t.Fatalf("independent original-work toggle %t was not applied: %#v", enabled, state)
@@ -347,9 +347,6 @@ func TestPrepareTurnReferenceRecallAppliesWhenSessionIsLinked(t *testing.T) {
 	if memoryText, _ := pack["memory_text"].(string); strings.Contains(memoryText, "[Original Work Reference]") {
 		t.Fatalf("reference entered the main memory lane: %q", memoryText)
 	}
-	if live["effective_user_input"] != "Open the gate" {
-		t.Fatalf("reference recall rewrote user input: %#v", live["effective_user_input"])
-	}
 	coverage := live["reference_recall"].(map[string]any)["coverage_shadow"].(map[string]any)
 	if coverage["mode"] != "applied" || coverage["injection_filtered"] != true || coverage["evaluated_count"] != float64(1) {
 		t.Fatalf("coverage application = %#v", coverage)
@@ -364,7 +361,7 @@ func TestPrepareTurnReferenceRecallAppliesWhenSessionIsLinked(t *testing.T) {
 		t.Fatalf("coverage injection items = %#v", injectionItems)
 	}
 
-	firstTurn := prepareTurnReferenceFirstTurnResponse(t, mux)
+	firstTurn := prepareTurnReferenceFirstTurnResponse(t, srv)
 	if firstTurn["injection_text"] != nil {
 		t.Fatalf("disabled first-turn reference injection = %#v", firstTurn["injection_text"])
 	}
@@ -378,7 +375,7 @@ func TestPrepareTurnReferenceRecallAppliesWhenSessionIsLinked(t *testing.T) {
 		t.Fatalf("disabled first-turn reference state = %#v", firstTurnState)
 	}
 
-	zeroBudget := prepareTurnReferenceSettingsResponse(t, mux, true, 0)
+	zeroBudget := prepareTurnReferenceSettingsResponse(t, srv, true, 0)
 	if zeroBudget["injection_text"] != nil {
 		t.Fatalf("zero-budget reference injection = %#v", zeroBudget["injection_text"])
 	}
@@ -389,7 +386,7 @@ func TestPrepareTurnReferenceRecallAppliesWhenSessionIsLinked(t *testing.T) {
 		t.Fatalf("zero-budget reference surfaces: pack=%#v state=%#v", zeroBudgetPack, zeroBudgetState)
 	}
 
-	covered := prepareTurnReferenceResponseWithSystem(t, mux, "The gate opens only at night.")
+	covered := prepareTurnReferenceResponseWithSystem(t, srv, "The gate opens only at night.")
 	if text, _ := covered["injection_text"].(string); strings.Contains(text, "[Original Work Reference]") {
 		t.Fatalf("covered reference was injected again: %q", text)
 	}
@@ -403,7 +400,7 @@ func TestPrepareTurnReferenceRecallAppliesWhenSessionIsLinked(t *testing.T) {
 	}
 
 	fake.bindings = nil
-	unlinked := prepareTurnReferenceResponse(t, mux)
+	unlinked := prepareTurnReferenceResponse(t, srv)
 	if text, _ := unlinked["injection_text"].(string); strings.Contains(text, "[Original Work Reference]") {
 		t.Fatalf("unlinked session still received reference injection: %q", text)
 	}
@@ -457,7 +454,7 @@ func TestPrepareTurnFreshFirstTurnSupplementUsesRawInputWithIndependentReference
 		},
 	})
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/prepare-turn", bytes.NewReader(body)))
+	servePreparedTurn(t, srv, rec, httptest.NewRequest(http.MethodPost, "/prepare-turn", bytes.NewReader(body)))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("prepare status=%d body=%s", rec.Code, rec.Body.String())
 	}
@@ -500,7 +497,7 @@ func TestPrepareTurnFreshFirstTurnSupplementUsesRawInputWithIndependentReference
 		},
 	})
 	rec = httptest.NewRecorder()
-	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/prepare-turn", bytes.NewReader(body)))
+	servePreparedTurn(t, srv, rec, httptest.NewRequest(http.MethodPost, "/prepare-turn", bytes.NewReader(body)))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("no-evidence prepare status=%d body=%s", rec.Code, rec.Body.String())
 	}
@@ -531,7 +528,7 @@ func TestPrepareTurnFreshFirstTurnSupplementUsesRawInputWithIndependentReference
 			},
 		})
 		rec = httptest.NewRecorder()
-		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/prepare-turn", bytes.NewReader(body)))
+		servePreparedTurn(t, srv, rec, httptest.NewRequest(http.MethodPost, "/prepare-turn", bytes.NewReader(body)))
 		if rec.Code != http.StatusOK {
 			t.Fatalf("reference limit %d status=%d body=%s", referenceLimit, rec.Code, rec.Body.String())
 		}
@@ -568,7 +565,7 @@ func TestPrepareTurnReferenceCountsSelectedSeparatelyFromCharacterBudgetInclusio
 	mux := http.NewServeMux()
 	srv.RegisterRoutes(mux)
 
-	response := prepareTurnReferenceSettingsResponse(t, mux, true, 650)
+	response := prepareTurnReferenceSettingsResponse(t, srv, true, 650)
 	state := response["reference_injection"].(map[string]any)
 	pack := response["injection_pack"].(map[string]any)
 	if state["selected_count"] != float64(len(vectorStore.exactResults)) || state["injected_count"] != float64(1) {
@@ -581,7 +578,7 @@ func TestPrepareTurnReferenceCountsSelectedSeparatelyFromCharacterBudgetInclusio
 		{Document: referenceRecallVectorDocument("claim", "claim-long"), ChromaRank: 1},
 		{Document: referenceRecallVectorDocument("claim", "claim-short"), ChromaRank: 2},
 	}
-	response = prepareTurnReferenceSettingsResponse(t, mux, true, 650)
+	response = prepareTurnReferenceSettingsResponse(t, srv, true, 650)
 	state = response["reference_injection"].(map[string]any)
 	pack = response["injection_pack"].(map[string]any)
 	if state["selected_count"] != float64(2) || state["injected_count"] != float64(1) || pack["reference_selected_count"] != float64(1) || !strings.Contains(fmt.Sprint(pack["reference_text"]), "A short relevant fact.") {
@@ -642,7 +639,7 @@ func TestPrepareTurnReferenceCoverageUsesStoreSceneSignals(t *testing.T) {
 	})
 	req := httptest.NewRequest(http.MethodPost, "/prepare-turn", bytes.NewReader(body))
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
+	servePreparedTurn(t, srv, rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("prepare-turn status=%d body=%s", rec.Code, rec.Body.String())
 	}
@@ -672,7 +669,7 @@ func TestPrepareTurnReferenceCoverageUsesStoreSceneSignals(t *testing.T) {
 	}
 }
 
-func prepareTurnReferenceFirstTurnResponse(t *testing.T, handler http.Handler) map[string]any {
+func prepareTurnReferenceFirstTurnResponse(t *testing.T, srv *Server) map[string]any {
 	t.Helper()
 	body, _ := json.Marshal(map[string]any{
 		"chat_session_id": "session-1",
@@ -686,7 +683,7 @@ func prepareTurnReferenceFirstTurnResponse(t *testing.T, handler http.Handler) m
 	})
 	req := httptest.NewRequest(http.MethodPost, "/prepare-turn", bytes.NewReader(body))
 	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
+	servePreparedTurn(t, srv, rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("first-turn prepare status=%d body=%s", rec.Code, rec.Body.String())
 	}
@@ -697,7 +694,7 @@ func prepareTurnReferenceFirstTurnResponse(t *testing.T, handler http.Handler) m
 	return result
 }
 
-func prepareTurnReferenceSettingsResponse(t *testing.T, handler http.Handler, injectionEnabled bool, maxInjectionChars int, referenceEnabled ...bool) map[string]any {
+func prepareTurnReferenceSettingsResponse(t *testing.T, srv *Server, injectionEnabled bool, maxInjectionChars int, referenceEnabled ...bool) map[string]any {
 	t.Helper()
 	settings := map[string]any{
 		"injection_enabled":                      injectionEnabled,
@@ -717,7 +714,7 @@ func prepareTurnReferenceSettingsResponse(t *testing.T, handler http.Handler, in
 	})
 	req := httptest.NewRequest(http.MethodPost, "/prepare-turn", bytes.NewReader(body))
 	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
+	servePreparedTurn(t, srv, rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("prepare-turn settings status=%d body=%s", rec.Code, rec.Body.String())
 	}
@@ -728,11 +725,11 @@ func prepareTurnReferenceSettingsResponse(t *testing.T, handler http.Handler, in
 	return result
 }
 
-func prepareTurnReferenceResponse(t *testing.T, handler http.Handler) map[string]any {
-	return prepareTurnReferenceResponseWithSystem(t, handler, "The gate is important to this scene.")
+func prepareTurnReferenceResponse(t *testing.T, srv *Server) map[string]any {
+	return prepareTurnReferenceResponseWithSystem(t, srv, "The gate is important to this scene.")
 }
 
-func prepareTurnReferenceResponseWithSystem(t *testing.T, handler http.Handler, systemText string) map[string]any {
+func prepareTurnReferenceResponseWithSystem(t *testing.T, srv *Server, systemText string) map[string]any {
 	t.Helper()
 	body, _ := json.Marshal(map[string]any{
 		"chat_session_id": "session-1",
@@ -750,7 +747,7 @@ func prepareTurnReferenceResponseWithSystem(t *testing.T, handler http.Handler, 
 	})
 	req := httptest.NewRequest(http.MethodPost, "/prepare-turn", bytes.NewReader(body))
 	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
+	servePreparedTurn(t, srv, rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("prepare-turn status=%d body=%s", rec.Code, rec.Body.String())
 	}

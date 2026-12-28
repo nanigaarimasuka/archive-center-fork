@@ -170,7 +170,7 @@ func TestSpeechStylePatchFlowsIntoPrepareTurnPromptWithDistinctTone(t *testing.T
 		req := httptest.NewRequest(http.MethodPost, "/prepare-turn", strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		rec := httptest.NewRecorder()
-		mux.ServeHTTP(rec, req)
+		servePreparedTurn(t, srv, rec, req)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("prepare-turn status = %d, want 200: %s", rec.Code, rec.Body.String())
 		}
@@ -182,11 +182,7 @@ func TestSpeechStylePatchFlowsIntoPrepareTurnPromptWithDistinctTone(t *testing.T
 		if !ok {
 			t.Fatalf("injection_pack missing: %+v", resp)
 		}
-		gp, ok := resp["generation_packet"].(map[string]any)
-		if !ok {
-			t.Fatalf("generation_packet missing: %+v", resp)
-		}
-		return extractionStringFromAny(pack["character_text"]), extractionStringFromAny(gp["injection_text"])
+		return extractionStringFromAny(pack["character_text"]), extractionStringFromAny(resp["injection_text"])
 	}
 
 	patchSpeech(`{"speech_style":{"default_tone":"dry","honorific_style":"plain","speech_notes":"short"}}`)

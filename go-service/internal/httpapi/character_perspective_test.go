@@ -970,22 +970,6 @@ func TestPrepareTurnGeneralProjectionKeepsMixedPublicEvidenceAndCanonicalProtect
 		boolFromAny(assembly.Counts["raw_chat_fallback_enabled"]) {
 		t.Fatalf("assembly projection/fallback trace mismatch: %#v", assembly.Counts)
 	}
-
-	recall := buildRecallResult(
-		"session-public-projection", "bell ringing", false,
-		[]store.Memory{mixed, privateOnly}, nil, nil, nil,
-		[]store.ChatLog{{ID: 91, TurnIndex: 9, Role: "assistant", Content: privateChatText}},
-		nil, nil, nil, nil, nil, "default", 5, "bell ringing",
-	)
-	recallDeliveryJSON := mustCompactJSON(map[string]any{
-		"items":        recall["items"],
-		"search":       recall["search"],
-		"documents":    recall["documents"],
-		"recall_lanes": recall["recall_lanes"],
-	})
-	if !strings.Contains(recallDeliveryJSON, "bell ringing") || strings.Contains(recallDeliveryJSON, privateExcerpt) || strings.Contains(recallDeliveryJSON, "Silver Fox") || strings.Contains(recallDeliveryJSON, "second vault key") {
-		t.Fatalf("recall delivery surfaces lost public projection or exposed private memory: %s", recallDeliveryJSON)
-	}
 }
 
 func TestMemoryAdmissionOmitsGeneralVectorsForPerspectiveScopedTurn(t *testing.T) {

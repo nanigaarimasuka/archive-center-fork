@@ -822,7 +822,7 @@ func Test43MultiAgentHTTPPrepareDeliversSelectedCanonicalMemoryAndPublisherSuppo
 			body["client_meta"] = map[string]any{"chroma_query_vector": []float64{0.1, 0.2}}
 			b, _ = json.Marshal(body)
 			rec = httptest.NewRecorder()
-			mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/prepare-turn", bytes.NewReader(b)))
+			servePreparedTurn(t, s, rec, httptest.NewRequest(http.MethodPost, "/prepare-turn", bytes.NewReader(b)))
 			if rec.Code != 200 {
 				t.Fatalf("prepare failed: %d %s", rec.Code, rec.Body.String())
 			}

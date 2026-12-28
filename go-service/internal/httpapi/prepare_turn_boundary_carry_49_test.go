@@ -2,10 +2,11 @@ package httpapi
 
 import (
 	"crypto/sha256"
-	"github.com/risulongmemory/archive-center-go/internal/dto"
-	"github.com/risulongmemory/archive-center-go/internal/store"
 	"strings"
 	"testing"
+
+	"github.com/risulongmemory/archive-center-go/internal/dto"
+	"github.com/risulongmemory/archive-center-go/internal/store"
 )
 
 func carry49Memory(link map[string]any) store.Memory {

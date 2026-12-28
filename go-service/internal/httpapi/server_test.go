@@ -708,7 +708,7 @@ func TestHandlePrepareTurnShadow(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/prepare-turn", bytes.NewReader([]byte(body)))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
+	servePreparedTurn(t, srv, rec, req)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected status %d, got %d", http.StatusOK, rec.Code)
@@ -725,22 +725,6 @@ func TestHandlePrepareTurnShadow(t *testing.T) {
 	}
 	if resp["chat_session_id"] != "sess-abc" {
 		t.Errorf("chat_session_id = %q, want sess-abc", resp["chat_session_id"])
-	}
-	if _, ok := resp["generation_packet"]; !ok {
-		t.Error("missing generation_packet")
-	}
-	gp, ok := resp["generation_packet"].(map[string]any)
-	if !ok {
-		t.Fatalf("invalid generation_packet type")
-	}
-	if gp["packet_mode"] != "store_backed_shadow" {
-		t.Errorf("packet_mode = %v, want store_backed_shadow", gp["packet_mode"])
-	}
-	if degraded, ok := gp["degraded"].(bool); !ok || degraded {
-		t.Errorf("degraded = %v, want false", gp["degraded"])
-	}
-	if _, ok := resp["note"]; !ok {
-		t.Error("missing note field")
 	}
 }
 

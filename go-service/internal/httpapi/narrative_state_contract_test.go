@@ -802,7 +802,7 @@ func TestPrepareTurnFiltersSupersededOpenGoalsBeforeAllConsumers(t *testing.T) {
 	)
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
+	servePreparedTurn(t, srv, rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("prepare-turn status=%d body=%s", rec.Code, rec.Body.String())
 	}
@@ -831,17 +831,6 @@ func TestPrepareTurnFiltersSupersededOpenGoalsBeforeAllConsumers(t *testing.T) {
 	} {
 		if got := intFromAny(filterTrace[key], -1); got != want {
 			t.Fatalf("%s=%d want %d; trace=%#v", key, got, want, filterTrace)
-		}
-	}
-	traceSummary := mapFromAny(mapFromAny(response["generation_packet"])["trace_summary"])
-	for key, want := range map[string]int{
-		"storyline_count":       1,
-		"pending_thread_count":  1,
-		"active_state_count":    1,
-		"canonical_layer_count": 1,
-	} {
-		if got := intFromAny(traceSummary[key], -1); got != want {
-			t.Fatalf("%s=%d want %d; trace=%#v", key, got, want, traceSummary)
 		}
 	}
 }

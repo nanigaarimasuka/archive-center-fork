@@ -210,7 +210,7 @@ func revalidationHTTP(t *testing.T, srv *Server, body map[string]any) map[string
 	r := httptest.NewRequest(http.MethodPost, "/prepare-turn", bytes.NewReader(b))
 	r.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, r)
+	servePreparedTurn(t, srv, rec, r)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("HTTP %d: %s", rec.Code, rec.Body.String())
 	}
