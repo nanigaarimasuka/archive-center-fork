@@ -38,172 +38,19 @@ func (s *Server) runAdminRescan(ctx context.Context, sid string, req adminRescan
 }
 
 func (s *Server) runAdminRescanWithProgress(ctx context.Context, sid string, req adminRescanRequest, progress adminJobProgressFunc) (map[string]any, error) {
-	maxItems := req.MaxItems
-
-	logs, err := s.Store.ListChatLogs(ctx, sid, 0, 0)
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
+	run := &adminRescanRun{s: s, ctx: ctx, sid: sid, req: req, progress: progress}
+	if err := run.findTurns(); err != nil {
 		return nil, err
 	}
-	memories, err := s.Store.ListMemories(store.WithoutEmbeddings(ctx), sid, 0, 0)
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
-		return nil, err
-	}
-
-	targetTurns := map[int]bool{}
-	for _, turn := range req.TurnIndices {
-		if turn >= 0 {
-			targetTurns[turn] = true
-		}
-	}
-	forceWorldRuleBackfill := boolFromAny(req.ClientMeta["force_world_rule_backfill"]) ||
-		boolFromAny(req.ClientMeta["force_focused_world_rule_audit"])
-	fullSessionBackfill := boolFromAny(req.ClientMeta["full_session_backfill"]) ||
-		boolFromAny(req.ClientMeta["session_normalize_full_session_backfill"])
-	forceRawWorldRuleAudit := boolFromAny(req.ClientMeta["force_raw_world_rule_audit"]) ||
-		boolFromAny(req.ClientMeta["force_focused_world_rule_audit"]) ||
-		fullSessionBackfill
-	forceDerivedRebuild := boolFromAny(req.ClientMeta["force_derived_rebuild"]) ||
-		boolFromAny(req.ClientMeta["derived_backfill_only"])
-	memoryTurns := map[int]bool{}
-	for _, mem := range memories {
-		if mem.ChatSessionID == sid && mem.TurnIndex >= 0 {
-			memoryTurns[mem.TurnIndex] = true
-		}
-	}
-	turnLogs := map[int]map[string]string{}
-	for _, log := range logs {
-		if log.ChatSessionID != sid || log.TurnIndex < 0 {
-			continue
-		}
-		if len(targetTurns) > 0 && !targetTurns[log.TurnIndex] {
-			continue
-		}
-		role := strings.ToLower(strings.TrimSpace(log.Role))
-		if role != "user" && role != "assistant" {
-			continue
-		}
-		if turnLogs[log.TurnIndex] == nil {
-			turnLogs[log.TurnIndex] = map[string]string{}
-		}
-		turnLogs[log.TurnIndex][role] = appendUniqueTurnRoleText(turnLogs[log.TurnIndex][role], log.Content)
-	}
-
-	turns := []int{}
-	for turn, roleMap := range turnLogs {
-		if memoryTurns[turn] && !forceDerivedRebuild && !req.CanonicalRawReplay {
-			continue
-		}
-		if strings.TrimSpace(roleMap["user"]) == "" && strings.TrimSpace(roleMap["assistant"]) == "" {
-			continue
-		}
-		turns = append(turns, turn)
-	}
-	turns = uniqueSortedNonNegativeInts(turns)
-	if maxItems > 0 && len(turns) > maxItems {
-		turns = turns[:maxItems]
-	}
-	if progress != nil {
-		progress(map[string]any{
-			"status":             "running",
-			"stage":              "candidate_scan",
-			"candidate_count":    len(turns),
-			"processed":          0,
-			"succeeded":          0,
-			"failed_count":       0,
-			"skipped_count":      0,
-			"processed_turns":    []int{},
-			"failed_turns":       []map[string]any{},
-			"skipped_turns":      []map[string]any{},
-			"progress_percent":   0,
-			"foreground_timeout": false,
-			"timeout_policy":     "background_job_detached_from_http_request",
-		})
-	}
-
-	extractionCfg := s.completeTurnExtractionConfig(req.ClientMeta)
-	llmTrace := completeTurnLLMConfigTrace(extractionCfg)
-	failedTurns := []map[string]any{}
-	skippedTurns := []map[string]any{}
-	deferredTurns := []map[string]any{}
-	processedTurns := []int{}
-	succeeded := 0
-	failed := 0
-	skipped := 0
-	deferred := 0
-	artifactCounts := map[string]int{
-		"memories":                   0,
-		"evidence":                   0,
-		"kg_triples":                 0,
-		"subjective_entity_memories": 0,
-		"character_events":           0,
-		"storylines":                 0,
-		"world_rules":                0,
-		"character_states":           0,
-		"pending_threads":            0,
-		"active_states":              0,
-		"entities":                   0,
-		"trust_states":               0,
-		"episode_summaries":          0,
-		"chapter_summaries":          0,
-		"arc_summaries":              0,
-		"saga_digests":               0,
-		"vectors_upserted":           0,
-	}
-	warnings := []string{}
-	episodeInterval := normalizedEpisodeInterval(intFromAny(req.ClientMeta["episode_interval_turns"], 0))
-	forceEpisodeBackfill := boolFromAny(req.ClientMeta["force_episode_backfill"])
-	episodeBackfill := skippedEpisodeBackfillResult(req.DryRun, episodeInterval, forceEpisodeBackfill, "not_run")
-	worldRuleBackfill := skippedWorldRuleBackfillResult(req.DryRun, "not_run")
-	hierarchyBackfill := skippedHierarchyBackfillResult(req.DryRun, "not_run")
-	runBackfills := func(runLogs []store.ChatLog, runMemories []store.Memory, runEvidence []store.DirectEvidence, runTargets map[int]bool) {
-		if progress != nil {
-			progress(map[string]any{"stage": "episode_backfill", "candidate_count": len(turns)})
-		}
-		episodeBackfill = s.backfillEpisodeSummariesFromChatLogs(ctx, sid, runLogs, runMemories, runEvidence, episodeInterval, req.DryRun, runTargets, forceEpisodeBackfill)
-		artifactCounts["episode_summaries"] += intFromAny(episodeBackfill["generated"], 0)
-		if errText := strings.TrimSpace(stringFromMap(episodeBackfill, "error")); errText != "" {
-			warnings = append(warnings, "episode_backfill_failed: "+errText)
-		}
-		if progress != nil {
-			progress(map[string]any{"stage": "world_rule_backfill", "episode_backfill": episodeBackfill})
-		}
-		worldRuleBackfill = s.backfillWorldRulesFromMemories(ctx, sid, runMemories, runTargets, req.DryRun)
-		artifactCounts["world_rules"] += intFromAny(worldRuleBackfill["generated"], 0)
-		if errText := strings.TrimSpace(stringFromMap(worldRuleBackfill, "error")); errText != "" {
-			warnings = append(warnings, "world_rule_backfill_failed: "+errText)
-		}
-		shouldRunRawWorldAudit := forceWorldRuleBackfill &&
-			(forceRawWorldRuleAudit || (artifactCounts["world_rules"] == 0 && intFromAny(worldRuleBackfill["generated"], 0) == 0))
-		if shouldRunRawWorldAudit {
-			rawWorldRuleBackfill := s.backfillWorldRulesFromChatLogs(ctx, sid, runLogs, runTargets, req.DryRun, extractionCfg.Critic, progress)
-			worldRuleBackfill = mergeWorldRuleBackfillResults(worldRuleBackfill, rawWorldRuleBackfill)
-			artifactCounts["world_rules"] += intFromAny(rawWorldRuleBackfill["generated"], 0)
-			if errText := strings.TrimSpace(stringFromMap(rawWorldRuleBackfill, "error")); errText != "" {
-				warnings = append(warnings, "raw_world_rule_backfill_failed: "+errText)
-			}
-		}
-		if progress != nil {
-			progress(map[string]any{"stage": "hierarchy_backfill", "episode_backfill": episodeBackfill, "world_rule_backfill": worldRuleBackfill})
-		}
-		hierarchyBackfill = s.backfillHierarchySummaries(ctx, sid, runLogs, runTargets, req.ClientMeta, req.DryRun)
-		artifactCounts["chapter_summaries"] += intFromAny(mapFromAny(hierarchyBackfill["chapter"])["generated"], 0)
-		artifactCounts["arc_summaries"] += intFromAny(mapFromAny(hierarchyBackfill["arc"])["generated"], 0)
-		artifactCounts["saga_digests"] += intFromAny(mapFromAny(hierarchyBackfill["saga"])["generated"], 0)
-		if errText := strings.TrimSpace(stringFromMap(hierarchyBackfill, "error")); errText != "" {
-			warnings = append(warnings, "hierarchy_backfill_failed: "+errText)
-		}
-		if progress != nil {
-			progress(map[string]any{"stage": "backfill_done", "episode_backfill": episodeBackfill, "world_rule_backfill": worldRuleBackfill, "hierarchy_backfill": hierarchyBackfill})
-		}
-	}
-	episodeBackfillOnly := boolFromAny(req.ClientMeta["episode_backfill_only"])
+	run.prepareCounts()
+	episodeBackfillOnly := boolFromAny(run.req.ClientMeta["episode_backfill_only"])
 	if episodeBackfillOnly {
-		runBackfills(logs, memories, nil, targetTurns)
+		run.runBackfills(run.logs, run.memories, nil, run.targetTurns)
 		return map[string]any{
 			"status":                "ok",
-			"source":                s.storeWriteSource(),
-			"chat_session_id":       sid,
-			"dry_run":               req.DryRun,
+			"source":                run.s.storeWriteSource(),
+			"chat_session_id":       run.sid,
+			"dry_run":               run.req.DryRun,
 			"episode_backfill_only": true,
 			"candidate_count":       0,
 			"succeeded":             0,
@@ -212,23 +59,23 @@ func (s *Server) runAdminRescanWithProgress(ctx context.Context, sid string, req
 			"processed_turns":       []int{},
 			"failed_turns":          []map[string]any{},
 			"skipped_turns":         []map[string]any{},
-			"artifact_counts":       artifactCounts,
-			"episode_backfill":      episodeBackfill,
-			"world_rule_backfill":   worldRuleBackfill,
-			"hierarchy_backfill":    hierarchyBackfill,
-			"warnings":              warnings,
-			"llm_config_trace":      llmTrace,
+			"artifact_counts":       run.artifactCounts,
+			"episode_backfill":      run.episodeBackfill,
+			"world_rule_backfill":   run.worldRuleBackfill,
+			"hierarchy_backfill":    run.hierarchyBackfill,
+			"warnings":              run.warnings,
+			"llm_config_trace":      run.llmTrace,
 			"note":                  "rescan ran episode/world-rule backfill only and did not reprocess Critic-derived artifacts",
 		}, nil
 	}
 
-	if len(turns) == 0 {
-		runBackfills(logs, memories, nil, targetTurns)
+	if len(run.turns) == 0 {
+		run.runBackfills(run.logs, run.memories, nil, run.targetTurns)
 		return map[string]any{
 			"status":              "ok",
-			"source":              s.storeWriteSource(),
-			"chat_session_id":     sid,
-			"dry_run":             req.DryRun,
+			"source":              run.s.storeWriteSource(),
+			"chat_session_id":     run.sid,
+			"dry_run":             run.req.DryRun,
 			"candidate_count":     0,
 			"succeeded":           0,
 			"failed":              0,
@@ -236,619 +83,49 @@ func (s *Server) runAdminRescanWithProgress(ctx context.Context, sid string, req
 			"processed_turns":     []int{},
 			"failed_turns":        []map[string]any{},
 			"skipped_turns":       []map[string]any{},
-			"artifact_counts":     artifactCounts,
-			"episode_backfill":    episodeBackfill,
-			"world_rule_backfill": worldRuleBackfill,
-			"hierarchy_backfill":  hierarchyBackfill,
-			"llm_config_trace":    llmTrace,
+			"artifact_counts":     run.artifactCounts,
+			"episode_backfill":    run.episodeBackfill,
+			"world_rule_backfill": run.worldRuleBackfill,
+			"hierarchy_backfill":  run.hierarchyBackfill,
+			"llm_config_trace":    run.llmTrace,
 			"note":                "rescan found no raw chat_log turns missing memory for this session/target set",
 		}, nil
 	}
-
-	if availability, ok := s.Store.(store.MemoryDerivationLifecycleAvailability); ok &&
-		availability.MemoryDerivationLifecycleEnabled() {
-		lister, listOK := s.Store.(store.ActiveSourceRevisionLister)
-		sourceWriter, writerOK := s.Store.(store.SourceRevisionStore)
-		queue, queueOK := s.Store.(store.MemoryReprocessingJobStore)
-		if !listOK || !writerOK || !queueOK {
-			return nil, fmt.Errorf("durable rescan queue is unavailable")
-		}
-		sources, err := lister.ListActiveSourceRevisions(ctx, sid, 0, 0)
-		if err != nil {
-			return nil, err
-		}
-		sourcesByTurn := map[int][]store.MemorySourceRevision{}
-		for _, source := range sources {
-			sourcesByTurn[source.TurnIndex] = append(sourcesByTurn[source.TurnIndex], source)
-		}
-		queued := 0
-		reopened := 0
-		now := time.Now().UTC()
-		for _, turn := range turns {
-			if req.InOrder.stop(failedTurns) {
-				break
-			}
-			if progress != nil {
-				progress(map[string]any{"current_turn": turn})
-			}
-			roleMap := turnLogs[turn]
-			candidates := sourcesByTurn[turn]
-			if len(candidates) == 0 && req.CanonicalRawReplay {
-				if req.DryRun {
-					skipped++
-					skippedTurns = append(skippedTurns, map[string]any{
-						"turn_index": turn,
-						"reason":     "canonical_raw_source_registration_required",
-					})
-					if progress != nil {
-						progressValue := adminRescanProgress(
-							succeeded+failed+skipped+deferred, len(turns), succeeded, failed,
-							skipped, processedTurns, failedTurns, skippedTurns,
-							artifactCounts, turn, "canonical_raw_source_registration_required",
-						)
-						progressValue["deferred_count"] = deferred
-						progressValue["deferred_turns"] = append([]map[string]any{}, deferredTurns...)
-						progress(progressValue)
-					}
-					continue
-				}
-				source := adminRescanCanonicalRawSourceRevision(
-					sid,
-					turn,
-					roleMap["user"],
-					roleMap["assistant"],
-					req.SourceObservations[turn],
-					now,
-				)
-				if source != nil {
-					registration, registerErr := sourceWriter.RegisterAcceptedSourceRevision(ctx, source)
-					if registerErr == nil && (registration.Inserted || registration.Idempotent) {
-						candidates = []store.MemorySourceRevision{*source}
-						sourcesByTurn[turn] = candidates
-					} else {
-						failed++
-						reason := "canonical_source_registration_failed"
-						if errors.Is(registerErr, store.ErrSourceRevisionConflict) {
-							reason = "canonical_source_revision_conflict"
-						} else if registerErr == nil {
-							reason = "canonical_source_registration_unconfirmed"
-						}
-						failedTurns = append(failedTurns, map[string]any{
-							"turn_index": turn,
-							"reason":     reason,
-						})
-						if progress != nil {
-							progressValue := adminRescanProgress(
-								succeeded+failed+skipped+deferred, len(turns), succeeded, failed,
-								skipped, processedTurns, failedTurns, skippedTurns,
-								artifactCounts, turn, reason,
-							)
-							progressValue["deferred_count"] = deferred
-							progressValue["deferred_turns"] = append([]map[string]any{}, deferredTurns...)
-							progress(progressValue)
-						}
-						continue
-					}
-				} else {
-					failed++
-					failedTurns = append(failedTurns, map[string]any{
-						"turn_index": turn,
-						"reason":     "canonical_raw_pair_incomplete",
-					})
-					if progress != nil {
-						progressValue := adminRescanProgress(
-							succeeded+failed+skipped+deferred, len(turns), succeeded, failed,
-							skipped, processedTurns, failedTurns, skippedTurns,
-							artifactCounts, turn, "canonical_raw_pair_incomplete",
-						)
-						progressValue["deferred_count"] = deferred
-						progressValue["deferred_turns"] = append([]map[string]any{}, deferredTurns...)
-						progress(progressValue)
-					}
-					continue
-				}
-			}
-			if len(candidates) == 1 &&
-				(sanitizeCriticStorageText(candidates[0].UserContent) != sanitizeCriticStorageText(roleMap["user"]) ||
-					sanitizeCriticStorageText(candidates[0].AssistantContent) != sanitizeCriticStorageText(roleMap["assistant"])) &&
-				!s.adminRescanMismatchAlreadyDerived(ctx, sourceWriter, sid, candidates[0], req.CanonicalRawReplay && !forceDerivedRebuild) {
-				failed++
-				failedTurns = append(failedTurns, map[string]any{
-					"turn_index": turn,
-					"reason":     "active_source_raw_mismatch",
-				})
-				if progress != nil {
-					progressValue := adminRescanProgress(
-						succeeded+failed+skipped+deferred, len(turns), succeeded, failed,
-						skipped, processedTurns, failedTurns, skippedTurns,
-						artifactCounts, turn, "active_source_raw_mismatch",
-					)
-					progressValue["deferred_count"] = deferred
-					progressValue["deferred_turns"] = append([]map[string]any{}, deferredTurns...)
-					progress(progressValue)
-				}
-				continue
-			}
-			if req.CanonicalRawReplay && len(candidates) == 1 {
-				inspectedSource, inspectErr := sourceWriter.GetSourceRevision(
-					ctx,
-					sid,
-					candidates[0].SourceRevision,
-				)
-				if inspectErr != nil || inspectedSource == nil {
-					failed++
-					failedTurns = append(failedTurns, map[string]any{
-						"turn_index": turn,
-						"reason":     "canonical_source_inspection_failed",
-					})
-					if progress != nil {
-						progressValue := adminRescanProgress(
-							succeeded+failed+skipped+deferred, len(turns), succeeded, failed,
-							skipped, processedTurns, failedTurns, skippedTurns,
-							artifactCounts, turn, "canonical_source_inspection_failed",
-						)
-						progressValue["deferred_count"] = deferred
-						progressValue["deferred_turns"] = append([]map[string]any{}, deferredTurns...)
-						progress(progressValue)
-					}
-					continue
-				}
-				candidates[0] = *inspectedSource
-				if !forceDerivedRebuild {
-					projectionComplete, projectionErr := s.adminRescanSourceProjectionComplete(
-						ctx,
-						inspectedSource,
-					)
-					if projectionErr != nil {
-						failed++
-						failedTurns = append(failedTurns, map[string]any{
-							"turn_index": turn,
-							"reason":     "derived_projection_inspection_failed",
-						})
-						if progress != nil {
-							progressValue := adminRescanProgress(
-								succeeded+failed+skipped+deferred, len(turns), succeeded, failed,
-								skipped, processedTurns, failedTurns, skippedTurns,
-								artifactCounts, turn, "derived_projection_inspection_failed",
-							)
-							progressValue["deferred_count"] = deferred
-							progressValue["deferred_turns"] = append([]map[string]any{}, deferredTurns...)
-							progress(progressValue)
-						}
-						continue
-					}
-					if projectionComplete {
-						skipped++
-						skippedTurns = append(skippedTurns, map[string]any{
-							"turn_index": turn,
-							"reason":     "derived_projection_complete",
-						})
-						if progress != nil {
-							progressValue := adminRescanProgress(
-								succeeded+failed+skipped+deferred, len(turns), succeeded, failed,
-								skipped, processedTurns, failedTurns, skippedTurns,
-								artifactCounts, turn, "derived_projection_complete",
-							)
-							progressValue["deferred_count"] = deferred
-							progressValue["deferred_turns"] = append([]map[string]any{}, deferredTurns...)
-							progress(progressValue)
-						}
-						continue
-					}
-				}
-			}
-			switch {
-			case len(candidates) == 0:
-				failed++
-				failedTurns = append(failedTurns, map[string]any{
-					"turn_index": turn,
-					"reason":     "accepted_source_revision_missing",
-				})
-			case len(candidates) > 1:
-				failed++
-				failedTurns = append(failedTurns, map[string]any{
-					"turn_index": turn,
-					"reason":     "active_source_revision_ambiguous",
-				})
-			case req.DryRun:
-				skipped++
-				skippedTurns = append(skippedTurns, map[string]any{
-					"turn_index": turn,
-					"reason":     "dry_run",
-				})
-			case req.CanonicalRawReplay:
-				derivation := req.InOrder.retry(ctx, turn, func() acceptedSourceDerivationResult {
-					return s.processAcceptedSourceRevision(ctx, &candidates[0], extractionCfg, true)
-				})
-				switch derivation.State {
-				case "completed":
-					succeeded++
-					processedTurns = append(processedTurns, turn)
-					addAdminRescanArtifactCounts(artifactCounts, derivation.SaveResult)
-					warnings = append(warnings, derivation.SaveResult.Warnings...)
-				case "skipped_ooc":
-					skipped++
-					skippedTurns = append(skippedTurns, map[string]any{
-						"turn_index": turn,
-						"reason":     derivation.Failure,
-					})
-				default:
-					failed++
-					failedItem := map[string]any{
-						"turn_index": turn,
-						"reason":     derivation.Failure,
-						"state":      derivation.State,
-					}
-					if len(derivation.CriticTrace) > 0 {
-						failedItem["trace"] = derivation.CriticTrace
-					}
-					failedTurns = append(failedTurns, failedItem)
-					if derivation.State == "retryable" {
-						inserted, enqueueErr := s.enqueueSourceRevisionReprocessingJob(
-							ctx,
-							queue,
-							&candidates[0],
-							derivation.Failure,
-							now,
-							now.Add(derivation.RetryDelay),
-							true,
-						)
-						if enqueueErr != nil {
-							warnings = append(
-								warnings,
-								"reprocessing_enqueue_failed: "+enqueueErr.Error(),
-							)
-						} else if inserted {
-							queued++
-						}
-					}
-				}
-			default:
-				inserted, enqueueErr := s.enqueueSourceRevisionReprocessingJob(
-					ctx, queue, &candidates[0], "admin_rescan_requested", now, time.Time{}, true,
-				)
-				if enqueueErr != nil {
-					failed++
-					failedTurns = append(failedTurns, map[string]any{
-						"turn_index": turn,
-						"reason":     "reprocessing_enqueue_failed",
-					})
-					break
-				}
-				if inserted {
-					deferred++
-					deferredTurns = append(deferredTurns, map[string]any{
-						"turn_index": turn,
-						"reason":     "reprocessing_queued",
-					})
-					queued++
-					break
-				}
-				if !forceDerivedRebuild {
-					deferred++
-					deferredTurns = append(deferredTurns, map[string]any{
-						"turn_index": turn,
-						"reason":     "reprocessing_job_already_pending",
-					})
-					break
-				}
-				reopener, reopenOK := s.Store.(store.MemoryReprocessingJobReopener)
-				if !reopenOK {
-					skipped++
-					skippedTurns = append(skippedTurns, map[string]any{
-						"turn_index": turn,
-						"reason":     "reprocessing_reopen_unavailable",
-					})
-					break
-				}
-				source := &candidates[0]
-				idempotencyKey := completeTurnReprocessingIdempotencyKey(
-					source.ChatSessionID,
-					source.SourceRevision,
-					store.MemoryAdmissionContract,
-					completeTurnCriticPipelineVersion,
-					memoryAdmissionIndexVersion,
-				)
-				wasReopened, reopenErr := reopener.ReopenMemoryReprocessingJob(
-					ctx,
-					idempotencyKey,
-					source.ChatSessionID,
-					source.SourceRevision,
-					now,
-				)
-				if reopenErr != nil {
-					failed++
-					failedTurns = append(failedTurns, map[string]any{
-						"turn_index": turn,
-						"reason":     "reprocessing_reopen_failed",
-					})
-					break
-				}
-				if !wasReopened {
-					skipped++
-					skippedTurns = append(skippedTurns, map[string]any{
-						"turn_index": turn,
-						"reason":     "reprocessing_job_not_reopened",
-					})
-					break
-				}
-				deferred++
-				deferredTurns = append(deferredTurns, map[string]any{
-					"turn_index": turn,
-					"reason":     "reprocessing_reopened",
-				})
-				queued++
-				reopened++
-				s.wakeMemoryWorkers()
-				if auditErr := s.Store.SaveAuditLog(ctx, &store.AuditLog{
-					ChatSessionID: sid,
-					EventType:     "memory_reprocessing_reopened",
-					TargetType:    "source_revision",
-					TargetID:      0,
-					Summary:       fmt.Sprintf("Reopened derived-memory rebuild for turn %d", turn),
-					DetailsJSON: mustCompactJSON(map[string]any{
-						"turn_index":      turn,
-						"source_revision": source.SourceRevision,
-						"idempotency_key": idempotencyKey,
-						"raw_preserved":   true,
-						"secondary_rows":  "preserved_for_operator_review",
-					}),
-					Source:    s.storeWriteSource(),
-					CreatedAt: now,
-				}); auditErr != nil {
-					warnings = append(warnings, "memory_reprocessing_reopen_audit_failed")
-				}
-			}
-			if progress != nil {
-				phase := "durable_reprocessing_queue"
-				if req.CanonicalRawReplay {
-					phase = "canonical_raw_source_replay"
-				}
-				progressValue := adminRescanProgress(
-					succeeded+failed+skipped+deferred, len(turns), succeeded, failed,
-					skipped, processedTurns, failedTurns, skippedTurns,
-					artifactCounts, turn, phase,
-				)
-				progressValue["deferred_count"] = deferred
-				progressValue["deferred_turns"] = append([]map[string]any{}, deferredTurns...)
-				progress(progressValue)
-			}
-		}
-		if req.CanonicalRawReplay {
-			backfillTargets := targetTurns
-			if fullSessionBackfill {
-				backfillTargets = map[int]bool{}
-			} else if len(processedTurns) > 0 {
-				backfillTargets = intsToSet(processedTurns)
-			}
-			postLogs, postMemories, postEvidence := logs, memories, []store.DirectEvidence(nil)
-			if listed, listErr := s.Store.ListChatLogs(ctx, sid, 0, 0); listErr == nil {
-				postLogs = listed
-			}
-			if listed, listErr := s.Store.ListMemories(store.WithoutEmbeddings(ctx), sid, 0, 0); listErr == nil {
-				postMemories = listed
-			}
-			if listed, listErr := s.Store.ListEvidence(ctx, sid); listErr == nil {
-				postEvidence = listed
-			}
-			runBackfills(postLogs, postMemories, postEvidence, backfillTargets)
-		}
-		status := "ok"
-		switch {
-		case failed > 0:
-			status = "partial_error"
-		case deferred > 0:
-			status = "deferred"
-		}
-		return map[string]any{
-			"status":              status,
-			"source":              s.storeWriteSource(),
-			"chat_session_id":     sid,
-			"dry_run":             req.DryRun,
-			"candidate_count":     len(turns),
-			"succeeded":           succeeded,
-			"failed":              failed,
-			"skipped":             skipped,
-			"deferred":            deferred,
-			"queued":              queued,
-			"reopened":            reopened,
-			"processed_turns":     processedTurns,
-			"failed_turns":        failedTurns,
-			"skipped_turns":       skippedTurns,
-			"deferred_turns":      deferredTurns,
-			"artifact_counts":     artifactCounts,
-			"episode_backfill":    episodeBackfill,
-			"world_rule_backfill": worldRuleBackfill,
-			"hierarchy_backfill":  hierarchyBackfill,
-			"warnings":            warnings,
-			"llm_config_trace":    llmTrace,
-			"note": func() string {
-				if req.CanonicalRawReplay {
-					return "canonical raw pairs were rebuilt synchronously through the shared source-fenced derivation owner"
-				}
-				return "rescan candidates were handed to the durable source-fenced reprocessing worker"
-			}(),
-		}, nil
+	if result, err, done := run.rebuildSources(); done {
+		return result, err
 	}
-
-	if !extractionCfg.Critic.hasConfig() {
-		for _, turn := range turns {
-			failedTurns = append(failedTurns, map[string]any{"turn_index": turn, "reason": "critic_config_missing"})
+	if !run.extractionCfg.Critic.hasConfig() {
+		for _, turn := range run.turns {
+			run.failedTurns = append(run.failedTurns, map[string]any{"turn_index": turn, "reason": "critic_config_missing"})
 		}
-		runBackfills(logs, memories, nil, targetTurns)
-		if progress != nil {
-			progress(adminRescanProgress(len(turns), len(turns), 0, len(turns), 0, []int{}, failedTurns, []map[string]any{}, artifactCounts, 0, "critic_config_missing"))
+		run.runBackfills(run.logs, run.memories, nil, run.targetTurns)
+		if run.progress != nil {
+			run.progress(adminRescanProgress(len(run.turns), len(run.turns), 0, len(run.turns), 0, []int{}, run.failedTurns, []map[string]any{}, run.artifactCounts, 0, "critic_config_missing"))
 		}
 		return map[string]any{
 			"status":              "partial_error",
-			"source":              s.storeWriteSource(),
-			"chat_session_id":     sid,
-			"dry_run":             req.DryRun,
-			"candidate_count":     len(turns),
+			"source":              run.s.storeWriteSource(),
+			"chat_session_id":     run.sid,
+			"dry_run":             run.req.DryRun,
+			"candidate_count":     len(run.turns),
 			"succeeded":           0,
-			"failed":              len(turns),
+			"failed":              len(run.turns),
 			"skipped":             0,
 			"processed_turns":     []int{},
-			"failed_turns":        failedTurns,
+			"failed_turns":        run.failedTurns,
 			"skipped_turns":       []map[string]any{},
-			"artifact_counts":     artifactCounts,
-			"episode_backfill":    episodeBackfill,
-			"world_rule_backfill": worldRuleBackfill,
-			"hierarchy_backfill":  hierarchyBackfill,
-			"llm_config_trace":    llmTrace,
+			"artifact_counts":     run.artifactCounts,
+			"episode_backfill":    run.episodeBackfill,
+			"world_rule_backfill": run.worldRuleBackfill,
+			"hierarchy_backfill":  run.hierarchyBackfill,
+			"llm_config_trace":    run.llmTrace,
 			"note":                "rescan needs configured Critic LLM settings before derived Memory/Direct Evidence/KG/state can be regenerated",
 		}, nil
 	}
-
-	now := time.Now().UTC()
-	for _, turn := range turns {
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		default:
-		}
-		roleMap := turnLogs[turn]
-		userText := sanitizeCriticStorageText(roleMap["user"])
-		assistantText := sanitizeCriticStorageText(roleMap["assistant"])
-		if strings.TrimSpace(assistantText) == "" {
-			failed++
-			failedTurns = append(failedTurns, map[string]any{"turn_index": turn, "reason": "assistant_content_missing"})
-			if progress != nil {
-				progress(adminRescanProgress(len(processedTurns)+failed+skipped, len(turns), succeeded, failed, skipped, processedTurns, failedTurns, skippedTurns, artifactCounts, turn, "assistant_content_missing"))
-			}
-			continue
-		}
-		if req.DryRun {
-			skipped++
-			skippedTurns = append(skippedTurns, map[string]any{"turn_index": turn, "reason": "dry_run"})
-			if progress != nil {
-				progress(adminRescanProgress(len(processedTurns)+failed+skipped, len(turns), succeeded, failed, skipped, processedTurns, failedTurns, skippedTurns, artifactCounts, turn, "dry_run"))
-			}
-			continue
-		}
-		extraction, trace, err := s.runCompleteTurnCriticFromCanonicalLogs(ctx, sid, turn, userText, assistantText, extractionCfg)
-		if err != nil {
-			failed++
-			failedTurns = append(failedTurns, map[string]any{"turn_index": turn, "reason": "critic_extract_failed: " + err.Error(), "trace": trace})
-			if progress != nil {
-				progress(adminRescanProgress(len(processedTurns)+failed+skipped, len(turns), succeeded, failed, skipped, processedTurns, failedTurns, skippedTurns, artifactCounts, turn, "critic_extract_failed"))
-			}
-			continue
-		}
-		content := strings.TrimSpace(strings.Join([]string{userText, assistantText}, "\n"))
-		saveResult := s.saveCriticExtractionArtifacts(ctx, sid, turn, extraction, content, extractionCfg.Embedder, now)
-		if saveResult.Errors > 0 {
-			failed++
-			failedTurns = append(failedTurns, map[string]any{"turn_index": turn, "reason": "artifact_save_failed", "errors": saveResult.ErrorDetails})
-			warnings = append(warnings, saveResult.Warnings...)
-			if progress != nil {
-				progress(adminRescanProgress(len(processedTurns)+failed+skipped, len(turns), succeeded, failed, skipped, processedTurns, failedTurns, skippedTurns, artifactCounts, turn, "artifact_save_failed"))
-			}
-			continue
-		}
-		succeeded++
-		processedTurns = append(processedTurns, turn)
-		artifactCounts["memories"] += saveResult.Memories
-		artifactCounts["evidence"] += saveResult.Evidence
-		artifactCounts["kg_triples"] += saveResult.KGTriples
-		artifactCounts["character_events"] += saveResult.CharacterEvents
-		artifactCounts["storylines"] += saveResult.Storylines
-		artifactCounts["world_rules"] += saveResult.WorldRules
-		artifactCounts["character_states"] += saveResult.CharacterStates
-		artifactCounts["pending_threads"] += saveResult.PendingThreads
-		artifactCounts["active_states"] += saveResult.ActiveStates
-		artifactCounts["entities"] += saveResult.Entities
-		artifactCounts["trust_states"] += saveResult.TrustStates
-		artifactCounts["vectors_upserted"] += saveResult.VectorsUpserted
-		warnings = append(warnings, saveResult.Warnings...)
-		if progress != nil {
-			progress(adminRescanProgress(len(processedTurns)+failed+skipped, len(turns), succeeded, failed, skipped, processedTurns, failedTurns, skippedTurns, artifactCounts, turn, "saved"))
-		}
+	if err := run.replayTurns(); err != nil {
+		return nil, err
 	}
-
-	backfillTargets := targetTurns
-	if fullSessionBackfill {
-		backfillTargets = map[int]bool{}
-	} else if len(processedTurns) > 0 {
-		backfillTargets = intsToSet(processedTurns)
-	}
-	postLogs := logs
-	postMemories := memories
-	postEvidence := []store.DirectEvidence(nil)
-	if s.Store != nil {
-		if listed, err := s.Store.ListChatLogs(ctx, sid, 0, 0); err == nil {
-			postLogs = listed
-		}
-		if listed, err := s.Store.ListMemories(store.WithoutEmbeddings(ctx), sid, 0, 0); err == nil {
-			postMemories = listed
-		}
-		if listed, err := s.Store.ListEvidence(ctx, sid); err == nil {
-			postEvidence = listed
-		}
-	}
-	runBackfills(postLogs, postMemories, postEvidence, backfillTargets)
-
-	if succeeded > 0 {
-		_ = s.Store.SaveAuditLog(ctx, &store.AuditLog{
-			ChatSessionID: sid,
-			EventType:     "rescan_rebuild",
-			TargetType:    "session",
-			TargetID:      0,
-			Summary:       fmt.Sprintf("Rescan rebuilt derived artifacts for %d turns", succeeded),
-			DetailsJSON: mustCompactJSON(map[string]any{
-				"processed_turns":     processedTurns,
-				"artifact_counts":     artifactCounts,
-				"episode_backfill":    episodeBackfill,
-				"world_rule_backfill": worldRuleBackfill,
-				"hierarchy_backfill":  hierarchyBackfill,
-				"failed":              failed,
-				"skipped":             skipped,
-			}),
-			Source:    s.storeWriteSource(),
-			CreatedAt: now,
-		})
-	}
-
-	result := map[string]any{
-		"status":              "ok",
-		"source":              s.storeWriteSource(),
-		"chat_session_id":     sid,
-		"dry_run":             req.DryRun,
-		"candidate_count":     len(turns),
-		"succeeded":           succeeded,
-		"failed":              failed,
-		"skipped":             skipped,
-		"processed_turns":     uniqueSortedNonNegativeInts(processedTurns),
-		"failed_turns":        failedTurns,
-		"skipped_turns":       skippedTurns,
-		"artifact_counts":     artifactCounts,
-		"episode_backfill":    episodeBackfill,
-		"world_rule_backfill": worldRuleBackfill,
-		"hierarchy_backfill":  hierarchyBackfill,
-		"warnings":            warnings,
-		"llm_config_trace":    llmTrace,
-		"note":                "rescan reprocessed raw chat_logs that were missing memory and rebuilt derived artifacts through the configured Critic pipeline",
-	}
-	if progress != nil {
-		progress(map[string]any{
-			"status":              "completed",
-			"stage":               "completed",
-			"candidate_count":     len(turns),
-			"processed":           len(processedTurns) + failed + skipped,
-			"succeeded":           succeeded,
-			"failed_count":        failed,
-			"skipped_count":       skipped,
-			"processed_turns":     uniqueSortedNonNegativeInts(processedTurns),
-			"failed_turns":        failedTurns,
-			"skipped_turns":       skippedTurns,
-			"artifact_counts":     cloneIntMapAny(artifactCounts),
-			"episode_backfill":    episodeBackfill,
-			"world_rule_backfill": worldRuleBackfill,
-			"hierarchy_backfill":  hierarchyBackfill,
-			"progress_percent":    100,
-		})
-	}
-	return result, nil
+	return run.finish()
 }
 
 func adminRescanCanonicalRawSourceRevision(
