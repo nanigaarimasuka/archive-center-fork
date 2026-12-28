@@ -1049,6 +1049,11 @@ assert(drawnRects.length === topology.nodes.length, "Canvas must render one hit 
 _timelineState.worldlineViewport.translationX = 70;
 drawTimelineWorldlineCanvas(canvas, topology);
 assert(JSON.stringify(topology) === topologyBefore, "production Canvas drawing must not mutate supplied topology JSON");
+_timelineState.worldlineViewport.translationX = -230;
+drawnLabels.length = 0;
+const visibleRects = drawTimelineWorldlineCanvas(canvas, topology);
+assert(visibleRects.length === 1 && visibleRects[0].id === branchNodeId, "a turn box dragged out of view must not be drawn");
+assert(!drawnLabels.some((entry) => entry.text.includes("Turn 1 ") || entry.text === "Turn 1"), "a hidden turn box must not cost a label");
 `
 	cmd := exec.Command(nodePath, "-")
 	cmd.Stdin = strings.NewReader(script)

@@ -50166,6 +50166,11 @@ button:disabled,input:disabled,select:disabled,textarea:disabled{opacity:.45;cur
     ctx.setLineDash([]);
     for (let x = gridX; x < size.width; x += gridStep) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, size.height); ctx.stroke(); }
     for (let y = gridY; y < size.height; y += gridStep) { ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(size.width, y); ctx.stroke(); }
+    // A long chat has thousands of turns and every drag step draws again, so
+    // only what touches the canvas is drawn. The margin covers line widths.
+    const inView = function(left, top, right, bottom) {
+      return right >= -4 && bottom >= -4 && left <= size.width + 4 && top <= size.height + 4;
+    };
     const nodes = topology && Array.isArray(topology.nodes) ? topology.nodes : [];
     const nodeBoxesById = new Map();
     nodes.forEach(function(node) {
@@ -50189,6 +50194,7 @@ button:disabled,input:disabled,select:disabled,textarea:disabled{opacity:.45;cur
       const x2 = toX * scale + translationX;
       const y2 = toY * scale + translationY;
       const bend = Math.max(18, Math.abs(x2 - x1) * 0.42);
+      if (!inView(Math.min(x1, x2) - bend, Math.min(y1, y2), Math.max(x1, x2) + bend, Math.max(y1, y2))) return;
       ctx.beginPath();
       ctx.moveTo(x1, y1);
       ctx.bezierCurveTo(x1 + bend, y1, x2 - bend, y2, x2, y2);
@@ -50211,6 +50217,7 @@ button:disabled,input:disabled,select:disabled,textarea:disabled{opacity:.45;cur
       const top = box.y * scale + translationY;
       const width = box.width * scale;
       const height = box.height * scale;
+      if (!inView(left, top, left + width, top + height)) return;
       const id = timelineWorldlineNodeDisplayId(node);
       const isCurrent = !!(topologyCurrentId && id === topologyCurrentId);
       const isSelected = !!(selectedNodeId && id === selectedNodeId);
