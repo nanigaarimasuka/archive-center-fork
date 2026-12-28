@@ -2685,7 +2685,7 @@ func TestBeforeRequestBuildsObservationOnlySourceEnvelope(t *testing.T) {
 		}
 	}
 	for _, required := range []string{
-		`const observedSourcePath = !beforeRequestRecoveredForRead`,
+		`const observedSourcePath = !recoveredForRead`,
 		`const ptStatus = _prepareTurnEverContacted`,
 		`? String(ptLaneStatus && ptLaneStatus.status || ptResult.status || "ok")`,
 		`reason_code: ptLaneStatus && ptLaneStatus.reason_code || null`,

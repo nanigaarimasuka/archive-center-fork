@@ -521,7 +521,7 @@ func TestArchiveCenterJSSeq08BackendTurnEngineFailOpenMarkers(t *testing.T) {
 		`bridgeFetch("/prepare-turn"`,
 		`return { source: "backend-off", fallback_reason: "backend_off", status: "error" }`,
 		`return { source: "backend-error", fallback_reason: "backend_error", status: "error" }`,
-		`let currentInputDecision = sourceDecisionResult && sourceDecisionResult.currentInputDecision`,
+		`const currentInputDecision = sourceDecisionResult && sourceDecisionResult.currentInputDecision`,
 		`const fullCurrentInputDecision = preparedTurnResult && preparedTurnResult.currentInputDecision`,
 		`current_user_input_backend_unavailable`,
 		`original_payload_preserved: true`,
@@ -579,7 +579,7 @@ func TestArchiveCenterJSOnlyModelTypeEntersPersistence(t *testing.T) {
 func TestArchiveCenterJSModelSourceOwnershipComesFromGo(t *testing.T) {
 	src := readArchiveCenterJS(t)
 	for _, marker := range []string{
-		`let currentInputDecision = sourceDecisionResult && sourceDecisionResult.currentInputDecision`,
+		`const currentInputDecision = sourceDecisionResult && sourceDecisionResult.currentInputDecision`,
 		`const fullCurrentInputDecision = preparedTurnResult && preparedTurnResult.currentInputDecision`,
 		`allowed: !!currentInputDecision.context_injection_eligible`,
 		`policy: "go_current_input_decision.v1"`,

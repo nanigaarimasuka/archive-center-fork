@@ -1040,7 +1040,7 @@ func TestRuntimeConfigBindsOncePerBackendInstanceBeforeFullPrepare(t *testing.T)
 	src := readArchiveCenterJS(t)
 	beforeRequest := extractJSFunctionBlockForTest(t, src, "async function onBeforeRequest(payload, type)")
 	sourceDecision := strings.Index(beforeRequest, "const sourceDecisionResult = await tryPrepareTurn(")
-	runtimeBinding := strings.Index(beforeRequest, "const runtimeConfigBinding = await ensureBackendRuntimeConfigBinding(")
+	runtimeBinding := strings.Index(beforeRequest, "await bindBackendRuntimeConfig(")
 	fullPrepare := strings.Index(beforeRequest, "const preparedTurnResult = await tryPrepareTurn(")
 	if sourceDecision < 0 || runtimeBinding < 0 || fullPrepare < 0 {
 		t.Fatalf("runtime config binding markers missing: source=%d binding=%d full=%d", sourceDecision, runtimeBinding, fullPrepare)

@@ -1,8 +1,8 @@
 //@name Archive Center Fork
-//@display-name Archive Center Fork 4.9.0.37
+//@display-name Archive Center Fork 4.9.0.38
 //@author memory-scaffold
 //@api 3.0
-//@version 4.9.0.37
+//@version 4.9.0.38
 //@update-url https://raw.githubusercontent.com/nanigaarimasuka/archive-center-fork/custom/release/Archive%20Center.js
 
 // ════════════════════════════════════════════════════════════════
@@ -39,7 +39,7 @@
   const LOG_PREFIX = "[MemOrch]";
   // The upstream release this fork is based on, then the fork revision.
   // Risu offers an update when the @version above grows.
-  const VERSION = "4.9.0.37";
+  const VERSION = "4.9.0.38";
   const BUILD_ID = VERSION;
   const BUILD_CHANNEL = "stable";
   const BUILD_TIME = "2026-09-27 KST";
@@ -17921,7 +17921,8 @@
         raw_user_input: String(userInput || ""),
         narrative_support_max_chars: Number(settings.narrativeSupportMaxChars ?? DEFAULT_SETTINGS.narrativeSupportMaxChars),
         publisher_guidance_format: settings.publisherGuidanceFormat || DEFAULT_SETTINGS.publisherGuidanceFormat,
-        messages: (messages || []).map(function(m) {
+        // The first look, at whose input this is, goes by the observations alone.
+        messages: (prepareOptions.sourceDecisionOnly === true ? [] : messages || []).map(function(m) {
           const parsed = getPayloadMessageRoleAndText(m);
           return {
             role: parsed.role || String((m && m.role) || ""),
@@ -30307,16 +30308,210 @@
     });
   }
 
+  // The messages of a request, taken from the chat when the request itself holds
+  // none that can be read.
+  async function readBeforeRequestMessages(payload) {
+    const extractedMessages = extractMessages(payload);
+    const payloadMessages = Array.isArray(extractedMessages.messages) ? extractedMessages.messages : [];
+    const sessionId = await resolveCanonicalWriteSessionId(await getCurrentChatSessionId());
+    const request = {
+      extractedMessages,
+      messages: payloadMessages,
+      recoveredForRead: false,
+      source: "payload",
+      sessionId,
+      hostContext: captureSessionHostContextFromCache(sessionId),
+    };
+    if (normalizeMessagesForOrchestration(payloadMessages, 30).length > 0) return request;
+    const unusable = payloadMessages.length > 0;
+    request.source = unusable ? "payload_unusable" : "none";
+    const recovered = await recoverBeforeRequestMessagesForRead(sessionId, request.hostContext);
+    if (!recovered || !Array.isArray(recovered.messages) || !recovered.messages.length) {
+      updateRuntimeState("lastInjectionStatus", "warn", {
+        applied: false,
+        detail: unusable ? "before_request_payload_unusable_messages" : "before_request_no_messages",
+      });
+      return request;
+    }
+    request.messages = recovered.messages;
+    request.source = recovered.source || "recovered";
+    request.recoveredForRead = true;
+    updateRuntimeState("lastInjectionStatus", "warn", {
+      applied: false,
+      reason_code: "before_request_payload_recovered",
+      detail: (unusable ? "before_request_payload_unusable_messages_recovered:" : "before_request_payload_no_messages_recovered:") + request.source,
+    });
+    return request;
+  }
+
+  // Risu sent the same request again: it gets the payload that was prepared for
+  // the first attempt.
+  function replaySameRequestRetry(payload, type, sessionId, requestId, install) {
+    const reusedContext = install.context;
+    renderTurnWorkflowHUDSameRequestRetry(
+      String(reusedContext && reusedContext.requestId || requestId),
+      install.attemptCount
+    );
+    const replay = reapplyFinalConfirmationRetryPayload(payload, reusedContext);
+    if (replay && replay.reused === true) return replay.payload;
+    updateRuntimeState("lastStreamingAfterRequest", "warn", {
+      detail: "same logical request retry payload replay became unavailable; persistence not started",
+      reason_code: "same_logical_request_retry_payload_replay_unavailable",
+      sessionId,
+      requestId,
+      requestType: String(type || "model"),
+    });
+    return payload;
+  }
+
+  // A request that follows an answer without new input, such as a translation,
+  // is no turn of its own. True when this is one.
+  function skipPostOutputSecondaryRequest(postOutputReplacement, messages, type, sessionId, hostContext, requestContext) {
+    postOutputReplacement.hostContext = hostContext;
+    const payloadUser = normalizeMainTurnCompareText(getLastPayloadUserText(messages));
+    const previousUser = normalizeMainTurnCompareText(postOutputReplacement.userContent);
+    const payloadIsPreviousUser = payloadUser && previousUser && (
+      mainTurnTextMatchesOriginal(payloadUser, previousUser)
+      || mainTurnTextMatchesOriginal(previousUser, payloadUser)
+    );
+    if (!payloadUser || payloadIsPreviousUser) return false;
+    const decision = {
+      allowed: false,
+      reason: "post_output_secondary_request",
+      requestType: String(type || "model"),
+      postOutputReplacement,
+    };
+    const originalUser = String(postOutputReplacement.userContent || "").trim();
+    if (originalUser) cacheRawInputForSession(sessionId, originalUser);
+    if (requestContext) requestContext.nonMainSkip = decision;
+    markNonMainRequestHookSkipped("beforeRequest", sessionId, decision);
+    return true;
+  }
+
+  // The backend does not accept the input as this turn's: the request goes out
+  // unchanged.
+  function deferCurrentInput(prepareResult, requestContext) {
+    const decision = prepareResult && prepareResult.currentInputDecision;
+    const reasonCode = decision && decision.reason_code || "current_user_input_backend_unavailable";
+    const source = prepareResult && prepareResult.source;
+    updateRuntimeState("prepareTurnStatus", decision && decision.status || "deferred", {
+      source: source || "backend-off",
+      reason_code: reasonCode,
+      original_payload_preserved: true,
+      currentInputDecision: decision || null,
+      sessionBootstrap: prepareResult && prepareResult.sessionBootstrap || null,
+    });
+    finishFailedBeforeRequestPreparation(requestContext, reasonCode,
+      !prepareResult || source === "backend-off" || source === "backend-error");
+  }
+
+  function backfillCompletedTurnsInBackground(sessionId, hostContext) {
+    Promise.resolve().then(function resolveBackfillIdentityAfterRollbackReconciliation() {
+      return preflightActiveChatBackfillIdentity(sessionId, { hostContext });
+    }).then(function backfillCompletedTurnsWithResolvedIdentity(identityPreflight) {
+      return ensureActiveChatCompletedTurnsBackfilled(sessionId, {
+        reason: "before_request",
+        hostContext,
+        identityPreflight,
+      });
+    }).catch(function(err) {
+      debugLog("active chat backfill beforeRequest failed:", err && err.message);
+    });
+  }
+
+  // The backend forgets the settings when it starts again; it gets them before
+  // the turn is prepared.
+  async function bindBackendRuntimeConfig(backendInstanceId) {
+    const binding = await ensureBackendRuntimeConfigBinding(backendInstanceId);
+    if (!binding.skipped || !binding.ok) {
+      updateRuntimeState("lastConfigSync", binding.ok ? "ok" : "fail", {
+        detail: binding.ok
+          ? "settings_runtime_bound_to_backend_instance"
+          : "settings_runtime_binding_unavailable",
+        reason_code: binding.code,
+        backend_instance_id: binding.backendInstanceId || "",
+        missing_roles: binding.missingRoles || [],
+      });
+    }
+    if (!binding.ok) warnLog("Backend runtime config binding unavailable:", binding.code);
+  }
+
+  function logBeforeRequestInput(messages, userInputInfo, runtimeTokenInfo) {
+    const lastMsgs = messages.slice(-6).map(function(m, idx) {
+      const { role, text } = getPayloadMessageRoleAndText(m);
+      const isMetaUser = role === "user" && isMetaUserMessage(text);
+      return {
+        i: messages.length - 6 + idx,
+        role,
+        meta: isMetaUser ? "risu_meta_user" : undefined,
+        preview: isMetaUser ? "(Risu meta user message omitted)" : text.substring(0, 100),
+      };
+    });
+    debugLog("beforeRequest messages tail:", JSON.stringify(lastMsgs));
+    const roleCounts = {};
+    messages.forEach(function(m) {
+      const role = getPayloadMessageRoleAndText(m).role || "unknown";
+      roleCounts[role] = (roleCounts[role] || 0) + 1;
+    });
+    debugLog("beforeRequest messages total:", messages.length, "roles:", JSON.stringify(roleCounts));
+    debugLog("userInputInfo:", JSON.stringify({ ...userInputInfo, text: userInputInfo.text.substring(0, 120) }));
+    if (runtimeTokenInfo && runtimeTokenInfo.currentChatTokens) {
+      debugLog("runtimeTokenInfo:", JSON.stringify(runtimeTokenInfo));
+    }
+  }
+
+  // Whether nothing can be remembered yet, neither here nor in the backend. Each
+  // look costs a request, the last one also a copy of the whole chat, so the
+  // first that finds something ends it; what was not looked at stays null.
+  async function checkFreshFirstTurn(sessionId, hostContext, continuityInfo) {
+    const routingBaseline = getSessionRoutingTurnBaseline(sessionId);
+    const meta = {
+      fresh: false,
+      activeCompletedPairs: null,
+      latestBackendTurn: null,
+      routingBaselineBackendTurn: Number(routingBaseline && routingBaseline.backendTurnAtRoute || 0),
+      continuityRequiresRecall: !!(continuityInfo && (continuityInfo.query || continuityInfo.packBlock || continuityInfo.packPriorityRequested)),
+    };
+    if (meta.continuityRequiresRecall || meta.routingBaselineBackendTurn > 0) return meta;
+    meta.latestBackendTurn = Number(await safeCall(
+      () => fetchBackendLatestTurnIndexForSession(sessionId),
+      0,
+      "freshFirstTurnLightMode.latestBackendTurn"
+    ) || 0);
+    if (meta.latestBackendTurn > 0) return meta;
+    meta.activeCompletedPairs = Number(await safeCall(
+      () => resolveActiveChatCompletedTurnsForRoutingBaseline(sessionId, hostContext),
+      0,
+      "freshFirstTurnLightMode.activePairs"
+    ) || 0);
+    meta.fresh = meta.activeCompletedPairs <= 0;
+    return meta;
+  }
+
+  function recordBeforeRequestFailure(err, sessionId, requestContext) {
+    warnLog("onBeforeRequest error:", err.message);
+    finishFailedBeforeRequestPreparation(requestContext, "before_request_exception");
+    updateRuntimeState("lastError", "error", { detail: "beforeRequest: " + err.message });
+    const gate = buildLlmGateBlock("입력 파이프라인", err && err.message ? err.message : "beforeRequest exception", "before_request_exception");
+    const trace = newTurnTrace();
+    trace.chatSessionId = String(sessionId || "").trim() || SESSION_FALLBACK;
+    trace.userInputPreview = "(beforeRequest exception)";
+    applyOrchestrationModuleTransportTraceOr1e(trace, buildOrchestrationModuleTransportStateOr1e({
+      prepareTurnSource: _lastPrepareTurnSource,
+      preparedBundle: _lastPrepareTurnBundle,
+    }));
+    trace.deliveryGate = { status: "warn", code: gate.code, reason: gate.reason, failOpenMainPayload: true };
+    trace.endedAt = new Date().toISOString();
+    lastTurnTrace = trace;
+    pushTurnHistory(trace);
+    _effectiveInputAwaitingNewTurn = false;
+  }
+
   async function onBeforeRequest(payload, type) {
     let orchSessionId = null;
     let orchRequestId = "";
     let orchHostContext = null;
     let finalConfirmationRequestContext = null;
-    let requestPendingContext = null;
-    let lastOrchResult = null;
-    let orchestrationDirtySignals = null;
-    let orchestrationCacheDescriptor = null;
-    let nextInputFinalizationOwnership = { owned: false, started: false };
     try {
       recordRisuHookLifecycle("beforeRequest", "callback_observed");
       debugLog("beforeRequest hook fired, type:", type);
@@ -30327,50 +30522,13 @@
       startRisuModelBridge();
 
       recordHostDiagnostic({stage: "before_request", kind: "host_observation_started"});
-      const extractedMessages = extractMessages(payload);
-      let messages = Array.isArray(extractedMessages.messages) ? extractedMessages.messages : [];
-      const payloadMessageCount = messages.length;
-      let payloadComparableMessageCount = normalizeMessagesForOrchestration(messages, 30).length;
-      const payloadComparableMessageCountBeforeRecovery = payloadComparableMessageCount;
-      let beforeRequestMessageSource = payloadComparableMessageCount > 0 ? "payload" : (payloadMessageCount > 0 ? "payload_unusable" : "none");
-      let beforeRequestRecoveredForRead = false;
-      if (payloadComparableMessageCount === 0) {
-        if (isSaveType(type)) {
-          orchSessionId = await resolveCanonicalWriteSessionId(await getCurrentChatSessionId());
-          orchHostContext = captureSessionHostContextFromCache(orchSessionId);
-          const recoveredMessages = await recoverBeforeRequestMessagesForRead(orchSessionId, orchHostContext);
-          if (recoveredMessages && Array.isArray(recoveredMessages.messages) && recoveredMessages.messages.length > 0) {
-            messages = recoveredMessages.messages;
-            payloadComparableMessageCount = normalizeMessagesForOrchestration(messages, 30).length;
-            beforeRequestMessageSource = recoveredMessages.source || "recovered";
-            beforeRequestRecoveredForRead = true;
-            updateRuntimeState("lastInjectionStatus", "warn", {
-              applied: false,
-              reason_code: "before_request_payload_recovered",
-              detail: (payloadMessageCount > 0 ? "before_request_payload_unusable_messages_recovered:" : "before_request_payload_no_messages_recovered:") + beforeRequestMessageSource,
-            });
-          } else {
-            updateRuntimeState("lastInjectionStatus", "warn", {
-              applied: false,
-              detail: payloadMessageCount > 0 ? "before_request_payload_unusable_messages" : "before_request_no_messages",
-            });
-          }
-        } else {
-          updateRuntimeState("lastInjectionStatus", "warn", {
-            applied: false,
-            detail: payloadMessageCount > 0 ? "before_request_payload_unusable_messages" : "before_request_no_messages",
-          });
-        }
-      }
+      const request = await readBeforeRequestMessages(payload);
+      const { extractedMessages, messages, recoveredForRead } = request;
+      orchSessionId = request.sessionId;
+      orchHostContext = request.hostContext;
 
       const runtimeTokenInfo = extractRuntimeCurrentChatTokenInfo(payload, messages);
 
-      if (!orchSessionId) {
-        orchSessionId = await resolveCanonicalWriteSessionId(await getCurrentChatSessionId());
-      }
-      if (!orchHostContext) {
-        orchHostContext = captureSessionHostContextFromCache(orchSessionId);
-      }
       const pendingResponseContext = finalConfirmationRequestContextOwnsPendingResponse(
         _activeFinalConfirmationRequestContext
       ) ? _activeFinalConfirmationRequestContext : null;
@@ -30386,21 +30544,7 @@
       const requestContextInstall = installFinalConfirmationRequestContext(finalConfirmationRequestContext);
       recordHostDiagnostic({stage: "before_request", kind: "host_anchor_observed"});
       if (requestContextInstall && requestContextInstall.status === "retry_reused") {
-        const reusedContext = requestContextInstall.context;
-        renderTurnWorkflowHUDSameRequestRetry(
-          String(reusedContext && reusedContext.requestId || orchRequestId),
-          requestContextInstall.attemptCount
-        );
-        const replay = reapplyFinalConfirmationRetryPayload(payload, reusedContext);
-        if (replay && replay.reused === true) return replay.payload;
-        updateRuntimeState("lastStreamingAfterRequest", "warn", {
-          detail: "same logical request retry payload replay became unavailable; persistence not started",
-          reason_code: "same_logical_request_retry_payload_replay_unavailable",
-          sessionId: orchSessionId,
-          requestId: orchRequestId,
-          requestType: String(type || "model"),
-        });
-        return payload;
+        return replaySameRequestRetry(payload, type, orchSessionId, orchRequestId, requestContextInstall);
       }
       if (requestContextInstall && requestContextInstall.status === "rejected") return payload;
 
@@ -30422,7 +30566,7 @@
         activeChat: mainRequestActiveChat,
         requestContext: finalConfirmationRequestContext,
       });
-      nextInputFinalizationOwnership = beginNextInputFinalizationPipeline(
+      const nextInputFinalizationOwnership = beginNextInputFinalizationPipeline(
         orchSessionId,
         finalConfirmationRequestContext,
         orchHostContext,
@@ -30442,35 +30586,14 @@
         finalConfirmationRequestContext.rawInputObservation = rawInputObservation || null;
       }
       const postOutputReplacement = buildPostOutputSecondaryRequestContext(archiveReadActiveMessages);
-      if (postOutputReplacement && !rawInputObservation) {
-        postOutputReplacement.hostContext = orchHostContext;
-        const payloadUserText = getLastPayloadUserText(messages);
-        const payloadUser = normalizeMainTurnCompareText(payloadUserText);
-        const previousUser = normalizeMainTurnCompareText(postOutputReplacement.userContent);
-        const payloadIsPreviousUser = payloadUser && previousUser && (
-          mainTurnTextMatchesOriginal(payloadUser, previousUser)
-          || mainTurnTextMatchesOriginal(previousUser, payloadUser)
-        );
-        if (payloadUser && !payloadIsPreviousUser) {
-          const postOutputDecision = {
-            allowed: false,
-            reason: "post_output_secondary_request",
-            requestType: String(type || "model"),
-            postOutputReplacement,
-          };
-          const originalPostOutputUser = String(postOutputReplacement.userContent || "").trim();
-          if (originalPostOutputUser) cacheRawInputForSession(orchSessionId, originalPostOutputUser);
-          if (finalConfirmationRequestContext) {
-            finalConfirmationRequestContext.nonMainSkip = postOutputDecision;
-          }
-          markNonMainRequestHookSkipped("beforeRequest", orchSessionId, postOutputDecision);
-          return payload;
-        }
+      if (postOutputReplacement && !rawInputObservation
+        && skipPostOutputSecondaryRequest(postOutputReplacement, messages, type, orchSessionId, orchHostContext, finalConfirmationRequestContext)) {
+        return payload;
       }
       const observedChatId = _sessionCache && _sessionCache.sessionId === orchSessionId
         ? String(_sessionCache.observedChatUniqueId || "").trim()
         : "";
-      const observedSourcePath = !beforeRequestRecoveredForRead && extractedMessages && Array.isArray(extractedMessages.path)
+      const observedSourcePath = !recoveredForRead && extractedMessages && Array.isArray(extractedMessages.path)
         ? JSON.stringify(extractedMessages.path)
         : null;
       const hostObservations = buildPrepareTurnHostObservations(
@@ -30523,110 +30646,35 @@
         bootstrapObservation,
       });
       recordHostDiagnostic({stage: "before_request", kind: "source_decision_finished", request_id: orchRequestId});
-      let currentInputDecision = sourceDecisionResult && sourceDecisionResult.currentInputDecision;
+      const currentInputDecision = sourceDecisionResult && sourceDecisionResult.currentInputDecision;
       if (!currentInputDecision || currentInputDecision.status !== "eligible") {
-        const laneStatus = currentInputDecision && currentInputDecision.status
-          ? currentInputDecision.status
-          : "deferred";
-        const reasonCode = currentInputDecision && currentInputDecision.reason_code
-          ? currentInputDecision.reason_code
-          : "current_user_input_backend_unavailable";
-        updateRuntimeState("prepareTurnStatus", laneStatus, {
-          source: sourceDecisionResult && sourceDecisionResult.source || "backend-off",
-          reason_code: reasonCode,
-          original_payload_preserved: true,
-          currentInputDecision: currentInputDecision || null,
-          sessionBootstrap: sourceDecisionResult && sourceDecisionResult.sessionBootstrap || null,
-        });
-        finishFailedBeforeRequestPreparation(finalConfirmationRequestContext, reasonCode,
-          !sourceDecisionResult || sourceDecisionResult.source === "backend-off" || sourceDecisionResult.source === "backend-error");
+        deferCurrentInput(sourceDecisionResult, finalConfirmationRequestContext);
         return payload;
       }
       if (!nextInputFinalizationOwnership.owned) {
-        Promise.resolve().then(function resolveBackfillIdentityAfterRollbackReconciliation() {
-          return preflightActiveChatBackfillIdentity(
-            orchSessionId,
-            { hostContext: orchHostContext }
-          );
-        }).then(function backfillCompletedTurnsWithResolvedIdentity(identityPreflight) {
-          return ensureActiveChatCompletedTurnsBackfilled(orchSessionId, {
-            reason: "before_request",
-            hostContext: orchHostContext,
-            identityPreflight,
-          });
-        }).catch(function(err) {
-          debugLog("active chat backfill beforeRequest failed:", err && err.message);
-        });
+        backfillCompletedTurnsInBackground(orchSessionId, orchHostContext);
       }
-      let userInput = String(currentInputDecision.effective_user_input || "");
-      let userInputInfo = {
+      const userInput = String(currentInputDecision.effective_user_input || "");
+      const userInputInfo = {
         text: userInput,
         source: currentInputDecision.selected_observation_ref || "go_current_input_decision",
         metaOnly: false,
         actualEmptyInput: false,
       };
 
-      const runtimeConfigBinding = await ensureBackendRuntimeConfigBinding(
-        sourceDecisionResult && sourceDecisionResult.backendInstanceId
-      );
-      if (!runtimeConfigBinding.skipped || !runtimeConfigBinding.ok) {
-        updateRuntimeState("lastConfigSync", runtimeConfigBinding.ok ? "ok" : "fail", {
-          detail: runtimeConfigBinding.ok
-            ? "settings_runtime_bound_to_backend_instance"
-            : "settings_runtime_binding_unavailable",
-          reason_code: runtimeConfigBinding.code,
-          backend_instance_id: runtimeConfigBinding.backendInstanceId || "",
-          missing_roles: runtimeConfigBinding.missingRoles || [],
-        });
-      }
-      if (!runtimeConfigBinding.ok) {
-        warnLog("Backend runtime config binding unavailable:", runtimeConfigBinding.code);
-      }
+      await bindBackendRuntimeConfig(sourceDecisionResult && sourceDecisionResult.backendInstanceId);
       const contextInjectionGate = {
         allowed: !!currentInputDecision.context_injection_eligible,
         reason: currentInputDecision.reason_code || "",
         requestType: String(type || "model"),
         writablePayloadMessages: !!(extractedMessages && extractedMessages.hasMessageSlot),
-        recoveredForRead: !!beforeRequestRecoveredForRead,
-        messageSource: beforeRequestMessageSource,
+        recoveredForRead,
+        messageSource: request.source,
         policy: "go_current_input_decision.v1",
       };
-      // diagnostic: messages 구조 덤프 (debug 모드에서만)
-      if (settings.debug) {
-        const lastMsgs = messages.slice(-6).map(function(m, idx) {
-            const parsed = getPayloadMessageRoleAndText(m);
-            const role = parsed.role;
-            const content = parsed.text;
-            const isMetaUser = role === "user" && isMetaUserMessage(content);
-            return {
-              i: messages.length - 6 + idx,
-              role: role,
-              meta: isMetaUser ? "risu_meta_user" : undefined,
-              preview: isMetaUser ? "(Risu meta user message omitted)" : content.substring(0, 100),
-            };
-        });
-        debugLog("beforeRequest messages tail:", JSON.stringify(lastMsgs));
-        const roleCounts = {};
-        messages.forEach(function(m) {
-          const parsed = getPayloadMessageRoleAndText(m);
-          const role = parsed.role || "unknown";
-          roleCounts[role] = (roleCounts[role] || 0) + 1;
-        });
-        debugLog("beforeRequest messages total:", messages.length, "roles:", JSON.stringify(roleCounts));
-      }
+      if (settings.debug) logBeforeRequestInput(messages, userInputInfo, runtimeTokenInfo);
 
-      if (settings.debug) {
-        debugLog("userInputInfo:", JSON.stringify({ text: userInput ? userInput.substring(0, 120) : "", source: userInputInfo.source, metaOnly: userInputInfo.metaOnly, actualEmptyInput: !!userInputInfo.actualEmptyInput }));
-        if (runtimeTokenInfo && runtimeTokenInfo.currentChatTokens) {
-          debugLog("runtimeTokenInfo:", JSON.stringify(runtimeTokenInfo));
-        }
-      }
-
-      if (isSaveType(type)) {
-        _effectiveInputAwaitingNewTurn = true;
-        // 이전 턴에서 afterRequest가 누락된 경우를 대비해 stale 상태를 먼저 정리
-
-      }
+      _effectiveInputAwaitingNewTurn = true;
 
       const turnLanguageContext = await buildLanguageContextTrace({
         userInput,
@@ -30636,7 +30684,7 @@
         stage: "beforeRequest",
       });
 
-      let continuityInfo = await resolveContinuityTriggerInfo(userInput, archiveReadMessages, orchSessionId, {
+      const continuityInfo = await resolveContinuityTriggerInfo(userInput, archiveReadMessages, orchSessionId, {
         metaOnlyInput: !!userInputInfo.metaOnly,
       });
       if (continuityInfo && continuityInfo.query) {
@@ -30645,31 +30693,8 @@
         debugLog("continuity trigger:", continuityInfo.triggerMode, "(pack priority pending)");
       }
 
-      let freshFirstTurnLightMode = false;
-      let freshFirstTurnLightModeMeta = null;
-      const continuityRequiresRecall = !!(continuityInfo && (continuityInfo.query || continuityInfo.packBlock || continuityInfo.packPriorityRequested));
-      const routingBaseline = getSessionRoutingTurnBaseline(orchSessionId);
-      const routingBaselineBackendTurn = Number(routingBaseline && routingBaseline.backendTurnAtRoute || 0);
-      const activeCompletedPairs = await safeCall(
-        () => resolveActiveChatCompletedTurnsForRoutingBaseline(orchSessionId, orchHostContext),
-        0,
-        "freshFirstTurnLightMode.activePairs"
-      );
-      const latestBackendTurn = await safeCall(
-        () => fetchBackendLatestTurnIndexForSession(orchSessionId),
-        0,
-        "freshFirstTurnLightMode.latestBackendTurn"
-      );
-      freshFirstTurnLightMode = !continuityRequiresRecall
-        && Number(activeCompletedPairs || 0) <= 0
-        && Number(latestBackendTurn || 0) <= 0
-        && routingBaselineBackendTurn <= 0;
-      freshFirstTurnLightModeMeta = {
-        activeCompletedPairs: Number(activeCompletedPairs || 0),
-        latestBackendTurn: Number(latestBackendTurn || 0),
-        routingBaselineBackendTurn,
-        continuityRequiresRecall,
-      };
+      const freshFirstTurnLightModeMeta = await checkFreshFirstTurn(orchSessionId, orchHostContext, continuityInfo);
+      const freshFirstTurnLightMode = freshFirstTurnLightModeMeta.fresh;
       if (settings.debug) {
         debugLog("fresh-first-turn light mode:", freshFirstTurnLightMode ? "on" : "off", JSON.stringify(freshFirstTurnLightModeMeta));
       }
@@ -30688,49 +30713,30 @@
       observeTurnWorkflowHUDTiming(orchRequestId, "prepare_completed", Date.now(), preparedTurnResult && preparedTurnResult.backendTiming);
       const fullCurrentInputDecision = preparedTurnResult && preparedTurnResult.currentInputDecision;
       if (!fullCurrentInputDecision || fullCurrentInputDecision.status !== "eligible") {
-        const laneStatus = fullCurrentInputDecision && fullCurrentInputDecision.status
-          ? fullCurrentInputDecision.status
-          : "deferred";
-        const reasonCode = fullCurrentInputDecision && fullCurrentInputDecision.reason_code
-          ? fullCurrentInputDecision.reason_code
-          : "current_user_input_backend_unavailable";
-        updateRuntimeState("prepareTurnStatus", laneStatus, {
-          source: preparedTurnResult && preparedTurnResult.source || "backend-off",
-          reason_code: reasonCode,
-          original_payload_preserved: true,
-          currentInputDecision: fullCurrentInputDecision || null,
-          sessionBootstrap: preparedTurnResult && preparedTurnResult.sessionBootstrap || null,
-        });
-        finishFailedBeforeRequestPreparation(finalConfirmationRequestContext, reasonCode,
-          !preparedTurnResult || preparedTurnResult.source === "backend-off" || preparedTurnResult.source === "backend-error");
+        deferCurrentInput(preparedTurnResult, finalConfirmationRequestContext);
         return payload;
       }
-      currentInputDecision = fullCurrentInputDecision;
-
       saveLastSessionActivityAt(orchSessionId, Date.now()).catch(function() {});
 
       // M-1c: prepare-turn thin adapter probe
-      // main model 타입에서만 실행 — model/otherAx 저장, submodel은 skip
       // skeleton 응답을 받아도 기존 local orchestration path는 그대로 유지된다.
       // backend off / timeout 시 fail-open으로 진행.
-      if (isSaveType(type)) {
-        rememberPreparedTurn(preparedTurnResult);
+      rememberPreparedTurn(preparedTurnResult);
 
-        orchestrationDirtySignals = resolveOrchestrationDirtySignalsOr1c(orchSessionId, {
-          userInput,
-          inputSource: userInputInfo.source,
-          continuityInfo,
-          prepareTurnSource: _lastPrepareTurnSource,
-          prepareTurnBundleSignature: getPrepareTurnBundleSignatureOr1c(_lastPrepareTurnBundle),
-        });
-        orchestrationCacheDescriptor = buildOrchestrationCacheDescriptorOr1d(orchSessionId, orchestrationDirtySignals);
+      const orchestrationDirtySignals = resolveOrchestrationDirtySignalsOr1c(orchSessionId, {
+        userInput,
+        inputSource: userInputInfo.source,
+        continuityInfo,
+        prepareTurnSource: _lastPrepareTurnSource,
+        prepareTurnBundleSignature: getPrepareTurnBundleSignatureOr1c(_lastPrepareTurnBundle),
+      });
+      let orchestrationCacheDescriptor = buildOrchestrationCacheDescriptorOr1d(orchSessionId, orchestrationDirtySignals);
 
-        notePrepareTurnBridgeHealth();
-      }
+      notePrepareTurnBridgeHealth();
 
       const recentContext = getHostContextMessages(archiveReadMessages);
 
-      requestPendingContext = {
+      const requestPendingContext = {
         requestId: orchRequestId,
         startedAt: Date.now(),
         status: "running",
@@ -30747,7 +30753,7 @@
 
       // orchestration 실행 — 결과는 이 요청 컨텍스트에만 보관
       // Phase 1-1: continuityInfo가 있으면 orchestrateTurnHelpers에 전달
-      lastOrchResult = await orchestrateTurnHelpers(userInput, recentContext, continuityInfo, _lastPrepareTurnBundle, turnLanguageContext, {
+      const lastOrchResult = await orchestrateTurnHelpers(userInput, recentContext, continuityInfo, _lastPrepareTurnBundle, turnLanguageContext, {
         freshFirstTurnLightMode,
         freshFirstTurnLightModeMeta,
         chatSessionId: orchSessionId,
@@ -30765,7 +30771,7 @@
       commitOrchestrationDirtySnapshotOr1c(orchSessionId, orchestrationDirtySignals);
       let outgoingPayload = payload;
       let payloadMutated = false;
-      if (beforeRequestRecoveredForRead && payloadComparableMessageCountBeforeRecovery === 0 && extractedMessages && extractedMessages.hasMessageSlot && typeof extractedMessages.rebuild === "function" && Array.isArray(messages) && messages.length > 0) {
+      if (recoveredForRead && extractedMessages.hasMessageSlot && typeof extractedMessages.rebuild === "function") {
         outgoingPayload = extractedMessages.rebuild(messages);
       }
 
@@ -30831,25 +30837,7 @@
       traceFinalPayload(lastOrchResult, payload, finalPayload, payloadMutated, orchSessionId, type);
       return finalPayload;
     } catch (err) {
-      warnLog("onBeforeRequest error:", err.message);
-      finishFailedBeforeRequestPreparation(finalConfirmationRequestContext, "before_request_exception");
-      updateRuntimeState("lastError", "error", { detail: "beforeRequest: " + err.message });
-      const sid = String(orchSessionId || "").trim() || SESSION_FALLBACK;
-      const beforeErrBlock = buildLlmGateBlock("입력 파이프라인", err && err.message ? err.message : "beforeRequest exception", "before_request_exception");
-
-      const beforeErrTrace = newTurnTrace();
-      beforeErrTrace.chatSessionId = sid;
-      beforeErrTrace.userInputPreview = "(beforeRequest exception)";
-      applyOrchestrationModuleTransportTraceOr1e(beforeErrTrace, buildOrchestrationModuleTransportStateOr1e({
-        prepareTurnSource: _lastPrepareTurnSource,
-        preparedBundle: _lastPrepareTurnBundle,
-      }));
-      beforeErrTrace.deliveryGate = { status: "warn", code: beforeErrBlock.code, reason: beforeErrBlock.reason, failOpenMainPayload: true };
-      beforeErrTrace.endedAt = new Date().toISOString();
-      lastTurnTrace = beforeErrTrace;
-      pushTurnHistory(beforeErrTrace);
-
-      _effectiveInputAwaitingNewTurn = false;
+      recordBeforeRequestFailure(err, orchSessionId, finalConfirmationRequestContext);
       return payload;
     } finally {
       observeTurnWorkflowHUDTiming(orchRequestId, "main_started");

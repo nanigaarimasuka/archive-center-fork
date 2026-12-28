@@ -19,11 +19,18 @@ func extractJSFunctionsForTest(t *testing.T, src string, names ...string) string
 // steps it is made of. What has tests of its own is left empty.
 func extractBeforeRequestForTest(t *testing.T, src string) string {
 	t.Helper()
-	return extractArchiveCenterJSAsyncFunction(t, src, "onBeforeRequest") + "\n" +
+	var steps strings.Builder
+	for _, name := range []string{"readBeforeRequestMessages", "bindBackendRuntimeConfig", "checkFreshFirstTurn"} {
+		steps.WriteString(extractArchiveCenterJSAsyncFunction(t, src, name) + "\n")
+	}
+	return extractArchiveCenterJSAsyncFunction(t, src, "onBeforeRequest") + "\n" + steps.String() +
 		extractJSFunctionsForTest(t, src, "finishFailedBeforeRequestPreparation",
 			"rememberPreparedTurn", "notePrepareTurnBridgeHealth", "recordEmptyOrchestration", "traceOrchestration",
 			"compareInjectionWithBackend", "traceInjection", "showInjectionInTransparency", "recordInjectionActivity",
-			"injectContextIntoRequest", "noteSkippedInjection", "traceFinalPayload") + `
+			"injectContextIntoRequest", "noteSkippedInjection", "traceFinalPayload",
+			"replaySameRequestRetry", "skipPostOutputSecondaryRequest", "deferCurrentInput",
+			"backfillCompletedTurnsInBackground", "logBeforeRequestInput",
+			"recordBeforeRequestFailure") + `
 function recordHostDiagnostic(event) {}
 function observeTurnWorkflowHUDTiming() {}
 function startRisuModelBridge() {}`

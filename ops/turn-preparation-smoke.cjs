@@ -82,7 +82,8 @@ function beforeContext(transport, inputCount) {
     'finalConfirmationRequestContextOwnsPendingResponse','finalConfirmationRequestContextRetryIdentityMatches',
     'finalConfirmationRequestContextHasReusablePayloadPlan','installFinalConfirmationRequestContext',
     'primeTurnWorkflowHUD','projectTurnWorkflowHUDPhaseView','tryPrepareTurn','onBeforeRequest',
-    'finishFailedBeforeRequestPreparation','acceptRisuAfterRequestFinal']);
+    'finishFailedBeforeRequestPreparation','acceptRisuAfterRequestFinal','readBeforeRequestMessages','replaySameRequestRetry',
+    'deferCurrentInput','recordBeforeRequestFailure']);
   const actual=ctx.captureFinalConfirmationRequestContext;
   ctx.captureFinalConfirmationRequestContext=async(...args)=>{const c=await actual(...args);captures.push(c);return c;};
   return {ctx,hud,events,captures};
