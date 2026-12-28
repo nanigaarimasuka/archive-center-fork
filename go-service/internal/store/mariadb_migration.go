@@ -1743,7 +1743,7 @@ func sessionMigrationExpectedVectorDocument(
 	sourceRow, targetRow sessionMigrationRow,
 	sourceSessionID, targetSessionID string,
 ) (SessionMigrationVectorDocument, bool) {
-	if plan.Vector == nil {
+	if plan.Vector == nil || plan.Vector.Unsearched {
 		return SessionMigrationVectorDocument{}, false
 	}
 	if !sessionMigrationVectorRowEligible(plan.Vector, targetRow) {

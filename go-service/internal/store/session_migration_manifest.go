@@ -112,7 +112,11 @@ type SessionMigrationVectorPlan struct {
 	ContextTurnZeroValid bool
 	TextFormat           string
 	Eligibility          string
-	SchemaVersion        string
+	// Unsearched marks vectors that only session copies ever made: no search
+	// uses them, and among the best matches they took the place of memories.
+	// New copies leave them out; copies made with them can still be verified.
+	Unsearched    bool
+	SchemaVersion string
 }
 
 type SessionMigrationVectorParityContext struct {
@@ -538,23 +542,23 @@ func buildSessionMigrationExecutionPlansV1() map[string]SessionMigrationExecutio
 	})
 	setPlan("kg_triples", func(plan *SessionMigrationExecutionPlan) {
 		plan.Vector = &SessionMigrationVectorPlan{
-			Tier: "kg_triple", IDColumn: "id",
+			Tier: "kg_triple", IDColumn: "id", Unsearched: true,
 			TextColumns:        []string{"subject", "predicate", "object"},
 			ContextTurnColumns: []string{"source_turn"},
 			TextFormat:         "kg_triple", SchemaVersion: "kg_triple.v1",
 		}
 	})
 	setPlan("episode_summaries", func(plan *SessionMigrationExecutionPlan) {
-		plan.Vector = &SessionMigrationVectorPlan{Tier: "episode", IDColumn: "id", EmbeddingColumn: "embedding_vector", TextColumns: []string{"summary_text"}, TextFormat: "plain", SchemaVersion: "episode.v1"}
+		plan.Vector = &SessionMigrationVectorPlan{Tier: "episode", Unsearched: true, IDColumn: "id", EmbeddingColumn: "embedding_vector", TextColumns: []string{"summary_text"}, TextFormat: "plain", SchemaVersion: "episode.v1"}
 	})
 	setPlan("chapter_summaries", func(plan *SessionMigrationExecutionPlan) {
-		plan.Vector = &SessionMigrationVectorPlan{Tier: "chapter", IDColumn: "id", EmbeddingColumn: "embedding_vector", TextColumns: []string{"summary_text", "resume_text"}, TextFormat: "plain", SchemaVersion: "chapter.v1"}
+		plan.Vector = &SessionMigrationVectorPlan{Tier: "chapter", Unsearched: true, IDColumn: "id", EmbeddingColumn: "embedding_vector", TextColumns: []string{"summary_text", "resume_text"}, TextFormat: "plain", SchemaVersion: "chapter.v1"}
 	})
 	setPlan("arc_summaries", func(plan *SessionMigrationExecutionPlan) {
-		plan.Vector = &SessionMigrationVectorPlan{Tier: "arc", IDColumn: "id", EmbeddingColumn: "embedding_vector", TextColumns: []string{"core_conflict", "arc_resume_text"}, TextFormat: "plain", SchemaVersion: "arc.v1"}
+		plan.Vector = &SessionMigrationVectorPlan{Tier: "arc", Unsearched: true, IDColumn: "id", EmbeddingColumn: "embedding_vector", TextColumns: []string{"core_conflict", "arc_resume_text"}, TextFormat: "plain", SchemaVersion: "arc.v1"}
 	})
 	setPlan("saga_digests", func(plan *SessionMigrationExecutionPlan) {
-		plan.Vector = &SessionMigrationVectorPlan{Tier: "saga", IDColumn: "id", EmbeddingColumn: "embedding_vector", TextColumns: []string{"saga_summary", "resume_pack_text"}, TextFormat: "plain", SchemaVersion: "saga.v1"}
+		plan.Vector = &SessionMigrationVectorPlan{Tier: "saga", Unsearched: true, IDColumn: "id", EmbeddingColumn: "embedding_vector", TextColumns: []string{"saga_summary", "resume_pack_text"}, TextFormat: "plain", SchemaVersion: "saga.v1"}
 	})
 	setPlan("precise_memory_units", func(plan *SessionMigrationExecutionPlan) {
 		plan.Vector = &SessionMigrationVectorPlan{

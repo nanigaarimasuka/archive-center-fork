@@ -26,6 +26,9 @@ type chromaStore struct {
 
 	mu            sync.Mutex
 	collectionRef string
+	// compactEmbeddings tells whether the server reads base64 embeddings; nil
+	// until it was asked.
+	compactEmbeddings *bool
 }
 
 type chromaCollection struct {
@@ -235,7 +238,6 @@ func (s *chromaStore) Upsert(ctx context.Context, sessionID string, docs []Vecto
 		return err
 	}
 	ids := make([]string, 0, len(docs))
-	embeddings := make([][]float32, 0, len(docs))
 	metadatas := make([]map[string]any, 0, len(docs))
 	documents := make([]string, 0, len(docs))
 	for i, doc := range docs {
@@ -244,7 +246,6 @@ func (s *chromaStore) Upsert(ctx context.Context, sessionID string, docs []Vecto
 			id = fmt.Sprintf("%s:%s:%d", doc.SourceTable, sessionID, i+1)
 		}
 		ids = append(ids, id)
-		embeddings = append(embeddings, doc.Embedding)
 		meta := chromaScalarMetadata(doc.Metadata)
 		meta["tier"] = doc.Tier
 		meta["chat_session_id"] = firstNonEmpty(doc.ChatSessionID, sessionID)
@@ -278,7 +279,7 @@ func (s *chromaStore) Upsert(ctx context.Context, sessionID string, docs []Vecto
 	}
 	body := map[string]any{
 		"ids":        ids,
-		"embeddings": embeddings,
+		"embeddings": s.chromaUpsertEmbeddings(ctx, docs),
 		"metadatas":  metadatas,
 		"documents":  documents,
 	}

@@ -965,6 +965,12 @@ func TestSessionMigrationExpectedVectorDocumentsMatchAllManagedTierContracts(t *
 			source := sessionMigrationTestRow(map[string]string{
 				plan.Vector.IDColumn: target.Values[plan.Vector.IDColumn].Text,
 			})
+			if _, copied := sessionMigrationExpectedVectorDocument(
+				7, tc.table, plan, source, target, "source", "target",
+			); copied == plan.Vector.Unsearched {
+				t.Fatalf("copied = %t for a vector plan with Unsearched = %t", copied, plan.Vector.Unsearched)
+			}
+			plan.Vector.Unsearched = false // earlier copies made these too
 			doc, ok := sessionMigrationExpectedVectorDocument(
 				7, tc.table, plan, source, target, "source", "target",
 			)

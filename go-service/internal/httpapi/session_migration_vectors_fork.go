@@ -157,6 +157,7 @@ func (s *Server) takeSourceSessionVectors(ctx context.Context, cfg completeTurnE
 		if doc != nil && strings.TrimSpace(source.DocumentText) == strings.TrimSpace(doc.DocumentText) &&
 			sameEmbeddingModel(stringFromMap(source.Metadata, "embedding_model"), cfg.Model) {
 			doc.Embedding = source.Embedding
+			doc.Metadata = map[string]any{"embedding_model": source.Metadata["embedding_model"]}
 		}
 	}
 }
@@ -173,7 +174,7 @@ func embedVectorDocuments(ctx context.Context, cfg completeTurnEmbeddingConfig, 
 	if len(texts) == 0 {
 		return false, "", nil
 	}
-	embeddings, _, err := callDocumentEmbeddings(ctx, cfg, texts)
+	embeddings, model, err := callDocumentEmbeddings(ctx, cfg, texts)
 	if err == nil && len(embeddings) != len(texts) {
 		err = errors.New("embedding_data_count_mismatch")
 	}
@@ -184,6 +185,8 @@ func embedVectorDocuments(ctx context.Context, cfg completeTurnEmbeddingConfig, 
 		if docs[index].Embedding = parseFloat32JSONList(embeddings[i]); len(docs[index].Embedding) == 0 {
 			return true, "embedding_result_invalid", nil
 		}
+		// Without the model's name the next copy could not reuse the vector.
+		docs[index].Metadata = map[string]any{"embedding_model": firstNonEmpty(model, cfg.Model)}
 	}
 	return true, "", nil
 }
