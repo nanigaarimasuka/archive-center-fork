@@ -37,3 +37,18 @@ check("unknown", { orchestration: { _userInput: "<junk>" } }, "||false");
 		t.Fatalf("%v\n%s", err, out)
 	}
 }
+
+// The backend reads earlier turns from its own saved chat: a save must not
+// carry the whole chat along.
+func TestCompleteTurnBodyLeavesOutEarlierMessages(t *testing.T) {
+	src := readArchiveCenterJS(t)
+	body := extractArchiveCenterJSAsyncFunction(t, src, "buildCompleteTurnRequestBody")
+	for _, marker := range []string{"context_messages: [],", "contextMessages.slice(-10)"} {
+		if !strings.Contains(body, marker) {
+			t.Fatalf("buildCompleteTurnRequestBody lacks %q", marker)
+		}
+	}
+	if recovery := extractArchiveCenterJSFunction(t, src, "buildAcceptedFinalRecoveryPayload"); !strings.Contains(recovery, "slice(-10)") {
+		t.Fatal("a turn kept for a retry stores the whole chat")
+	}
+}

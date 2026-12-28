@@ -1,8 +1,8 @@
 //@name Archive Center Fork
-//@display-name Archive Center Fork 4.9.0.34
+//@display-name Archive Center Fork 4.9.0.35
 //@author memory-scaffold
 //@api 3.0
-//@version 4.9.0.34
+//@version 4.9.0.35
 //@update-url https://raw.githubusercontent.com/nanigaarimasuka/archive-center-fork/custom/release/Archive%20Center.js
 
 // ════════════════════════════════════════════════════════════════
@@ -39,7 +39,7 @@
   const LOG_PREFIX = "[MemOrch]";
   // The upstream release this fork is based on, then the fork revision.
   // Risu offers an update when the @version above grows.
-  const VERSION = "4.9.0.34";
+  const VERSION = "4.9.0.35";
   const BUILD_ID = VERSION;
   const BUILD_CHANNEL = "stable";
   const BUILD_TIME = "2026-09-27 KST";
@@ -9439,7 +9439,7 @@
       turn_index: turnIndex,
       user_content: pair && pair.userContent,
       assistant_content: pair && pair.assistantContent,
-      context_messages: pair && pair.contextMessages,
+      context_messages: pair && (pair.contextMessages || []).slice(-10),
       risu_user_message_index: pair && pair.risuUserMessageIndex,
       risu_assistant_message_index: pair && pair.risuAssistantMessageIndex,
       pair_hash: pair && pair.hash,
@@ -27286,11 +27286,14 @@
     }
   }
 
+  // The backend reads earlier turns from its own saved chat, so the messages
+  // before the turn are not sent: all of a long chat came to 2.4 MB, even
+  // compressed. The last few tell the language when the turn itself does not.
   async function buildCompleteTurnRequestBody(turnIdx, userInput, assistantContent, contextMessages, chatSessionId, improvementTrace, sourceObservationOptions) {
     try {
       const requestHostContext = sourceObservationOptions && sourceObservationOptions.hostContext || null;
       const originals = await readTranslationOriginalsForArchive(
-        [{ role: "assistant", content: String(assistantContent || "") }, ...(Array.isArray(contextMessages) ? contextMessages : [])],
+        [{ role: "assistant", content: String(assistantContent || "") }, ...(Array.isArray(contextMessages) ? contextMessages.slice(-10) : [])],
         chatSessionId, requestHostContext,
       );
       assistantContent = normalizeAssistantPersistenceCandidate(originals[0].content);
@@ -27347,8 +27350,7 @@
         turn_index: typeof turnIdx === "number" ? turnIdx : 0,
         user_input: String(userInput || ""),
         assistant_content: String(assistantContent || ""),
-        context_messages: (Array.isArray(contextMessages) ? contextMessages : [])
-          .map(buildRisuActiveChatContextMessageObservation),
+        context_messages: [],
         improvement_trace: improvementTrace || null,
         output_language_override: (languageContext && languageContext.output_language_override) || outputLanguageOverride || null,
         request_type: "model",
