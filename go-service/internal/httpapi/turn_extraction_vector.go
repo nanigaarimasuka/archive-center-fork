@@ -128,20 +128,7 @@ func (s *Server) upsertDerivedArtifactVectorEmbedding(ctx context.Context, sid s
 	tier = strings.TrimSpace(tier)
 	sourceTable = strings.TrimSpace(sourceTable)
 	documentText = strings.TrimSpace(documentText)
-	rowID := strconv.FormatInt(sourceRowID, 10)
-	doc := vector.VectorDocument{
-		ID:               fmt.Sprintf("%s:%s:%s", tier, sid, rowID),
-		Embedding:        embedding,
-		Tier:             tier,
-		ChatSessionID:    sid,
-		SourceTable:      sourceTable,
-		SourceRowID:      rowID,
-		SchemaVersion:    schemaVersion,
-		DocumentText:     documentText,
-		SearchTextPolicy: "derived_artifact_search_text.v1",
-		// Later copies of the session reuse a vector only when its model is known.
-		Metadata: map[string]any{"embedding_model": model},
-	}
+	doc := derivedArtifact{tier, sourceTable, schemaVersion, sourceRowID, turnIndex, documentText}.vectorDocument(sid, embedding, model)
 	vectorStartedAt := time.Now()
 	err := s.Vector.Upsert(ctx, sid, []vector.VectorDocument{doc})
 	result.addTiming("vector_upsert", vectorStartedAt)

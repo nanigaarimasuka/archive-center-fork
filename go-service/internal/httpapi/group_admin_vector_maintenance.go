@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 
@@ -158,88 +157,20 @@ func (s *Server) adminReindexDerivedArtifacts(ctx context.Context, sid string, c
 		result.Skipped = len(evidenceCandidates) + len(worldRuleCandidates)
 		return result
 	}
-	progress.emit("evidence", "tier_start", result, 0)
-	for _, item := range evidenceCandidates {
-		select {
-		case <-ctx.Done():
-			result.Errors = append(result.Errors, "evidence reindex canceled: "+ctx.Err().Error())
-			progress.emit("evidence", "canceled", result, item.ID)
-			return result
-		default:
-		}
-		result.Processed++
-		result.ProcessedByTier["evidence"]++
-		saveResult := artifactSaveResult{VectorStatus: "not_requested"}
-		if contextualizedReady {
-			s.upsertDerivedArtifactVectorEmbedding(ctx, sid, maxInt(item.TurnAnchor, item.SourceTurnEnd), "evidence", "direct_evidence_records", item.ID, "direct_evidence.v1", directEvidenceVectorDocumentText(item), parseFloat32JSONList(contextEmbeddings["evidence:"+strconv.FormatInt(item.ID, 10)]), cfg.Embedder.Model, &saveResult)
-		} else {
-			s.upsertDerivedArtifactVector(ctx, sid, maxInt(item.TurnAnchor, item.SourceTurnEnd), "evidence", "direct_evidence_records", item.ID, "direct_evidence.v1", directEvidenceVectorDocumentText(item), cfg.Embedder, &saveResult)
-		}
-		if saveResult.VectorsEvidenceUpserted > 0 {
-			result.Upserted += saveResult.VectorsEvidenceUpserted
-			result.UpsertedByTier["evidence"] += saveResult.VectorsEvidenceUpserted
-			progress.emit("evidence", "item_done", result, item.ID)
-			continue
-		}
-		result.Skipped++
-		result.SkippedByTier["evidence"]++
-		if saveResult.VectorStatus != "" && saveResult.VectorStatus != "not_requested" && saveResult.VectorStatus != "ok" {
-			result.Errors = append(result.Errors, fmt.Sprintf("evidence:%d vector: %s", item.ID, saveResult.VectorStatus))
-			result.FailedIDsByTier["evidence"] = append(result.FailedIDsByTier["evidence"], item.ID)
-			if isChromaDimensionMismatchStatus(saveResult.VectorStatus) {
-				result.BlockedReason = "chroma_collection_dimension_mismatch"
-				result.BlockedTier = "evidence"
-				result.BlockedRowID = item.ID
-				progress.emit("evidence", "collection_recreate_required", result, item.ID)
-				return result
-			}
-		} else {
-			result.SkippedIDsByTier["evidence"] = append(result.SkippedIDsByTier["evidence"], item.ID)
-		}
-		progress.emit("evidence", "item_done", result, item.ID)
+	evidenceItems := make([]derivedArtifact, len(evidenceCandidates))
+	for i, item := range evidenceCandidates {
+		evidenceItems[i] = derivedArtifact{"evidence", "direct_evidence_records", "direct_evidence.v1", item.ID, maxInt(item.TurnAnchor, item.SourceTurnEnd), directEvidenceVectorDocumentText(item)}
 	}
-	progress.emit("evidence", "tier_done", result, 0)
-	progress.emit("world_rule", "tier_start", result, 0)
-	for _, item := range worldRuleCandidates {
-		select {
-		case <-ctx.Done():
-			result.Errors = append(result.Errors, "world_rule reindex canceled: "+ctx.Err().Error())
-			progress.emit("world_rule", "canceled", result, item.ID)
-			return result
-		default:
-		}
-		result.Processed++
-		result.ProcessedByTier["world_rule"]++
-		saveResult := artifactSaveResult{VectorStatus: "not_requested"}
-		if contextualizedReady {
-			s.upsertDerivedArtifactVectorEmbedding(ctx, sid, item.SourceTurn, "world_rule", "world_rules", item.ID, "world_rule.v1", worldRuleVectorDocumentText(item), parseFloat32JSONList(contextEmbeddings["world_rule:"+strconv.FormatInt(item.ID, 10)]), cfg.Embedder.Model, &saveResult)
-		} else {
-			s.upsertDerivedArtifactVector(ctx, sid, item.SourceTurn, "world_rule", "world_rules", item.ID, "world_rule.v1", worldRuleVectorDocumentText(item), cfg.Embedder, &saveResult)
-		}
-		if saveResult.VectorsWorldRuleUpserted > 0 {
-			result.Upserted += saveResult.VectorsWorldRuleUpserted
-			result.UpsertedByTier["world_rule"] += saveResult.VectorsWorldRuleUpserted
-			progress.emit("world_rule", "item_done", result, item.ID)
-			continue
-		}
-		result.Skipped++
-		result.SkippedByTier["world_rule"]++
-		if saveResult.VectorStatus != "" && saveResult.VectorStatus != "not_requested" && saveResult.VectorStatus != "ok" {
-			result.Errors = append(result.Errors, fmt.Sprintf("world_rule:%d vector: %s", item.ID, saveResult.VectorStatus))
-			result.FailedIDsByTier["world_rule"] = append(result.FailedIDsByTier["world_rule"], item.ID)
-			if isChromaDimensionMismatchStatus(saveResult.VectorStatus) {
-				result.BlockedReason = "chroma_collection_dimension_mismatch"
-				result.BlockedTier = "world_rule"
-				result.BlockedRowID = item.ID
-				progress.emit("world_rule", "collection_recreate_required", result, item.ID)
-				return result
-			}
-		} else {
-			result.SkippedIDsByTier["world_rule"] = append(result.SkippedIDsByTier["world_rule"], item.ID)
-		}
-		progress.emit("world_rule", "item_done", result, item.ID)
+	worldRuleItems := make([]derivedArtifact, len(worldRuleCandidates))
+	for i, item := range worldRuleCandidates {
+		worldRuleItems[i] = derivedArtifact{"world_rule", "world_rules", "world_rule.v1", item.ID, item.SourceTurn, worldRuleVectorDocumentText(item)}
 	}
-	progress.emit("world_rule", "tier_done", result, 0)
+	if !contextualizedReady {
+		contextEmbeddings = nil
+	}
+	if s.reindexDerivedTier(ctx, sid, cfg.Embedder, "evidence", evidenceItems, contextEmbeddings, &result, progress) {
+		s.reindexDerivedTier(ctx, sid, cfg.Embedder, "world_rule", worldRuleItems, contextEmbeddings, &result, progress)
+	}
 	return result
 }
 
