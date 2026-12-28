@@ -17,7 +17,7 @@ func TestArchiveCenterJSManualVoiceRendersAfterRollback(t *testing.T) {
 		}
 	}
 	src := readArchiveCenterJS(t)
-	render := extractJSFunctionBlockForTest(t, src, "function renderExplorerEntities()")
+	render := extractExplorerEntitiesForTest(t, src)
 	script := `
 const assert=require('assert');
 const escapeAttr=x=>String(x??'').replaceAll('<','&lt;').replaceAll('>','&gt;');

@@ -233,11 +233,11 @@ async function flush(){await new Promise(resolve=>setImmediate(resolve));}
     },
     formatTurnIndexPreview:turns=>turns.join(', '),
   });
-  const renderStart=source.indexOf("    let activeChatRescanDryRunPanel = '';");
-  const renderEnd=source.indexOf("      let recentRebuildResultHtml = '';",renderStart);
+  const renderStart=source.indexOf('{',source.indexOf('  function renderActiveChatRescanPanel()'))+1;
+  const renderEnd=source.indexOf("    let recentRebuildResultHtml = '';",renderStart);
   assert(renderStart>0 && renderEnd>renderStart,'production dry-run panel missing');
-  const render='(function(){ const selectedSid="translation-fixture", debugToolsVisible=true;\n'+
-    source.slice(renderStart,renderEnd)+'\nreturn dryRunResultHtml; } return ""; })()';
+  const render='(function(){'+
+    source.slice(renderStart,renderEnd)+'\nreturn dryRunResultHtml; })()';
   const labels={};
   for(const match of source.matchAll(/"(explorer\.activeRescan\.[^"]+)": "([^"]*)"/g)) (labels[match[1]]??=[]).push(match[2]);
   for(const fixture of greetingFixtures) for(const paired of [false,true]) {

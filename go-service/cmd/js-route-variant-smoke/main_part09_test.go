@@ -697,7 +697,7 @@ func TestArchiveCenterJSMemoryWorkspaceAndEditRuntime(t *testing.T) {
 		extractJSFunctionBlockForTest(t, src, "function formatExplorerNumber(n)"),
 		extractJSFunctionBlockForTest(t, src, "function timelineSessionId(session)"),
 		extractJSFunctionBlockForTest(t, src, "function renderSessionDatabaseManagement("),
-		extractJSFunctionBlockForTest(t, src, "function renderExplorerSection(mode)"),
+		extractExplorerSectionForTest(t, src),
 		extractJSFunctionBlockForTest(t, src, "function explorerIsEditing(type, id)"),
 		extractJSFunctionBlockForTest(t, src, "function explorerStartEdit(type, id, currentFields)"),
 		extractJSFunctionBlockForTest(t, src, "function renderExplorerHistoryBadge(item)"),

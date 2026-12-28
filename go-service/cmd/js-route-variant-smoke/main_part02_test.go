@@ -129,8 +129,8 @@ func TestArchiveCenterJSFinalPayloadParityMarkers(t *testing.T) {
 		"effectiveInputHash",
 		"outboundPayloadHash",
 		"payloadContentMatch",
-		"attachFinalPayloadParityTrace(lastOrchResult && lastOrchResult._trace, payload, outgoingPayload",
-		"attachFinalPayloadParityTrace(lastOrchResult && lastOrchResult._trace, payload, payload",
+		"const finalPayload = payloadMutated ? outgoingPayload : payload;",
+		"attachFinalPayloadParityTrace(trace, payload, finalPayload",
 	}
 	for _, needle := range required {
 		if !strings.Contains(src, needle) {
@@ -185,8 +185,8 @@ func TestArchiveCenterJSMemoryDeliveryBudgetsUseSynchronizedSliders(t *testing.T
 func TestArchiveCenterJSW1FinalPayloadParityRewriteEvidence(t *testing.T) {
 	src := readArchiveCenterJS(t)
 	required := []string{
-		"attachFinalPayloadParityTrace(lastOrchResult && lastOrchResult._trace, payload, outgoingPayload",
-		"attachFinalPayloadParityTrace(lastOrchResult && lastOrchResult._trace, payload, payload",
+		"const finalPayload = payloadMutated ? outgoingPayload : payload;",
+		"attachFinalPayloadParityTrace(trace, payload, finalPayload",
 		"payloadMutated",
 		"finalUserInputPreview",
 		"inputImprovementApplied",

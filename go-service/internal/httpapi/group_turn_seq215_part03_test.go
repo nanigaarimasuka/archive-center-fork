@@ -1102,7 +1102,7 @@ func TestSeq215P777JSPayloadMutationOwner(t *testing.T) {
 	}
 	source := seq215ArchiveCenterJSSource(t)
 	seq215RequireJSSourceContains(t, source,
-		"const { payload: injectedPayload, injectionResult } = applyContextInjection(outgoingPayload, lastOrchResult);",
+		"const { payload: injectedPayload, injectionResult } = applyContextInjection(outgoingPayload, orchResult);",
 		"payload: injectedPayload",
 	)
 	if s["mode"] != "seq215_js_payload_mutation_owner_definition" {

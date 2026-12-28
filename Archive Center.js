@@ -1,8 +1,8 @@
 //@name Archive Center Fork
-//@display-name Archive Center Fork 4.9.0.35
+//@display-name Archive Center Fork 4.9.0.36
 //@author memory-scaffold
 //@api 3.0
-//@version 4.9.0.35
+//@version 4.9.0.36
 //@update-url https://raw.githubusercontent.com/nanigaarimasuka/archive-center-fork/custom/release/Archive%20Center.js
 
 // ════════════════════════════════════════════════════════════════
@@ -39,7 +39,7 @@
   const LOG_PREFIX = "[MemOrch]";
   // The upstream release this fork is based on, then the fork revision.
   // Risu offers an update when the @version above grows.
-  const VERSION = "4.9.0.35";
+  const VERSION = "4.9.0.36";
   const BUILD_ID = VERSION;
   const BUILD_CHANNEL = "stable";
   const BUILD_TIME = "2026-09-27 KST";
@@ -24840,6 +24840,402 @@
     }).join(", ");
   }
 
+  // Language, cleaned text and what the input continues.
+  function addItLanguageAndContinuity(it, parts) {
+    if (it.languageContext) {
+      const languageHtml = formatLanguageContextBlock(it.languageContext)
+        .split("\n")
+        .filter(Boolean)
+        .map(function(line) {
+          const idx = line.indexOf(":");
+          const key = idx >= 0 ? line.slice(0, idx) : "language";
+          const val = idx >= 0 ? line.slice(idx + 1).trim() : line;
+          return '<div class="mo-it-dir-row"><span class="mo-it-dir-key">' + escapeAttr(key) + '</span><span class="mo-it-dir-val">' + escapeAttr(val) + '</span></div>';
+        })
+        .join("");
+      parts.push(renderItBlockRaw("1-0. Language Context", languageHtml, false));
+    }
+    if (it.sanitization && Array.isArray(it.sanitization.stages) && it.sanitization.stages.length > 0) {
+      const sanHtml = it.sanitization.stages.map(function(stage) {
+        const flags = [
+          stage.hiddenEnvelopeDetected ? "hidden-envelope" : null,
+          stage.filterTagDetected ? "filter-tag" : null,
+        ].filter(Boolean).join(", ") || "none";
+        const detail = (stage.status || "inspected") +
+          " · " + String(stage.beforeChars || 0) + "→" + String(stage.afterChars || 0) + " chars" +
+          " · removed " + String(stage.removedChars || 0) +
+          " · flags: " + flags;
+        return '<div class="mo-it-dir-row"><span class="mo-it-dir-key">' + escapeAttr(stage.stage || "sanitize") + '</span><span class="mo-it-dir-val">' + escapeAttr(detail) + '</span></div>';
+      }).join("");
+      parts.push(renderItBlockRaw("1-0. Sanitization Trace", sanHtml, false));
+    }
+    // 1-1. Continuity Search Info (Phase 1-1)
+    if (it.continuity && it.continuity.used) {
+      let contHtml = '<div class="mo-it-dir-row"><span class="mo-it-dir-key">' + t('dash.transparency.continuity.label') + '</span><span class="mo-it-dir-val">' + t('dash.transparency.continuity.status') + '</span></div>';
+      contHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">' + t('dash.transparency.continuity.query') + '</span><span class="mo-it-dir-val">' + escapeAttr(it.continuity.queryPreview || "") + '</span></div>';
+      if (it.continuity.sourcePreview) {
+        contHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">' + t('dash.transparency.continuity.source') + '</span><span class="mo-it-dir-val">' + escapeAttr(it.continuity.sourcePreview) + '</span></div>';
+      }
+      if (it.continuity.oldArcForeground && it.continuity.oldArcForeground.mode) {
+        contHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">old-arc guard</span><span class="mo-it-dir-val">' + escapeAttr((it.continuity.oldArcForeground.mode || 'stale_rescue_ceiling') + (it.continuity.oldArcForeground.suppressionTriggerActive ? ' · suppress-trigger' : '')) + '</span></div>';
+      }
+      if (it.continuity.oldArcForeground && it.continuity.oldArcForeground.decisions && it.continuity.oldArcForeground.decisions.length > 0) {
+        contHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">reason lane</span><span class="mo-it-dir-val">' + escapeAttr(it.continuity.oldArcForeground.decisions.map(function(entry) {
+          return String(entry.label || '') + ':' + String(entry.action || '') + '(' + String(entry.reason || '') + ')';
+        }).join(', ')) + '</span></div>';
+      }
+      parts.push(renderItBlockRaw("1-1. Continuity Search", contHtml, false));
+    }
+  }
+
+  // Which ways of searching were used and what each found.
+  function addItRecallOverview(it, parts, tr) {
+    // 1-2. Multi-Path Recall Info (Phase 1-2)
+    if (it.recallPaths && it.recallPaths.length > 0) {
+      let rpHtml = '';
+      it.recallPaths.forEach(function(p) {
+        rpHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">' + t('dash.transparency.recall.path') + ' ' + escapeAttr(p.id) + ' (' + escapeAttr(p.label) + ')</span><span class="mo-it-dir-val">' + (p.itemCount || 0) + ' items · query: ' + escapeAttr(p.queryPreview || t('common.none')) + '</span></div>';
+      });
+      if (it.dedupeStats && it.dedupeStats.removed > 0) {
+        rpHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">' + t('dash.transparency.dedupe.label') + '</span><span class="mo-it-dir-val">' + it.dedupeStats.before + ' → ' + it.dedupeStats.after + ' (-' + it.dedupeStats.removed + ')</span></div>';
+      }
+      if (it.dedupeStats && it.dedupeStats.removed === 0 && it.recallPaths.length > 1) {
+        rpHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">' + t('dash.transparency.dedupe.label') + '</span><span class="mo-it-dir-val">' + t('dash.transparency.dedupe.noDupes') + '</span></div>';
+      }
+      parts.push(renderItBlockRaw("1-2. Multi-Path Recall (" + it.recallPaths.length + t('dash.transparency.recall.pathSuffix') + ")", rpHtml, false));
+    }
+    if (it.recallLanes) {
+      const laneHtml = renderRecallLaneTraceBlock(it.recallLanes, it.recallLaneTrace);
+      if (laneHtml) parts.push(laneHtml);
+    }
+    const vectorCounterHtml = renderVectorRecallCounterBlock(it);
+    if (vectorCounterHtml) parts.push(vectorCounterHtml);
+    const hierarchyHtml = renderHierarchyEscalationTraceBlock(it, tr);
+    if (hierarchyHtml) parts.push(hierarchyHtml);
+    if (it.responseExecutionContract && it.responseExecutionContract.status && it.responseExecutionContract.status !== "skipped") {
+      const pc = it.responseExecutionContract;
+      let pcHtml = '';
+      pcHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">status</span><span class="mo-it-dir-val">' + escapeAttr(String(pc.status || "unknown") + (pc.active ? " / active" : " / inactive")) + '</span></div>';
+      pcHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">source-backed rules</span><span class="mo-it-dir-val">' + escapeAttr("sources:" + String(pc.sourceRefCount || 0) + " / preserve:" + String(pc.mustPreserveCount || 0) + " / respond:" + String(pc.mustRespondCount || 0) + " / account:" + String(pc.mustAccountCount || 0) + " / do-not-assert:" + String(pc.mustNotAssertCount || 0)) + '</span></div>';
+      pcHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">protected lane</span><span class="mo-it-dir-val">' + escapeAttr(pc.protectedLaneActive ? "active / counts only" : "inactive") + '</span></div>';
+      parts.push(renderItBlockRaw("1.9. Response Execution Contract", pcHtml, false));
+    }
+  }
+
+  // Recent messages, found memories and their candidates.
+  function addItMemories(it, parts) {
+    // 2. Recent Context
+    if (it.recentContext && it.recentContext.length > 0) {
+      const ctxHtml = it.recentContext.map(m =>
+        '<div class="mo-it-ctx-msg"><span class="mo-it-role mo-it-role-' + escapeAttr(m.role) + '">' + escapeAttr(m.role) + '</span>' +
+        '<span class="mo-it-ctx-content">' + escapeAttr(m.content) + '</span></div>'
+      ).join("");
+      parts.push(renderItBlockRaw("2. Recent Context (" + it.recentContext.length + t('common.itemSuffix') + ")", ctxHtml, true));
+    } else {
+      parts.push(renderItBlock("2. Recent Context", t('common.none'), false));
+    }
+    // 3. Retrieved Memories
+    if (it.retrievedMemories && it.retrievedMemories.length > 0) {
+      const memHtml = it.retrievedMemories.map((m, i) => {
+        const meta = [
+          m.lane ? "lane:" + m.lane : null,
+          m.importance != null ? "imp:" + formatMemoryImportanceDisplay(m.importance) + "/10" : null,
+          m.wing,
+          m.room,
+          m.finalScore != null ? "final:" + formatInspectionScore(m.finalScore) : null,
+          m.vectorSimilarityScore != null ? "vec:" + formatInspectionScore(m.vectorSimilarityScore) : null,
+          m.keywordOverlapScore != null ? "kw:" + formatInspectionScore(m.keywordOverlapScore) : null,
+          Number(m.softBiasScore || 0) > 0 ? "soft:" + formatInspectionScore(m.softBiasScore) : null,
+        ].filter(Boolean).join(" · ");
+        return '<div class="mo-it-mem-item">' +
+          '<span class="mo-it-mem-idx">[' + (i + 1) + ']</span>' +
+          '<span class="mo-it-mem-summary">' + escapeAttr(m.summary) + '</span>' +
+          (meta ? '<span class="mo-it-mem-meta">' + escapeAttr(meta) + '</span>' : '') +
+        '</div>';
+      }).join("");
+      parts.push(renderItBlockRaw("3. Retrieved Memories (" + it.retrievedMemories.length + t('common.itemSuffix') + ")", memHtml, it.retrievedMemories.length > 3));
+    } else {
+      parts.push(renderItBlock("3. Retrieved Memories", t('dash.transparency.memories.noResult'), false));
+    }
+    if (it.hybridRetrieval && it.hybridRetrieval.active && Array.isArray(it.hybridRetrieval.candidates) && it.hybridRetrieval.candidates.length > 0) {
+      const hr = it.hybridRetrieval;
+      const top = hr.candidates[0];
+      const scoreParts = [
+        top.finalScore != null ? "final " + formatInspectionScore(top.finalScore) : null,
+        top.semanticRankScore != null ? "semantic " + formatInspectionScore(top.semanticRankScore) : null,
+        top.keywordOverlapScore != null ? "keyword " + formatInspectionScore(top.keywordOverlapScore) : null,
+        top.softBiasScore != null ? "soft " + formatInspectionScore(top.softBiasScore) : null,
+      ].filter(Boolean).join(" · ");
+      const cueParts = [
+        Number(top.speakerBiasScore || 0) > 0 ? "speaker " + formatInspectionScore(top.speakerBiasScore) : null,
+        Number(top.locationBiasScore || 0) > 0 ? "location " + formatInspectionScore(top.locationBiasScore) : null,
+        Number(top.storylineBiasScore || 0) > 0 ? "storyline " + formatInspectionScore(top.storylineBiasScore) : null,
+      ].filter(Boolean).join(" · ");
+      const termParts = [];
+      if (top.keywordTerms && top.keywordTerms.length > 0) termParts.push("keyword: " + top.keywordTerms.join(", "));
+      if (top.speakerTerms && top.speakerTerms.length > 0) termParts.push("speaker: " + top.speakerTerms.join(", "));
+      if (top.locationTerms && top.locationTerms.length > 0) termParts.push("location: " + top.locationTerms.join(", "));
+      if (top.storylineTerms && top.storylineTerms.length > 0) termParts.push("storyline: " + top.storylineTerms.join(", "));
+      let hyHtml = '';
+      if (hr.policyVersion || hr.softBiasPolicyVersion) {
+        hyHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">policy</span><span class="mo-it-dir-val">' + escapeAttr([hr.policyVersion, hr.softBiasPolicyVersion].filter(Boolean).join(' + ')) + '</span></div>';
+      }
+      hyHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">inspected</span><span class="mo-it-dir-val">' + hr.inspectedCount + ' items · keyword-hit ' + hr.keywordActiveCount + ' · soft-bias ' + hr.softBiasActiveCount + '</span></div>';
+      hyHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">top candidate</span><span class="mo-it-dir-val">' + escapeAttr(top.summary || t('common.none')) + '</span></div>';
+      if (scoreParts) {
+        hyHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">scores</span><span class="mo-it-dir-val">' + escapeAttr(scoreParts) + '</span></div>';
+      }
+      if (cueParts) {
+        hyHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">cues</span><span class="mo-it-dir-val">' + escapeAttr(cueParts) + '</span></div>';
+      }
+      if (termParts.length > 0) {
+        hyHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">terms</span><span class="mo-it-dir-val">' + escapeAttr(termParts.join(' · ')) + '</span></div>';
+      }
+      parts.push(renderItBlockRaw("3.5. Hybrid Retrieval Inspection", hyHtml, false));
+    }
+  }
+
+  // Quotations and chat logs that stood in for memories.
+  function addItQuotationsAndLogs(it, parts) {
+    if (it.verbatimSupport && it.verbatimSupport.active && Array.isArray(it.verbatimSupport.items) && it.verbatimSupport.items.length > 0) {
+      let vrHtml = '';
+      if (it.verbatimSupport.policyVersion) {
+        vrHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">policy</span><span class="mo-it-dir-val">' + escapeAttr(it.verbatimSupport.policyVersion) + '</span></div>';
+      }
+      vrHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">active</span><span class="mo-it-dir-val">' + escapeAttr(String(it.verbatimSupport.count || it.verbatimSupport.items.length || 0)) + ' items · prompt ' + escapeAttr(it.verbatimSupport.promptInjectionStrategy || 'latest_anchor_only') + '</span></div>';
+      if (it.hierarchyEscapeHatch) {
+        vrHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">escape hatch</span><span class="mo-it-dir-val">' + escapeAttr((it.hierarchyEscapeHatch.status || 'inactive') + ' · route ' + (it.hierarchyEscapeHatch.route || 'scoped_verbatim_support') + ' · reason ' + (it.hierarchyEscapeHatch.reason || 'support_route_available')) + '</span></div>';
+      }
+      it.verbatimSupport.items.forEach(function(item, index) {
+        const preview = [item.sourceTag || '', item.excerpt || ''].filter(Boolean).join(' ').trim() || t('common.none');
+        vrHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">[v' + (index + 1) + ']</span><span class="mo-it-dir-val">' + escapeAttr(preview) + '</span></div>';
+      });
+      parts.push(renderItBlockRaw('3.6. ' + escapeAttr(it.verbatimSupport.surfaceLabel || 'Scoped Verbatim Recall (support surface)'), vrHtml, it.verbatimSupport.items.length > 1));
+    }
+    // 4. Fallback Chat Logs
+    if (it.fallbackChatLogs && it.fallbackChatLogs.length > 0) {
+      const fbHtml = it.fallbackChatLogs.map((f, i) =>
+        '<div class="mo-it-fb-item">' +
+          '<span class="mo-it-mem-idx">[fb' + (i + 1) + ']</span>' +
+          '<span class="mo-it-mem-summary">' + escapeAttr(f.preview) + '</span>' +
+          (f.turnIndex != null ? '<span class="mo-it-mem-meta">turn ' + f.turnIndex + '</span>' : '') +
+        '</div>'
+      ).join("");
+      parts.push(renderItBlockRaw("4. Fallback Chat Logs (" + it.fallbackChatLogs.length + t('common.itemSuffix') + ")", fbHtml, false));
+    } else {
+      parts.push(renderItBlock("4. Fallback Chat Logs", t('dash.transparency.fallback.notUsed'), false));
+    }
+  }
+
+  // Known relations and the story author's guidance.
+  function addItKnowledgeAndAuthor(it, parts) {
+    // 5.5 Phase 1-3: KG Recall
+    if (it.kgRecall && it.kgRecall.triplesCount > 0) {
+      let kgHtml = '<div class="mo-it-dir-row"><span class="mo-it-dir-key">' + t('dash.transparency.kg.entities') + '</span><span class="mo-it-dir-val">' + escapeAttr(it.kgRecall.entitiesPreview || "") + ' (' + it.kgRecall.entitiesExtracted + t('common.itemSuffix') + ')</span></div>';
+      if (it.kgRecall.triplesPreview && it.kgRecall.triplesPreview.length > 0) {
+        it.kgRecall.triplesPreview.forEach(function(line) {
+          kgHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-val" style="font-size:11px">' + escapeAttr(line) + '</span></div>';
+        });
+        if (it.kgRecall.triplesCount > it.kgRecall.triplesPreview.length) {
+          kgHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-val" style="color:#888">... ' + t('dash.transparency.kg.more') + ' ' + (it.kgRecall.triplesCount - it.kgRecall.triplesPreview.length) + t('common.itemSuffix') + '</span></div>';
+        }
+      }
+      parts.push(renderItBlockRaw("5.5. " + t('dash.transparency.kg.title') + " (" + it.kgRecall.triplesCount + t('common.itemSuffix') + ")", kgHtml, it.kgRecall.triplesCount > 3));
+    } else {
+      parts.push(renderItBlock("5.5. " + t('dash.transparency.kg.title'), t('dash.transparency.kg.noData'), false));
+    }
+    // 6. Supervisor — Phase 4-1: Author + Director 분리
+    if (it.storyAuthor || it.director) {
+      let svHtml = "";
+      if (it.storyAuthor) {
+        svHtml += '<div style="margin-bottom:4px;font-weight:600;color:#a8c7fa">━━ Story Author ━━</div>';
+        svHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">' + t('dash.transparency.author.arc') + '</span><span class="mo-it-dir-val">' + escapeAttr(it.storyAuthor.currentArc || t('common.none')) + '</span></div>';
+        svHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">' + t('dash.transparency.author.goal') + '</span><span class="mo-it-dir-val">' + escapeAttr(it.storyAuthor.narrativeGoal || t('common.none')) + '</span></div>';
+        if (it.storyAuthor.nextBeats && it.storyAuthor.nextBeats.length > 0) {
+          svHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">' + t('dash.transparency.author.beats') + '</span><span class="mo-it-dir-val">' + escapeAttr(it.storyAuthor.nextBeats.join("; ")) + '</span></div>';
+        }
+        if (it.storyAuthor.guardrails && it.storyAuthor.guardrails.length > 0) {
+          svHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">' + t('dash.transparency.author.guardrails') + '</span><span class="mo-it-dir-val">' + escapeAttr(it.storyAuthor.guardrails.join("; ")) + '</span></div>';
+        }
+      }
+      if (it.director) {
+        svHtml += '<div style="margin-top:6px;margin-bottom:4px;font-weight:600;color:#c9a8fa">━━ Director ━━</div>';
+        svHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">' + t('dash.transparency.director.scene') + '</span><span class="mo-it-dir-val">' + escapeAttr(it.director.sceneMandate || t('common.none')) + '</span></div>';
+        if (it.director.requiredOutcomes && it.director.requiredOutcomes.length > 0) {
+          svHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">' + t('dash.transparency.director.required') + '</span><span class="mo-it-dir-val">' + escapeAttr(it.director.requiredOutcomes.join("; ")) + '</span></div>';
+        }
+        if (it.director.forbiddenMoves && it.director.forbiddenMoves.length > 0) {
+          svHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">' + t('dash.transparency.director.forbidden') + '</span><span class="mo-it-dir-val">' + escapeAttr(it.director.forbiddenMoves.join("; ")) + '</span></div>';
+        }
+        svHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">' + t('dash.transparency.director.pressure') + '</span><span class="mo-it-dir-val">' + escapeAttr(it.director.pressureLevel || "?") + '</span></div>';
+      }
+      // Phase 4-3: Section World
+      if (it.sectionWorld && it.sectionWorld.applies) {
+        svHtml += '<div style="margin-top:6px;margin-bottom:4px;font-weight:600;color:#a8fac7">━━ Section World ━━</div>';
+        if (it.sectionWorld.rules && it.sectionWorld.rules.length > 0) {
+          it.sectionWorld.rules.forEach(function(r) {
+            svHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-val" style="font-size:11px">- ' + escapeAttr(r) + '</span></div>';
+          });
+        }
+        svHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">' + t('dash.transparency.sectionWorld.confidence') + '</span><span class="mo-it-dir-val">' + escapeAttr(it.sectionWorld.confidence || "low") + '</span></div>';
+      }
+      parts.push(renderItBlockRaw("6. Publisher LLM (Author + Director" + (it.sectionWorld && it.sectionWorld.applies ? " + World" : "") + ")", svHtml, false));
+    } else if (it.supervisorDirective && typeof it.supervisorDirective === "object") {
+      const dirHtml = Object.entries(it.supervisorDirective).map(([k, v]) =>
+        '<div class="mo-it-dir-row"><span class="mo-it-dir-key">' + escapeAttr(k) + '</span><span class="mo-it-dir-val">' + escapeAttr(String(v)) + '</span></div>'
+      ).join("");
+      parts.push(renderItBlockRaw("6. Publisher LLM Guidance", dirHtml, false));
+    } else if (it.supervisorDirective) {
+      parts.push(renderItBlock("6. Publisher LLM Guidance", String(it.supervisorDirective), false));
+    } else {
+      parts.push(renderItBlock("6. Publisher LLM Guidance", t('dash.transparency.supervisor.inactive'), false));
+    }
+  }
+
+  // What was added to the request, and the rules around it.
+  function addItInjection(it, parts) {
+    // 7.5 Phase 4-2: Protection Patterns
+    if (it.injection && it.injection.protection) {
+      const prot = it.injection.protection;
+      let protHtml = '';
+      protHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">User Priority</span><span class="mo-it-dir-val">' + (prot.userPriorityIncluded ? t('dash.transparency.protection.included') : t('dash.transparency.protection.excluded')) + '</span></div>';
+      protHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">' + t('dash.transparency.protection.baseRules') + '</span><span class="mo-it-dir-val">' + (prot.baseRulesIncluded ? t('dash.transparency.protection.included') : t('dash.transparency.protection.excluded')) + '</span></div>';
+      protHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">Reliability Guard</span><span class="mo-it-dir-val">' + (prot.reliabilityGuardIncluded ? t('dash.transparency.protection.guardActive') + ' (' + escapeAttr((prot.guardTriggerReasons || []).join(", ")) + ')' : t('dash.transparency.protection.guardNormal')) + '</span></div>';
+      if (prot.preview) {
+        protHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">' + t('dash.transparency.protection.preview') + '</span><span class="mo-it-dir-val" style="font-size:11px;white-space:pre-wrap">' + escapeAttr(prot.preview) + '</span></div>';
+      }
+      parts.push(renderItBlockRaw("7.5. Protection Patterns", protHtml, false));
+    }
+    // 8. Sprint 3-B: Context Injection 결과
+    if (it.injection) {
+      const inj = it.injection;
+      const statusText = inj.applied ? t('dash.transparency.injection.applied') : t('dash.transparency.injection.skipped');
+      let injHtml = '<div class="mo-it-dir-row"><span class="mo-it-dir-key">' + t('dash.transparency.injection.statusLabel') + '</span><span class="mo-it-dir-val">' + statusText + '</span></div>';
+      if (inj.reason) {
+        injHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">reason</span><span class="mo-it-dir-val">' + escapeAttr(inj.reason) + '</span></div>';
+      }
+      if (inj.contextInjectionGate) {
+        const gate = inj.contextInjectionGate;
+        injHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">request gate</span><span class="mo-it-dir-val">' + escapeAttr("type:" + (gate.requestType || "unknown") + " · " + (gate.allowed ? "verified" : "blocked") + " · " + (gate.reason || "unknown") + " · writable:" + (gate.writablePayloadMessages ? "yes" : "no") + " · source:" + (gate.messageSource || "unknown")) + '</span></div>';
+      }
+      injHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">' + t('dash.transparency.injection.budget') + '</span><span class="mo-it-dir-val">' + (inj.totalChars || 0) + ' / ' + (inj.budgetLimit || 0) + ' chars</span></div>';
+      injHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">estimated tokens</span><span class="mo-it-dir-val">' + estimateTokensFromCharsForTrace(inj.totalChars || 0) + ' / ' + estimateTokensFromCharsForTrace(inj.budgetLimit || 0) + ' est. tokens</span></div>';
+      if (inj.auxiliaryPlacement) {
+        injHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">placement</span><span class="mo-it-dir-val">' + escapeAttr(formatAuxiliaryPlacementTrace(inj.auxiliaryPlacement)) + '</span></div>';
+      }
+      const injVectorCounts = buildMemoryLaneCounts({
+        preferInjected: true,
+        memoryLaneCounts: inj.memoryLaneCounts || null,
+      });
+      injHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">vector recall</span><span class="mo-it-dir-val">' + escapeAttr(formatVectorMemoryCounters(injVectorCounts)) + '</span></div>';
+      if (inj.vectorRecallStatus || inj.vectorRecallReason) {
+        injHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">vector status</span><span class="mo-it-dir-val">' + escapeAttr([inj.vectorRecallStatus ? "status:" + inj.vectorRecallStatus : null, inj.vectorRecallReason ? "reason:" + inj.vectorRecallReason : null].filter(Boolean).join(" / ")) + '</span></div>';
+      }
+      if (inj.adaptiveGovernor) {
+        const ag = inj.adaptiveGovernor;
+        const authority = ag.authority || {};
+        const helperBudget = ag.helperBudget || {};
+        const oldArc = ag.oldArcForeground || {};
+        const oldArcTaxonomy = ag.oldArcTaxonomy || {};
+        const oldArcReplayGate = ag.oldArcReplayGate || {};
+        injHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">adaptive governor</span><span class="mo-it-dir-val">' + escapeAttr((ag.profile || 'balanced_context') + ' · ' + (ag.mode || 'turn_need_risk_authority')) + '</span></div>';
+        if (ag.displayGuard && ag.displayGuard.note) {
+          injHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">lane guard</span><span class="mo-it-dir-val">' + escapeAttr(ag.displayGuard.note) + '</span></div>';
+        }
+        injHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">budget authority</span><span class="mo-it-dir-val">' + escapeAttr((authority.primaryBudgetSource || 'manual_setting') + ' -> ' + Number(authority.effectiveBudgetLimit || 0) + 'ch') + '</span></div>';
+        if (helperBudget.needSignals && helperBudget.needSignals.length > 0) {
+          injHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">need signals</span><span class="mo-it-dir-val">' + escapeAttr(helperBudget.needSignals.join(', ')) + '</span></div>';
+        }
+        if (helperBudget.riskSignals && helperBudget.riskSignals.length > 0) {
+          injHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">risk signals</span><span class="mo-it-dir-val">' + escapeAttr(helperBudget.riskSignals.join(', ')) + '</span></div>';
+        }
+        if (oldArc.policyVersion) {
+          injHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">old-arc guard</span><span class="mo-it-dir-val">' + escapeAttr((oldArc.mode || 'stale_rescue_ceiling') + (oldArc.suppressionTriggerActive ? ' · suppress-trigger' : '')) + '</span></div>';
+        }
+        if (oldArc.decisions && oldArc.decisions.length > 0) {
+          injHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">reason lane</span><span class="mo-it-dir-val">' + escapeAttr(oldArc.decisions.map(function(entry) {
+            return String(entry.label || '') + ':' + String(entry.action || '') + '(' + String(entry.reason || '') + ')';
+          }).join(', ')) + '</span></div>';
+        }
+        if (oldArcTaxonomy.policyVersion) {
+          injHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">old-arc taxonomy</span><span class="mo-it-dir-val">' + escapeAttr(String(oldArcTaxonomy.primaryClass || 'no_old_arc_pressure') + (oldArcTaxonomy.secondaryClasses && oldArcTaxonomy.secondaryClasses.length > 0 ? (' · ' + oldArcTaxonomy.secondaryClasses.join(', ')) : '')) + '</span></div>';
+        }
+        if (oldArcTaxonomy.splitTrace) {
+          injHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">recall vs monopoly</span><span class="mo-it-dir-val">' + escapeAttr('gain ' + Number(oldArcTaxonomy.splitTrace.recallGainCount || 0) + ' · cost ' + Number(oldArcTaxonomy.splitTrace.monopolyCostCount || 0)) + '</span></div>';
+        }
+        if (oldArcReplayGate.policyVersion) {
+          injHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">adoption gate</span><span class="mo-it-dir-val">' + escapeAttr('replay:' + String((oldArcReplayGate.staleArcRevivalReplay || {}).status || 'not_applicable') + ' · hijack:' + String((oldArcReplayGate.tailRecallVsForegroundHijackGate || {}).status || 'not_applicable') + ' · diversity:' + String((oldArcReplayGate.narrativeDiversityGate || {}).status || 'not_applicable') + ' · monopoly:' + String((oldArcReplayGate.arcMonopolyGate || {}).status || 'not_applicable') + (oldArcReplayGate.handoffReady === false ? ' · handoff-block' : ' · handoff-ready')) + '</span></div>';
+        }
+        if (oldArcReplayGate.replayScenarios && oldArcReplayGate.replayScenarios.length > 0) {
+          injHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">replay scenarios</span><span class="mo-it-dir-val">' + escapeAttr(oldArcReplayGate.replayScenarios.join(', ')) + '</span></div>';
+        }
+      }
+      injHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">memory</span><span class="mo-it-dir-val">' + (inj.memoriesUsed || 0) + t('common.itemSuffix') + '</span></div>';
+      injHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">fallback</span><span class="mo-it-dir-val">' + (inj.fallbackUsed ? t('dash.transparency.injection.used') : t('dash.transparency.injection.notUsed')) + '</span></div>';
+      injHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">Story Author</span><span class="mo-it-dir-val">' + (inj.authorIncluded ? t('dash.transparency.injection.included') : t('dash.transparency.injection.absent')) + '</span></div>';
+      injHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">Director</span><span class="mo-it-dir-val">' + (inj.directorIncluded ? t('dash.transparency.injection.included') : t('dash.transparency.injection.absent')) + '</span></div>';
+      injHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">Section World</span><span class="mo-it-dir-val">' + (inj.sectionWorldIncluded ? t('dash.transparency.injection.included') : t('dash.transparency.injection.absent')) + '</span></div>';
+      if (inj.blocks && inj.blocks.length > 0) {
+        injHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">' + t('dash.transparency.injection.blocks') + '</span><span class="mo-it-dir-val">' + escapeAttr(inj.blocks.map(b => b.label + ":" + b.chars + "ch").join(", ")) + '</span></div>';
+        const compressionSummary = renderInjectionCompressionSummary(inj.blocks, inj.trimmed);
+        if (compressionSummary) {
+          injHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">compression</span><span class="mo-it-dir-val">' + escapeAttr(compressionSummary) + '</span></div>';
+        }
+      }
+      if (inj.trimmed && inj.trimmed.length > 0) {
+        injHtml += '<div class="mo-it-dir-row" style="color:#e8a84c"><span class="mo-it-dir-key">' + t('dash.transparency.injection.trimmed') + '</span><span class="mo-it-dir-val">' + escapeAttr(inj.trimmed.map(ti => ti.label + ": " + ti.reason + " (" + ti.originalChars + "→" + ti.keptChars + "ch)").join(", ")) + '</span></div>';
+      }
+      parts.push(renderItBlockRaw("8. Context Injection (" + (inj.applied ? t('dash.transparency.injection.injectedShort') : t('dash.transparency.injection.skippedShort')) + ")", injHtml, false));
+
+      // injection preview (collapsible)
+      if (inj.auxiliaryPreview) {
+        parts.push(renderItBlock("9. Injected Auxiliary Block", inj.auxiliaryPreview, true));
+      }
+    } else {
+      parts.push(renderItBlock("8. Context Injection", t('dash.transparency.injection.notRun'), false));
+    }
+  }
+
+  // The context placed before the input.
+  function addItInputContext(it, parts) {
+    // 10. M-3b: Input Context (연속성 앵커 [Previous])
+    if (it.inputContext) {
+      const ic = it.inputContext;
+      const icStatusText = ic.applied ? t('dash.transparency.injection.applied') : t('dash.transparency.injection.skipped');
+      let icHtml = '<div class="mo-it-dir-row"><span class="mo-it-dir-key">' + t('dash.transparency.injection.statusLabel') + '</span><span class="mo-it-dir-val">' + icStatusText + '</span></div>';
+      icHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">source</span><span class="mo-it-dir-val">' + escapeAttr(ic.source || "local") + '</span></div>';
+      icHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">chars</span><span class="mo-it-dir-val">' + (ic.chars || 0) + ' / ' + (ic.budget || 0) + '</span></div>';
+      if (ic.supportLaneNote) {
+        icHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">lane guard</span><span class="mo-it-dir-val">' + escapeAttr(ic.supportLaneNote) + '</span></div>';
+      }
+      icHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">governor</span><span class="mo-it-dir-val">' + escapeAttr((ic.adaptiveProfile || 'empty') + ' · slots ' + (ic.slotCount || 0) + '/' + (ic.maxSlots || 0)) + '</span></div>';
+      if (ic.needs && ic.needs.length > 0) {
+        icHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">need signals</span><span class="mo-it-dir-val">' + escapeAttr(ic.needs.join(', ')) + '</span></div>';
+      }
+      if (ic.risks && ic.risks.length > 0) {
+        icHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">risk signals</span><span class="mo-it-dir-val">' + escapeAttr(ic.risks.join(', ')) + '</span></div>';
+      }
+      if (ic.helperOverlapLabels && ic.helperOverlapLabels.length > 0) {
+        icHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">helper overlap</span><span class="mo-it-dir-val">' + escapeAttr(ic.helperOverlapLabels.join(', ')) + '</span></div>';
+      }
+      if (ic.sections && ic.sections.length > 0) {
+        ic.sections.forEach(function(sec) {
+          icHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">— ' + escapeAttr(sec.label || "") + '</span><span class="mo-it-dir-val" style="font-size:11px;white-space:pre-wrap">' + escapeAttr(truncPreview(sec.text || "", 200)) + '</span></div>';
+        });
+      } else {
+        icHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-val" style="color:#888">섹션 없음 (연속성 기억 없거나 예산 부족)</span></div>';
+      }
+      if (ic.dropped && ic.dropped.length > 0) {
+        icHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">dropped</span><span class="mo-it-dir-val">' + escapeAttr(ic.dropped.map(function(sec) {
+          return (sec.label || sec.key || 'anchor') + ': ' + (sec.reason || 'drop');
+        }).join(', ')) + '</span></div>';
+      }
+      parts.push(renderItBlockRaw("10. Input Context (연속성 앵커) " + (ic.applied ? "✓" : "✗"), icHtml, false));
+    } else {
+      parts.push(renderItBlock("10. Input Context (연속성 앵커)", "미실행 (applyContextInjection 이전 데이터)", false));
+    }
+  }
+
   function renderInputTransparencySection() {
     try {
       const tr = resolveLatestTransparencyTrace();
@@ -24862,395 +25258,19 @@
 
       // 1. Raw User Input
       parts.push(renderItBlock("1. User Input", it.userInput || t('common.none'), false));
-      if (it.languageContext) {
-        const languageHtml = formatLanguageContextBlock(it.languageContext)
-          .split("\n")
-          .filter(Boolean)
-          .map(function(line) {
-            const idx = line.indexOf(":");
-            const key = idx >= 0 ? line.slice(0, idx) : "language";
-            const val = idx >= 0 ? line.slice(idx + 1).trim() : line;
-            return '<div class="mo-it-dir-row"><span class="mo-it-dir-key">' + escapeAttr(key) + '</span><span class="mo-it-dir-val">' + escapeAttr(val) + '</span></div>';
-          })
-          .join("");
-        parts.push(renderItBlockRaw("1-0. Language Context", languageHtml, false));
-      }
-
-      if (it.sanitization && Array.isArray(it.sanitization.stages) && it.sanitization.stages.length > 0) {
-        const sanHtml = it.sanitization.stages.map(function(stage) {
-          const flags = [
-            stage.hiddenEnvelopeDetected ? "hidden-envelope" : null,
-            stage.filterTagDetected ? "filter-tag" : null,
-          ].filter(Boolean).join(", ") || "none";
-          const detail = (stage.status || "inspected") +
-            " · " + String(stage.beforeChars || 0) + "→" + String(stage.afterChars || 0) + " chars" +
-            " · removed " + String(stage.removedChars || 0) +
-            " · flags: " + flags;
-          return '<div class="mo-it-dir-row"><span class="mo-it-dir-key">' + escapeAttr(stage.stage || "sanitize") + '</span><span class="mo-it-dir-val">' + escapeAttr(detail) + '</span></div>';
-        }).join("");
-        parts.push(renderItBlockRaw("1-0. Sanitization Trace", sanHtml, false));
-      }
-
-      // 1-1. Continuity Search Info (Phase 1-1)
-      if (it.continuity && it.continuity.used) {
-        let contHtml = '<div class="mo-it-dir-row"><span class="mo-it-dir-key">' + t('dash.transparency.continuity.label') + '</span><span class="mo-it-dir-val">' + t('dash.transparency.continuity.status') + '</span></div>';
-        contHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">' + t('dash.transparency.continuity.query') + '</span><span class="mo-it-dir-val">' + escapeAttr(it.continuity.queryPreview || "") + '</span></div>';
-        if (it.continuity.sourcePreview) {
-          contHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">' + t('dash.transparency.continuity.source') + '</span><span class="mo-it-dir-val">' + escapeAttr(it.continuity.sourcePreview) + '</span></div>';
-        }
-        if (it.continuity.oldArcForeground && it.continuity.oldArcForeground.mode) {
-          contHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">old-arc guard</span><span class="mo-it-dir-val">' + escapeAttr((it.continuity.oldArcForeground.mode || 'stale_rescue_ceiling') + (it.continuity.oldArcForeground.suppressionTriggerActive ? ' · suppress-trigger' : '')) + '</span></div>';
-        }
-        if (it.continuity.oldArcForeground && it.continuity.oldArcForeground.decisions && it.continuity.oldArcForeground.decisions.length > 0) {
-          contHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">reason lane</span><span class="mo-it-dir-val">' + escapeAttr(it.continuity.oldArcForeground.decisions.map(function(entry) {
-            return String(entry.label || '') + ':' + String(entry.action || '') + '(' + String(entry.reason || '') + ')';
-          }).join(', ')) + '</span></div>';
-        }
-        parts.push(renderItBlockRaw("1-1. Continuity Search", contHtml, false));
-      }
-
-      // 1-2. Multi-Path Recall Info (Phase 1-2)
-      if (it.recallPaths && it.recallPaths.length > 0) {
-        let rpHtml = '';
-        it.recallPaths.forEach(function(p) {
-          rpHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">' + t('dash.transparency.recall.path') + ' ' + escapeAttr(p.id) + ' (' + escapeAttr(p.label) + ')</span><span class="mo-it-dir-val">' + (p.itemCount || 0) + ' items · query: ' + escapeAttr(p.queryPreview || t('common.none')) + '</span></div>';
-        });
-        if (it.dedupeStats && it.dedupeStats.removed > 0) {
-          rpHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">' + t('dash.transparency.dedupe.label') + '</span><span class="mo-it-dir-val">' + it.dedupeStats.before + ' → ' + it.dedupeStats.after + ' (-' + it.dedupeStats.removed + ')</span></div>';
-        }
-        if (it.dedupeStats && it.dedupeStats.removed === 0 && it.recallPaths.length > 1) {
-          rpHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">' + t('dash.transparency.dedupe.label') + '</span><span class="mo-it-dir-val">' + t('dash.transparency.dedupe.noDupes') + '</span></div>';
-        }
-        parts.push(renderItBlockRaw("1-2. Multi-Path Recall (" + it.recallPaths.length + t('dash.transparency.recall.pathSuffix') + ")", rpHtml, false));
-      }
-
-      if (it.recallLanes) {
-        const laneHtml = renderRecallLaneTraceBlock(it.recallLanes, it.recallLaneTrace);
-        if (laneHtml) parts.push(laneHtml);
-      }
-      const vectorCounterHtml = renderVectorRecallCounterBlock(it);
-      if (vectorCounterHtml) parts.push(vectorCounterHtml);
-      const hierarchyHtml = renderHierarchyEscalationTraceBlock(it, tr);
-      if (hierarchyHtml) parts.push(hierarchyHtml);
-
-      if (it.responseExecutionContract && it.responseExecutionContract.status && it.responseExecutionContract.status !== "skipped") {
-        const pc = it.responseExecutionContract;
-        let pcHtml = '';
-        pcHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">status</span><span class="mo-it-dir-val">' + escapeAttr(String(pc.status || "unknown") + (pc.active ? " / active" : " / inactive")) + '</span></div>';
-        pcHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">source-backed rules</span><span class="mo-it-dir-val">' + escapeAttr("sources:" + String(pc.sourceRefCount || 0) + " / preserve:" + String(pc.mustPreserveCount || 0) + " / respond:" + String(pc.mustRespondCount || 0) + " / account:" + String(pc.mustAccountCount || 0) + " / do-not-assert:" + String(pc.mustNotAssertCount || 0)) + '</span></div>';
-        pcHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">protected lane</span><span class="mo-it-dir-val">' + escapeAttr(pc.protectedLaneActive ? "active / counts only" : "inactive") + '</span></div>';
-        parts.push(renderItBlockRaw("1.9. Response Execution Contract", pcHtml, false));
-      }
-
-      // 2. Recent Context
-      if (it.recentContext && it.recentContext.length > 0) {
-        const ctxHtml = it.recentContext.map(m =>
-          '<div class="mo-it-ctx-msg"><span class="mo-it-role mo-it-role-' + escapeAttr(m.role) + '">' + escapeAttr(m.role) + '</span>' +
-          '<span class="mo-it-ctx-content">' + escapeAttr(m.content) + '</span></div>'
-        ).join("");
-        parts.push(renderItBlockRaw("2. Recent Context (" + it.recentContext.length + t('common.itemSuffix') + ")", ctxHtml, true));
-      } else {
-        parts.push(renderItBlock("2. Recent Context", t('common.none'), false));
-      }
-
-      // 3. Retrieved Memories
-      if (it.retrievedMemories && it.retrievedMemories.length > 0) {
-        const memHtml = it.retrievedMemories.map((m, i) => {
-          const meta = [
-            m.lane ? "lane:" + m.lane : null,
-            m.importance != null ? "imp:" + formatMemoryImportanceDisplay(m.importance) + "/10" : null,
-            m.wing,
-            m.room,
-            m.finalScore != null ? "final:" + formatInspectionScore(m.finalScore) : null,
-            m.vectorSimilarityScore != null ? "vec:" + formatInspectionScore(m.vectorSimilarityScore) : null,
-            m.keywordOverlapScore != null ? "kw:" + formatInspectionScore(m.keywordOverlapScore) : null,
-            Number(m.softBiasScore || 0) > 0 ? "soft:" + formatInspectionScore(m.softBiasScore) : null,
-          ].filter(Boolean).join(" · ");
-          return '<div class="mo-it-mem-item">' +
-            '<span class="mo-it-mem-idx">[' + (i + 1) + ']</span>' +
-            '<span class="mo-it-mem-summary">' + escapeAttr(m.summary) + '</span>' +
-            (meta ? '<span class="mo-it-mem-meta">' + escapeAttr(meta) + '</span>' : '') +
-          '</div>';
-        }).join("");
-        parts.push(renderItBlockRaw("3. Retrieved Memories (" + it.retrievedMemories.length + t('common.itemSuffix') + ")", memHtml, it.retrievedMemories.length > 3));
-      } else {
-        parts.push(renderItBlock("3. Retrieved Memories", t('dash.transparency.memories.noResult'), false));
-      }
-
-      if (it.hybridRetrieval && it.hybridRetrieval.active && Array.isArray(it.hybridRetrieval.candidates) && it.hybridRetrieval.candidates.length > 0) {
-        const hr = it.hybridRetrieval;
-        const top = hr.candidates[0];
-        const scoreParts = [
-          top.finalScore != null ? "final " + formatInspectionScore(top.finalScore) : null,
-          top.semanticRankScore != null ? "semantic " + formatInspectionScore(top.semanticRankScore) : null,
-          top.keywordOverlapScore != null ? "keyword " + formatInspectionScore(top.keywordOverlapScore) : null,
-          top.softBiasScore != null ? "soft " + formatInspectionScore(top.softBiasScore) : null,
-        ].filter(Boolean).join(" · ");
-        const cueParts = [
-          Number(top.speakerBiasScore || 0) > 0 ? "speaker " + formatInspectionScore(top.speakerBiasScore) : null,
-          Number(top.locationBiasScore || 0) > 0 ? "location " + formatInspectionScore(top.locationBiasScore) : null,
-          Number(top.storylineBiasScore || 0) > 0 ? "storyline " + formatInspectionScore(top.storylineBiasScore) : null,
-        ].filter(Boolean).join(" · ");
-        const termParts = [];
-        if (top.keywordTerms && top.keywordTerms.length > 0) termParts.push("keyword: " + top.keywordTerms.join(", "));
-        if (top.speakerTerms && top.speakerTerms.length > 0) termParts.push("speaker: " + top.speakerTerms.join(", "));
-        if (top.locationTerms && top.locationTerms.length > 0) termParts.push("location: " + top.locationTerms.join(", "));
-        if (top.storylineTerms && top.storylineTerms.length > 0) termParts.push("storyline: " + top.storylineTerms.join(", "));
-        let hyHtml = '';
-        if (hr.policyVersion || hr.softBiasPolicyVersion) {
-          hyHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">policy</span><span class="mo-it-dir-val">' + escapeAttr([hr.policyVersion, hr.softBiasPolicyVersion].filter(Boolean).join(' + ')) + '</span></div>';
-        }
-        hyHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">inspected</span><span class="mo-it-dir-val">' + hr.inspectedCount + ' items · keyword-hit ' + hr.keywordActiveCount + ' · soft-bias ' + hr.softBiasActiveCount + '</span></div>';
-        hyHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">top candidate</span><span class="mo-it-dir-val">' + escapeAttr(top.summary || t('common.none')) + '</span></div>';
-        if (scoreParts) {
-          hyHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">scores</span><span class="mo-it-dir-val">' + escapeAttr(scoreParts) + '</span></div>';
-        }
-        if (cueParts) {
-          hyHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">cues</span><span class="mo-it-dir-val">' + escapeAttr(cueParts) + '</span></div>';
-        }
-        if (termParts.length > 0) {
-          hyHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">terms</span><span class="mo-it-dir-val">' + escapeAttr(termParts.join(' · ')) + '</span></div>';
-        }
-        parts.push(renderItBlockRaw("3.5. Hybrid Retrieval Inspection", hyHtml, false));
-      }
-
-      if (it.verbatimSupport && it.verbatimSupport.active && Array.isArray(it.verbatimSupport.items) && it.verbatimSupport.items.length > 0) {
-        let vrHtml = '';
-        if (it.verbatimSupport.policyVersion) {
-          vrHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">policy</span><span class="mo-it-dir-val">' + escapeAttr(it.verbatimSupport.policyVersion) + '</span></div>';
-        }
-        vrHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">active</span><span class="mo-it-dir-val">' + escapeAttr(String(it.verbatimSupport.count || it.verbatimSupport.items.length || 0)) + ' items · prompt ' + escapeAttr(it.verbatimSupport.promptInjectionStrategy || 'latest_anchor_only') + '</span></div>';
-        if (it.hierarchyEscapeHatch) {
-          vrHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">escape hatch</span><span class="mo-it-dir-val">' + escapeAttr((it.hierarchyEscapeHatch.status || 'inactive') + ' · route ' + (it.hierarchyEscapeHatch.route || 'scoped_verbatim_support') + ' · reason ' + (it.hierarchyEscapeHatch.reason || 'support_route_available')) + '</span></div>';
-        }
-        it.verbatimSupport.items.forEach(function(item, index) {
-          const preview = [item.sourceTag || '', item.excerpt || ''].filter(Boolean).join(' ').trim() || t('common.none');
-          vrHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">[v' + (index + 1) + ']</span><span class="mo-it-dir-val">' + escapeAttr(preview) + '</span></div>';
-        });
-        parts.push(renderItBlockRaw('3.6. ' + escapeAttr(it.verbatimSupport.surfaceLabel || 'Scoped Verbatim Recall (support surface)'), vrHtml, it.verbatimSupport.items.length > 1));
-      }
-
-      // 4. Fallback Chat Logs
-      if (it.fallbackChatLogs && it.fallbackChatLogs.length > 0) {
-        const fbHtml = it.fallbackChatLogs.map((f, i) =>
-          '<div class="mo-it-fb-item">' +
-            '<span class="mo-it-mem-idx">[fb' + (i + 1) + ']</span>' +
-            '<span class="mo-it-mem-summary">' + escapeAttr(f.preview) + '</span>' +
-            (f.turnIndex != null ? '<span class="mo-it-mem-meta">turn ' + f.turnIndex + '</span>' : '') +
-          '</div>'
-        ).join("");
-        parts.push(renderItBlockRaw("4. Fallback Chat Logs (" + it.fallbackChatLogs.length + t('common.itemSuffix') + ")", fbHtml, false));
-      } else {
-        parts.push(renderItBlock("4. Fallback Chat Logs", t('dash.transparency.fallback.notUsed'), false));
-      }
+      addItLanguageAndContinuity(it, parts);
+      addItRecallOverview(it, parts, tr);
+      addItMemories(it, parts);
+      addItQuotationsAndLogs(it, parts);
 
       // 5. Wake-Up Context
       parts.push(renderItBlock("5. Wake-Up Context", it.wakeUpContext || t('common.none'), (it.wakeUpContext || "").length > 200));
-
-      // 5.5 Phase 1-3: KG Recall
-      if (it.kgRecall && it.kgRecall.triplesCount > 0) {
-        let kgHtml = '<div class="mo-it-dir-row"><span class="mo-it-dir-key">' + t('dash.transparency.kg.entities') + '</span><span class="mo-it-dir-val">' + escapeAttr(it.kgRecall.entitiesPreview || "") + ' (' + it.kgRecall.entitiesExtracted + t('common.itemSuffix') + ')</span></div>';
-        if (it.kgRecall.triplesPreview && it.kgRecall.triplesPreview.length > 0) {
-          it.kgRecall.triplesPreview.forEach(function(line) {
-            kgHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-val" style="font-size:11px">' + escapeAttr(line) + '</span></div>';
-          });
-          if (it.kgRecall.triplesCount > it.kgRecall.triplesPreview.length) {
-            kgHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-val" style="color:#888">... ' + t('dash.transparency.kg.more') + ' ' + (it.kgRecall.triplesCount - it.kgRecall.triplesPreview.length) + t('common.itemSuffix') + '</span></div>';
-          }
-        }
-        parts.push(renderItBlockRaw("5.5. " + t('dash.transparency.kg.title') + " (" + it.kgRecall.triplesCount + t('common.itemSuffix') + ")", kgHtml, it.kgRecall.triplesCount > 3));
-      } else {
-        parts.push(renderItBlock("5.5. " + t('dash.transparency.kg.title'), t('dash.transparency.kg.noData'), false));
-      }
-
-      // 6. Supervisor — Phase 4-1: Author + Director 분리
-      if (it.storyAuthor || it.director) {
-        let svHtml = "";
-        if (it.storyAuthor) {
-          svHtml += '<div style="margin-bottom:4px;font-weight:600;color:#a8c7fa">━━ Story Author ━━</div>';
-          svHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">' + t('dash.transparency.author.arc') + '</span><span class="mo-it-dir-val">' + escapeAttr(it.storyAuthor.currentArc || t('common.none')) + '</span></div>';
-          svHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">' + t('dash.transparency.author.goal') + '</span><span class="mo-it-dir-val">' + escapeAttr(it.storyAuthor.narrativeGoal || t('common.none')) + '</span></div>';
-          if (it.storyAuthor.nextBeats && it.storyAuthor.nextBeats.length > 0) {
-            svHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">' + t('dash.transparency.author.beats') + '</span><span class="mo-it-dir-val">' + escapeAttr(it.storyAuthor.nextBeats.join("; ")) + '</span></div>';
-          }
-          if (it.storyAuthor.guardrails && it.storyAuthor.guardrails.length > 0) {
-            svHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">' + t('dash.transparency.author.guardrails') + '</span><span class="mo-it-dir-val">' + escapeAttr(it.storyAuthor.guardrails.join("; ")) + '</span></div>';
-          }
-        }
-        if (it.director) {
-          svHtml += '<div style="margin-top:6px;margin-bottom:4px;font-weight:600;color:#c9a8fa">━━ Director ━━</div>';
-          svHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">' + t('dash.transparency.director.scene') + '</span><span class="mo-it-dir-val">' + escapeAttr(it.director.sceneMandate || t('common.none')) + '</span></div>';
-          if (it.director.requiredOutcomes && it.director.requiredOutcomes.length > 0) {
-            svHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">' + t('dash.transparency.director.required') + '</span><span class="mo-it-dir-val">' + escapeAttr(it.director.requiredOutcomes.join("; ")) + '</span></div>';
-          }
-          if (it.director.forbiddenMoves && it.director.forbiddenMoves.length > 0) {
-            svHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">' + t('dash.transparency.director.forbidden') + '</span><span class="mo-it-dir-val">' + escapeAttr(it.director.forbiddenMoves.join("; ")) + '</span></div>';
-          }
-          svHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">' + t('dash.transparency.director.pressure') + '</span><span class="mo-it-dir-val">' + escapeAttr(it.director.pressureLevel || "?") + '</span></div>';
-        }
-        // Phase 4-3: Section World
-        if (it.sectionWorld && it.sectionWorld.applies) {
-          svHtml += '<div style="margin-top:6px;margin-bottom:4px;font-weight:600;color:#a8fac7">━━ Section World ━━</div>';
-          if (it.sectionWorld.rules && it.sectionWorld.rules.length > 0) {
-            it.sectionWorld.rules.forEach(function(r) {
-              svHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-val" style="font-size:11px">- ' + escapeAttr(r) + '</span></div>';
-            });
-          }
-          svHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">' + t('dash.transparency.sectionWorld.confidence') + '</span><span class="mo-it-dir-val">' + escapeAttr(it.sectionWorld.confidence || "low") + '</span></div>';
-        }
-        parts.push(renderItBlockRaw("6. Publisher LLM (Author + Director" + (it.sectionWorld && it.sectionWorld.applies ? " + World" : "") + ")", svHtml, false));
-      } else if (it.supervisorDirective && typeof it.supervisorDirective === "object") {
-        const dirHtml = Object.entries(it.supervisorDirective).map(([k, v]) =>
-          '<div class="mo-it-dir-row"><span class="mo-it-dir-key">' + escapeAttr(k) + '</span><span class="mo-it-dir-val">' + escapeAttr(String(v)) + '</span></div>'
-        ).join("");
-        parts.push(renderItBlockRaw("6. Publisher LLM Guidance", dirHtml, false));
-      } else if (it.supervisorDirective) {
-        parts.push(renderItBlock("6. Publisher LLM Guidance", String(it.supervisorDirective), false));
-      } else {
-        parts.push(renderItBlock("6. Publisher LLM Guidance", t('dash.transparency.supervisor.inactive'), false));
-      }
+      addItKnowledgeAndAuthor(it, parts);
 
       // 7. Assembled Input Preview — 핵심 섹션
       parts.push(renderItBlock("7. Assembled Input Preview", it.assembledPreview || t('dash.transparency.assembled.noData'), true));
-
-      // 7.5 Phase 4-2: Protection Patterns
-      if (it.injection && it.injection.protection) {
-        const prot = it.injection.protection;
-        let protHtml = '';
-        protHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">User Priority</span><span class="mo-it-dir-val">' + (prot.userPriorityIncluded ? t('dash.transparency.protection.included') : t('dash.transparency.protection.excluded')) + '</span></div>';
-        protHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">' + t('dash.transparency.protection.baseRules') + '</span><span class="mo-it-dir-val">' + (prot.baseRulesIncluded ? t('dash.transparency.protection.included') : t('dash.transparency.protection.excluded')) + '</span></div>';
-        protHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">Reliability Guard</span><span class="mo-it-dir-val">' + (prot.reliabilityGuardIncluded ? t('dash.transparency.protection.guardActive') + ' (' + escapeAttr((prot.guardTriggerReasons || []).join(", ")) + ')' : t('dash.transparency.protection.guardNormal')) + '</span></div>';
-        if (prot.preview) {
-          protHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">' + t('dash.transparency.protection.preview') + '</span><span class="mo-it-dir-val" style="font-size:11px;white-space:pre-wrap">' + escapeAttr(prot.preview) + '</span></div>';
-        }
-        parts.push(renderItBlockRaw("7.5. Protection Patterns", protHtml, false));
-      }
-
-      // 8. Sprint 3-B: Context Injection 결과
-      if (it.injection) {
-        const inj = it.injection;
-        const statusText = inj.applied ? t('dash.transparency.injection.applied') : t('dash.transparency.injection.skipped');
-        let injHtml = '<div class="mo-it-dir-row"><span class="mo-it-dir-key">' + t('dash.transparency.injection.statusLabel') + '</span><span class="mo-it-dir-val">' + statusText + '</span></div>';
-        if (inj.reason) {
-          injHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">reason</span><span class="mo-it-dir-val">' + escapeAttr(inj.reason) + '</span></div>';
-        }
-        if (inj.contextInjectionGate) {
-          const gate = inj.contextInjectionGate;
-          injHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">request gate</span><span class="mo-it-dir-val">' + escapeAttr("type:" + (gate.requestType || "unknown") + " · " + (gate.allowed ? "verified" : "blocked") + " · " + (gate.reason || "unknown") + " · writable:" + (gate.writablePayloadMessages ? "yes" : "no") + " · source:" + (gate.messageSource || "unknown")) + '</span></div>';
-        }
-        injHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">' + t('dash.transparency.injection.budget') + '</span><span class="mo-it-dir-val">' + (inj.totalChars || 0) + ' / ' + (inj.budgetLimit || 0) + ' chars</span></div>';
-        injHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">estimated tokens</span><span class="mo-it-dir-val">' + estimateTokensFromCharsForTrace(inj.totalChars || 0) + ' / ' + estimateTokensFromCharsForTrace(inj.budgetLimit || 0) + ' est. tokens</span></div>';
-        if (inj.auxiliaryPlacement) {
-          injHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">placement</span><span class="mo-it-dir-val">' + escapeAttr(formatAuxiliaryPlacementTrace(inj.auxiliaryPlacement)) + '</span></div>';
-        }
-        const injVectorCounts = buildMemoryLaneCounts({
-          preferInjected: true,
-          memoryLaneCounts: inj.memoryLaneCounts || null,
-        });
-        injHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">vector recall</span><span class="mo-it-dir-val">' + escapeAttr(formatVectorMemoryCounters(injVectorCounts)) + '</span></div>';
-        if (inj.vectorRecallStatus || inj.vectorRecallReason) {
-          injHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">vector status</span><span class="mo-it-dir-val">' + escapeAttr([inj.vectorRecallStatus ? "status:" + inj.vectorRecallStatus : null, inj.vectorRecallReason ? "reason:" + inj.vectorRecallReason : null].filter(Boolean).join(" / ")) + '</span></div>';
-        }
-        if (inj.adaptiveGovernor) {
-          const ag = inj.adaptiveGovernor;
-          const authority = ag.authority || {};
-          const helperBudget = ag.helperBudget || {};
-          const oldArc = ag.oldArcForeground || {};
-          const oldArcTaxonomy = ag.oldArcTaxonomy || {};
-          const oldArcReplayGate = ag.oldArcReplayGate || {};
-          injHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">adaptive governor</span><span class="mo-it-dir-val">' + escapeAttr((ag.profile || 'balanced_context') + ' · ' + (ag.mode || 'turn_need_risk_authority')) + '</span></div>';
-          if (ag.displayGuard && ag.displayGuard.note) {
-            injHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">lane guard</span><span class="mo-it-dir-val">' + escapeAttr(ag.displayGuard.note) + '</span></div>';
-          }
-          injHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">budget authority</span><span class="mo-it-dir-val">' + escapeAttr((authority.primaryBudgetSource || 'manual_setting') + ' -> ' + Number(authority.effectiveBudgetLimit || 0) + 'ch') + '</span></div>';
-          if (helperBudget.needSignals && helperBudget.needSignals.length > 0) {
-            injHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">need signals</span><span class="mo-it-dir-val">' + escapeAttr(helperBudget.needSignals.join(', ')) + '</span></div>';
-          }
-          if (helperBudget.riskSignals && helperBudget.riskSignals.length > 0) {
-            injHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">risk signals</span><span class="mo-it-dir-val">' + escapeAttr(helperBudget.riskSignals.join(', ')) + '</span></div>';
-          }
-          if (oldArc.policyVersion) {
-            injHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">old-arc guard</span><span class="mo-it-dir-val">' + escapeAttr((oldArc.mode || 'stale_rescue_ceiling') + (oldArc.suppressionTriggerActive ? ' · suppress-trigger' : '')) + '</span></div>';
-          }
-          if (oldArc.decisions && oldArc.decisions.length > 0) {
-            injHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">reason lane</span><span class="mo-it-dir-val">' + escapeAttr(oldArc.decisions.map(function(entry) {
-              return String(entry.label || '') + ':' + String(entry.action || '') + '(' + String(entry.reason || '') + ')';
-            }).join(', ')) + '</span></div>';
-          }
-          if (oldArcTaxonomy.policyVersion) {
-            injHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">old-arc taxonomy</span><span class="mo-it-dir-val">' + escapeAttr(String(oldArcTaxonomy.primaryClass || 'no_old_arc_pressure') + (oldArcTaxonomy.secondaryClasses && oldArcTaxonomy.secondaryClasses.length > 0 ? (' · ' + oldArcTaxonomy.secondaryClasses.join(', ')) : '')) + '</span></div>';
-          }
-          if (oldArcTaxonomy.splitTrace) {
-            injHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">recall vs monopoly</span><span class="mo-it-dir-val">' + escapeAttr('gain ' + Number(oldArcTaxonomy.splitTrace.recallGainCount || 0) + ' · cost ' + Number(oldArcTaxonomy.splitTrace.monopolyCostCount || 0)) + '</span></div>';
-          }
-          if (oldArcReplayGate.policyVersion) {
-            injHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">adoption gate</span><span class="mo-it-dir-val">' + escapeAttr('replay:' + String((oldArcReplayGate.staleArcRevivalReplay || {}).status || 'not_applicable') + ' · hijack:' + String((oldArcReplayGate.tailRecallVsForegroundHijackGate || {}).status || 'not_applicable') + ' · diversity:' + String((oldArcReplayGate.narrativeDiversityGate || {}).status || 'not_applicable') + ' · monopoly:' + String((oldArcReplayGate.arcMonopolyGate || {}).status || 'not_applicable') + (oldArcReplayGate.handoffReady === false ? ' · handoff-block' : ' · handoff-ready')) + '</span></div>';
-          }
-          if (oldArcReplayGate.replayScenarios && oldArcReplayGate.replayScenarios.length > 0) {
-            injHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">replay scenarios</span><span class="mo-it-dir-val">' + escapeAttr(oldArcReplayGate.replayScenarios.join(', ')) + '</span></div>';
-          }
-        }
-        injHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">memory</span><span class="mo-it-dir-val">' + (inj.memoriesUsed || 0) + t('common.itemSuffix') + '</span></div>';
-        injHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">fallback</span><span class="mo-it-dir-val">' + (inj.fallbackUsed ? t('dash.transparency.injection.used') : t('dash.transparency.injection.notUsed')) + '</span></div>';
-        injHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">Story Author</span><span class="mo-it-dir-val">' + (inj.authorIncluded ? t('dash.transparency.injection.included') : t('dash.transparency.injection.absent')) + '</span></div>';
-        injHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">Director</span><span class="mo-it-dir-val">' + (inj.directorIncluded ? t('dash.transparency.injection.included') : t('dash.transparency.injection.absent')) + '</span></div>';
-        injHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">Section World</span><span class="mo-it-dir-val">' + (inj.sectionWorldIncluded ? t('dash.transparency.injection.included') : t('dash.transparency.injection.absent')) + '</span></div>';
-        if (inj.blocks && inj.blocks.length > 0) {
-          injHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">' + t('dash.transparency.injection.blocks') + '</span><span class="mo-it-dir-val">' + escapeAttr(inj.blocks.map(b => b.label + ":" + b.chars + "ch").join(", ")) + '</span></div>';
-          const compressionSummary = renderInjectionCompressionSummary(inj.blocks, inj.trimmed);
-          if (compressionSummary) {
-            injHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">compression</span><span class="mo-it-dir-val">' + escapeAttr(compressionSummary) + '</span></div>';
-          }
-        }
-        if (inj.trimmed && inj.trimmed.length > 0) {
-          injHtml += '<div class="mo-it-dir-row" style="color:#e8a84c"><span class="mo-it-dir-key">' + t('dash.transparency.injection.trimmed') + '</span><span class="mo-it-dir-val">' + escapeAttr(inj.trimmed.map(ti => ti.label + ": " + ti.reason + " (" + ti.originalChars + "→" + ti.keptChars + "ch)").join(", ")) + '</span></div>';
-        }
-        parts.push(renderItBlockRaw("8. Context Injection (" + (inj.applied ? t('dash.transparency.injection.injectedShort') : t('dash.transparency.injection.skippedShort')) + ")", injHtml, false));
-
-        // injection preview (collapsible)
-        if (inj.auxiliaryPreview) {
-          parts.push(renderItBlock("9. Injected Auxiliary Block", inj.auxiliaryPreview, true));
-        }
-      } else {
-        parts.push(renderItBlock("8. Context Injection", t('dash.transparency.injection.notRun'), false));
-      }
-
-      // 10. M-3b: Input Context (연속성 앵커 [Previous])
-      if (it.inputContext) {
-        const ic = it.inputContext;
-        const icStatusText = ic.applied ? t('dash.transparency.injection.applied') : t('dash.transparency.injection.skipped');
-        let icHtml = '<div class="mo-it-dir-row"><span class="mo-it-dir-key">' + t('dash.transparency.injection.statusLabel') + '</span><span class="mo-it-dir-val">' + icStatusText + '</span></div>';
-        icHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">source</span><span class="mo-it-dir-val">' + escapeAttr(ic.source || "local") + '</span></div>';
-        icHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">chars</span><span class="mo-it-dir-val">' + (ic.chars || 0) + ' / ' + (ic.budget || 0) + '</span></div>';
-        if (ic.supportLaneNote) {
-          icHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">lane guard</span><span class="mo-it-dir-val">' + escapeAttr(ic.supportLaneNote) + '</span></div>';
-        }
-        icHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">governor</span><span class="mo-it-dir-val">' + escapeAttr((ic.adaptiveProfile || 'empty') + ' · slots ' + (ic.slotCount || 0) + '/' + (ic.maxSlots || 0)) + '</span></div>';
-        if (ic.needs && ic.needs.length > 0) {
-          icHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">need signals</span><span class="mo-it-dir-val">' + escapeAttr(ic.needs.join(', ')) + '</span></div>';
-        }
-        if (ic.risks && ic.risks.length > 0) {
-          icHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">risk signals</span><span class="mo-it-dir-val">' + escapeAttr(ic.risks.join(', ')) + '</span></div>';
-        }
-        if (ic.helperOverlapLabels && ic.helperOverlapLabels.length > 0) {
-          icHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">helper overlap</span><span class="mo-it-dir-val">' + escapeAttr(ic.helperOverlapLabels.join(', ')) + '</span></div>';
-        }
-        if (ic.sections && ic.sections.length > 0) {
-          ic.sections.forEach(function(sec) {
-            icHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">— ' + escapeAttr(sec.label || "") + '</span><span class="mo-it-dir-val" style="font-size:11px;white-space:pre-wrap">' + escapeAttr(truncPreview(sec.text || "", 200)) + '</span></div>';
-          });
-        } else {
-          icHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-val" style="color:#888">섹션 없음 (연속성 기억 없거나 예산 부족)</span></div>';
-        }
-        if (ic.dropped && ic.dropped.length > 0) {
-          icHtml += '<div class="mo-it-dir-row"><span class="mo-it-dir-key">dropped</span><span class="mo-it-dir-val">' + escapeAttr(ic.dropped.map(function(sec) {
-            return (sec.label || sec.key || 'anchor') + ': ' + (sec.reason || 'drop');
-          }).join(', ')) + '</span></div>';
-        }
-        parts.push(renderItBlockRaw("10. Input Context (연속성 앵커) " + (ic.applied ? "✓" : "✗"), icHtml, false));
-      } else {
-        parts.push(renderItBlock("10. Input Context (연속성 앵커)", "미실행 (applyContextInjection 이전 데이터)", false));
-      }
+      addItInjection(it, parts);
+      addItInputContext(it, parts);
 
       // Debug: raw context messages
       if (settings.debug && it.recentContext && it.recentContext.length > 0) {
@@ -29899,6 +29919,392 @@
     return empty;
   }
 
+  // Keeps what /prepare-turn answered for the later steps and the panel.
+  function rememberPreparedTurn(ptResult) {
+    try {
+      if (ptResult) {
+        _lastPrepareTurnSource = ptResult.source || "backend-off";
+        // fallback_reason: "" (완전 성공) 이 falsy 처리되지 않도록 ?? 방어
+        _lastPrepareTurnFallbackReason = ptResult.fallback_reason != null ? ptResult.fallback_reason : "backend_off";
+        _prepareTurnEverContacted = ptResult.source !== "backend-off" && ptResult.source !== "backend-error";
+        debugLog("prepare-turn probe:", _lastPrepareTurnSource, "/ fallback:", _lastPrepareTurnFallbackReason);
+        // M-2a: bundled reads 캐시 — orchestrateTurnHelpers에서 개별 fetch를 skip하는 데 사용
+        const b = ptResult.bundle;
+        // M-1d: runtimeState 갱신 — 대시보드에서 source/degraded 상태 확인 가능
+        const ptLaneStatus = ptResult.sourceContract && ptResult.sourceContract.lane_status
+          ? ptResult.sourceContract.lane_status
+          : null;
+        const ptStatus = _prepareTurnEverContacted
+          ? String(ptLaneStatus && ptLaneStatus.status || ptResult.status || "ok")
+          : "off";
+        updateRuntimeState("prepareTurnStatus", ptStatus, {
+          source: _lastPrepareTurnSource,
+          fallback_reason: _lastPrepareTurnFallbackReason,
+          // M-2d: trace_preview H-4 groundwork — debug 없이도 basic 상태 노출
+          tracePreview: (b && b.tracePreview) || null,
+          backendTiming: ptResult.backendTiming || null,
+          sourceContract: ptResult.sourceContract || (b && b.sourceContract) || null,
+          reason_code: ptLaneStatus && ptLaneStatus.reason_code || null,
+          retryable: ptLaneStatus ? !!ptLaneStatus.retryable : null,
+          affected_lane: ptLaneStatus && ptLaneStatus.affected_lane || null,
+          original_payload_preserved: ptLaneStatus ? !!ptLaneStatus.original_payload_preserved : null,
+          detail: ptLaneStatus ? {
+            reason_code: ptLaneStatus.reason_code || null,
+            retryable: !!ptLaneStatus.retryable,
+            affected_lane: ptLaneStatus.affected_lane || null,
+            original_payload_preserved: !!ptLaneStatus.original_payload_preserved,
+          } : null,
+        });
+        _lastPrepareTurnBundle = (b && (b.sessionState || b.narrativeControl || b.progressionLedger || b.generationPacket || b.continuityPack || b.recallResult || b.supervisorInputPack || b.supervisorResult || b.injectionPack || b.payloadApplicationPlan || b.memoryTransportPlan || b.memoryTransportPayload || b.referenceInjection || b.inputTransparencyModel || b.effectiveInputPreview || b.responseExecutionContract || b.writebackPreview || b.tracePreview || b.sourceContract)) ? b : null;
+      } else {
+        _lastPrepareTurnSource = "backend-off";
+        _lastPrepareTurnFallbackReason = "backend_off";
+        _lastPrepareTurnBundle = null;
+        updateRuntimeState("prepareTurnStatus", "off", { source: "backend-off", fallback_reason: "backend_off" });
+      }
+    } catch (ptErr) {
+      // 완전히 예상치 못한 에러 — non-fatal
+      debugLog("prepare-turn probe unexpected error (non-fatal):", ptErr.message);
+      _lastPrepareTurnSource = "backend-error";
+      _lastPrepareTurnFallbackReason = "backend_error";
+      _lastPrepareTurnBundle = null;
+    }
+  }
+
+  function notePrepareTurnBridgeHealth() {
+    // SEQ-08/M-1 fail-open: backend off/timeout/error is visible, but chat continues on the local path.
+    const prepareTurnBackendUnavailable = _lastPrepareTurnSource === "backend-off" || _lastPrepareTurnSource === "backend-error" || _lastPrepareTurnSource === "backend-timeout";
+    if (prepareTurnBackendUnavailable) {
+      updateRuntimeState("lastBridgeHealth", "fail", { detail: _lastPrepareTurnSource });
+      debugLog("prepare-turn unavailable - local fallback continues:", _lastPrepareTurnSource, _lastPrepareTurnFallbackReason || "");
+    } else {
+      updateRuntimeState("lastBridgeHealth", "ok", { detail: _lastPrepareTurnSource || "ok" });
+    }
+  }
+
+  // Records a turn whose orchestration gave nothing; the payload stays as it was.
+  function recordEmptyOrchestration(orchSessionId, turnLanguageContext, orchestrationDirtySignals, orchestrationCacheDescriptor) {
+    const emptyFallbackRoute = resolveOrchestrationFallbackRouteOr1b("empty_result");
+    const orchBlock = buildLlmGateBlock("입력 오케스트레이션", "orchestration returned null", "orchestration_failed");
+
+    const orchFailTrace = newTurnTrace();
+    orchFailTrace.chatSessionId = orchSessionId;
+    orchFailTrace.userInputPreview = "(orchestration failed)";
+    attachLanguageContextTrace(orchFailTrace, turnLanguageContext);
+    applyOrchestrationFallbackTraceOr1b(orchFailTrace, emptyFallbackRoute);
+    applyOrchestrationDirtySignalTraceOr1c(orchFailTrace, orchestrationDirtySignals);
+    const orchFailDirtyMatrixState = buildOrchestrationDirtyMatrixStateOr1h(orchSessionId, {
+      dirtySignals: orchestrationDirtySignals,
+      guidanceState: orchFailTrace.guidanceState,
+    });
+    applyOrchestrationDirtyMatrixTraceOr1h(orchFailTrace, orchFailDirtyMatrixState);
+    applyRollbackInvalidationTraceOr1g(orchFailTrace, orchSessionId, orchestrationDirtySignals);
+    applyOrchestrationRebuildTraceOr1i(orchFailTrace, buildOrchestrationRebuildStateOr1i(orchSessionId, {
+      dirtyMatrixState: orchFailDirtyMatrixState,
+      guidanceState: orchFailTrace.guidanceState,
+    }));
+    applyOrchestrationStaleProposalTraceOr1j(orchFailTrace, assessOrchestrationStaleProposalServingOr1j(orchSessionId, null));
+    applyOrchestrationCacheTraceOr1d(orchFailTrace, null, {
+      reusable: false,
+      route: "direct_result",
+      reason: "no_cache_on_empty_result",
+      currentInvalidation: orchestrationCacheDescriptor ? Object.assign({}, orchestrationCacheDescriptor.invalidation) : { rollback_token: 0, guidance_token: 0 },
+    });
+    applyStep13GovernorTraceGv1d(orchFailTrace, {
+      dirtyState: orchestrationDirtySignals,
+      blockedReason: emptyFallbackRoute.route,
+      failureBudgetState: peekStep13FailureBudgetStateGv1c(orchSessionId),
+    });
+    applyOrchestrationModuleTransportTraceOr1e(orchFailTrace, buildOrchestrationModuleTransportStateOr1e({
+      prepareTurnSource: _lastPrepareTurnSource,
+      preparedBundle: _lastPrepareTurnBundle,
+    }));
+    orchFailTrace.deliveryGate = { status: "warn", code: orchBlock.code, reason: orchBlock.reason, failOpenMainPayload: true };
+    orchFailTrace.endedAt = new Date().toISOString();
+    lastTurnTrace = orchFailTrace;
+    pushTurnHistory(orchFailTrace);
+    commitOrchestrationDirtySnapshotOr1c(orchSessionId, orchestrationDirtySignals);
+
+    _effectiveInputAwaitingNewTurn = false;
+    updateRuntimeState("lastCompleteTurnStatus", "warn", {
+      source: "local",
+      detail: "orchestration_failed_main_payload_preserved",
+      failReasons: [orchBlock.code || "orchestration_failed"],
+    });
+  }
+
+  // Describes the orchestration in its trace and returns its cache descriptor.
+  function traceOrchestration(orchResult, orchSessionId, orchRequestId, turnLanguageContext, orchestrationDirtySignals) {
+    attachLanguageContextTrace(orchResult._trace, turnLanguageContext);
+    applyOrchestrationFallbackTraceOr1b(orchResult._trace, resolveOrchestrationFallbackRouteOr1b("direct_result"));
+    applyOrchestrationDirtySignalTraceOr1c(orchResult._trace, orchestrationDirtySignals);
+    const dirtyMatrixState = buildOrchestrationDirtyMatrixStateOr1h(orchSessionId, {
+      dirtySignals: orchestrationDirtySignals,
+      guidanceState: orchResult._trace.guidanceState,
+    });
+    applyOrchestrationDirtyMatrixTraceOr1h(orchResult._trace, dirtyMatrixState);
+    applyRollbackInvalidationTraceOr1g(orchResult._trace, orchSessionId, orchestrationDirtySignals);
+    applyOrchestrationRebuildTraceOr1i(orchResult._trace, buildOrchestrationRebuildStateOr1i(orchSessionId, {
+      dirtyMatrixState,
+      guidanceState: orchResult._trace.guidanceState,
+    }));
+    applyOrchestrationStaleProposalTraceOr1j(orchResult._trace, assessOrchestrationStaleProposalServingOr1j(orchSessionId, null));
+    applyOrchestrationModuleTransportTraceOr1e(orchResult._trace, buildOrchestrationModuleTransportStateOr1e({
+      prepareTurnSource: _lastPrepareTurnSource,
+      preparedBundle: _lastPrepareTurnBundle,
+    }));
+    const orchestrationCacheDescriptor = buildOrchestrationCacheDescriptorOr1d(orchSessionId, orchestrationDirtySignals, {
+      requestId: orchRequestId,
+    });
+    orchResult._orchestrationCacheDescriptor = orchestrationCacheDescriptor;
+    applyOrchestrationCacheTraceOr1d(orchResult._trace, orchestrationCacheDescriptor, {
+      reusable: false,
+      route: "direct_result",
+      reason: "fresh_result_built",
+      currentInvalidation: Object.assign({}, orchestrationCacheDescriptor.invalidation),
+    });
+    applyStep13GovernorTraceGv1d(orchResult._trace, {
+      dirtyState: orchestrationDirtySignals,
+      cacheAssessment: {
+        reusable: false,
+        route: "direct_result",
+        reason: "fresh_result_built",
+      },
+      failureBudgetState: peekStep13FailureBudgetStateGv1c(orchSessionId),
+    });
+    return orchestrationCacheDescriptor;
+  }
+
+  // Compares the injection made here with the one the backend proposed.
+  function compareInjectionWithBackend(scr, injectionResult) {
+    const localInjChars = injectionResult.applied ? Number(injectionResult.totalChars || 0) : 0;
+    const localHasInjection = localInjChars > 0;
+    const chapterBlock = Array.isArray(injectionResult.blocks)
+      ? injectionResult.blocks.find(function(b) { return b && (b.label === "chapter" || b.label === "Chapter Recall"); })
+      : null;
+    const localChapterChars = chapterBlock ? Number(chapterBlock.chars || 0) : 0;
+    const localHasChapter = !!(injectionResult.chapterIncluded && localChapterChars > 0);
+    const localHasChapterInput = !!(
+      injectionResult.inputContext &&
+      typeof injectionResult.inputContext.text === "string" &&
+      injectionResult.inputContext.text.indexOf("[Chapter]") !== -1
+    );
+    const noteParts = [];
+
+    scr.old_injection_chars = localInjChars;
+    scr.old_has_chapter = localHasChapter;
+    scr.old_chapter_chars = localChapterChars;
+    scr.old_has_chapter_input = localHasChapterInput;
+    scr.divergence_injection = (!!scr.new_has_injection) !== localHasInjection;
+    scr.divergence_chapter = (!!scr.new_has_chapter) !== localHasChapter;
+    scr.divergence_chapter_input = (!!scr.new_has_chapter_input) !== localHasChapterInput;
+
+    if (scr.divergence_chapter === true) noteParts.push("chapter block mismatch");
+    if (scr.divergence_chapter_input === true) noteParts.push("chapter input anchor mismatch");
+    if (noteParts.length > 0) {
+      scr.divergence_note = [scr.divergence_note, noteParts.join("; ")].filter(Boolean).join(" | ");
+    }
+  }
+
+  function traceInjection(trace, injectionResult, contextInjectionGate) {
+    trace.injection = {
+      status: injectionResult.applied ? "ok" : "skipped",
+      applied: injectionResult.applied,
+      memoriesUsed: injectionResult.memoriesUsed,
+      referenceIncluded: injectionResult.referenceIncluded || false,
+      referenceSelectedCount: injectionResult.referenceSelectedCount || 0,
+      vectorMemoriesUsed: injectionResult.vectorMemoriesUsed || 0,
+      vectorMemoryHitCount: injectionResult.vectorMemoryHitCount || 0,
+      vectorMemoryHydratedCount: injectionResult.vectorMemoryHydratedCount || 0,
+      vectorMemoryInjectedCount: injectionResult.vectorMemoryInjectedCount || 0,
+      memoryLaneCounts: injectionResult.memoryLaneCounts || null,
+      vectorRecallStatus: injectionResult.vectorRecallStatus || null,
+      vectorRecallReason: injectionResult.vectorRecallReason || null,
+      fallbackUsed: injectionResult.fallbackUsed,
+      directiveIncluded: injectionResult.directiveIncluded,
+      sectionWorldIncluded: injectionResult.sectionWorldIncluded || false,
+      activeStateIncluded: injectionResult.activeStateIncluded || false,
+      pendingThreadIncluded: injectionResult.pendingThreadIncluded || false,
+      episodeIncluded: injectionResult.episodeIncluded || false,
+      chapterIncluded: injectionResult.chapterIncluded || false,
+      arcIncluded: injectionResult.arcIncluded || false,
+      sagaIncluded: injectionResult.sagaIncluded || false,
+      chapterDelivered: injectionResult.chapterDelivered || false,
+      arcDelivered: injectionResult.arcDelivered || false,
+      sagaDelivered: injectionResult.sagaDelivered || false,
+      hierarchyEscalation: injectionResult.hierarchyEscalation || null,
+      budgetPolicy: injectionResult.budgetPolicy || null,
+      precedencePolicyVersion: injectionResult.precedencePolicyVersion || null,
+      precedenceOrder: Array.isArray(injectionResult.precedenceOrder) ? injectionResult.precedenceOrder.slice() : [],
+      trimmedCount: injectionResult.trimmedCount,
+      totalChars: injectionResult.totalChars,
+      budgetLimit: injectionResult.budgetLimit,
+      contextInjectionGate: { ...contextInjectionGate },
+      // M-3c: injection 소스 + apply_verdict_rule 필드
+      injectionTextSource: injectionResult.injectionTextSource || null,
+      applyVerdictRule: injectionResult.applyVerdictRule || null,
+      applyModeReflected: injectionResult.applyModeReflected || null,
+      auxiliaryPlacement: injectionResult.auxiliaryPlacement || null,
+    };
+    // Phase 4-2: 보호적 주입 패턴 trace
+    const prot = injectionResult.protection || {};
+    trace.protection = {
+      userPriorityIncluded: prot.userPriorityIncluded || false,
+      baseRulesIncluded: prot.baseRulesIncluded || false,
+      reliabilityGuardIncluded: prot.reliabilityGuardIncluded || false,
+      guardTriggerReasons: prot.guardTriggerReasons || [],
+      protectionPreview: prot.preview || "",
+    };
+  }
+
+  // Shows the injection in the panel's view of the input.
+  function showInjectionInTransparency(transparency, injectionResult) {
+    transparency.injection = {
+      applied: injectionResult.applied,
+      auxiliaryPreview: injectionResult.auxiliaryPreview || "",
+      mainInjectionPreview: injectionResult.mainInjectionPreview || "",
+      referenceInjectionPreview: injectionResult.referenceInjectionPreview || "",
+      guidanceInjectionPreview: injectionResult.guidanceInjectionPreview || "",
+      payloadApplicationPlan: injectionResult.payloadApplicationPlan || null,
+      payloadApplicationObservation: injectionResult.payloadApplicationObservation || null,
+      memoryDeliveryPlan: injectionResult.memoryDeliveryPlan || null,
+      blocks: injectionResult.blocks || [],
+      trimmed: injectionResult.trimmed || [],
+      totalChars: injectionResult.totalChars,
+      budgetLimit: injectionResult.budgetLimit,
+      memoriesUsed: injectionResult.memoriesUsed,
+      vectorMemoriesUsed: injectionResult.vectorMemoriesUsed || 0,
+      memoryLaneCounts: injectionResult.memoryLaneCounts || null,
+      vectorRecallStatus: injectionResult.vectorRecallStatus || null,
+      vectorRecallReason: injectionResult.vectorRecallReason || null,
+      fallbackUsed: injectionResult.fallbackUsed,
+      directiveIncluded: injectionResult.directiveIncluded,
+      activeStateIncluded: injectionResult.activeStateIncluded || false,
+      episodeIncluded: injectionResult.episodeIncluded || false,
+      chapterIncluded: injectionResult.chapterIncluded || false,
+      arcIncluded: injectionResult.arcIncluded || false,
+      sagaIncluded: injectionResult.sagaIncluded || false,
+      chapterDelivered: injectionResult.chapterDelivered || false,
+      arcDelivered: injectionResult.arcDelivered || false,
+      sagaDelivered: injectionResult.sagaDelivered || false,
+      hierarchyEscalation: injectionResult.hierarchyEscalation || null,
+      budgetPolicy: injectionResult.budgetPolicy || null,
+      sectionWorldIncluded: injectionResult.sectionWorldIncluded || false,
+      activeStateSections: injectionResult.activeStateSections || [],
+      activeStateTrimmed: injectionResult.activeStateTrimmed || [],
+      auxiliaryPlacement: injectionResult.auxiliaryPlacement || null,
+      // Phase 4-2: 보호적 주입 패턴 transparency
+      protection: injectionResult.protection || {},
+    };
+    transparency.verbatimSupport = injectionResult.verbatimSupport || null;
+    transparency.hierarchyEscapeHatch = injectionResult.hierarchyEscapeHatch || null;
+    transparency.assembledPreview = assembleInputPreview(transparency);
+    // M-3b: Input Context (연속성 앵커) 투명성 노출
+    transparency.inputContext = injectionResult.inputContext || null;
+  }
+
+  function recordInjectionActivity(injectionResult, _injectMs) {
+    if (!_lastActivitySnapshot) return;
+    _lastActivitySnapshot.stages.inject = _injectMs;
+    const _updatedActivityTotalMs = (_lastActivitySnapshot.duration_ms || _lastActivitySnapshot.totalMs || 0) + _injectMs;
+    _lastActivitySnapshot.duration_ms = _updatedActivityTotalMs;
+    _lastActivitySnapshot.totalMs = _updatedActivityTotalMs;
+    _lastActivitySnapshot.tokenUsage = {
+      injectedChars: injectionResult.totalChars || 0,
+      budgetUsed: injectionResult.totalChars || 0,
+      budgetLimit: injectionResult.budgetLimit || 0,
+      sectionsIncluded: (injectionResult.blocks || []).map(function(b) { return b.label; }),
+      sectionsSkipped: (injectionResult.trimmed || []).filter(function(t) { return t.reason === "budget_exhausted"; }).map(function(t) { return t.label; }),
+    };
+    _lastActivitySnapshot.injectedSections = (injectionResult.blocks || []).map(function(b) { return b.label; });
+  }
+
+  // Adds the memories to the payload. Without an injection, or if it fails, the
+  // answer is null and the payload stays as it was.
+  function injectContextIntoRequest(outgoingPayload, orchResult, contextInjectionGate) {
+    try {
+      // E-6: inject stage 타이밍 측정
+      const _injectStart = Date.now();
+      const { payload: injectedPayload, injectionResult } = applyContextInjection(outgoingPayload, orchResult);
+      const _injectMs = Date.now() - _injectStart;
+
+      // E-6: Activity Snapshot — inject 단계 + tokenUsage 완성
+      recordInjectionActivity(injectionResult, _injectMs);
+
+      // trace에 injection 결과 기록
+      if (orchResult._trace) {
+        traceInjection(orchResult._trace, injectionResult, contextInjectionGate);
+        syncRuntimeStateFromTurnTrace(orchResult._trace);
+
+        const scr = orchResult._trace.generationPacket && orchResult._trace.generationPacket.shadowCompareRecord;
+        if (scr && scr.takeover_mode && scr.takeover_mode !== "off") {
+          compareInjectionWithBackend(scr, injectionResult);
+        }
+      }
+
+      // transparency에 injection 결과 추가
+      if (orchResult._trace && orchResult._trace._inputTransparency) {
+        showInjectionInTransparency(orchResult._trace._inputTransparency, injectionResult);
+      }
+
+      if (injectionResult.applied) {
+        // debug: save injection preview
+        if (settings.debug && orchResult._trace && orchResult._trace._rawPreviews) {
+          orchResult._trace._rawPreviews.injectionPreview = truncPreview(injectionResult.auxiliaryPreview || "", 800);
+        }
+        debugLog("Context injection applied:", injectionResult.totalChars, "/", injectionResult.budgetLimit, "chars,",
+          injectionResult.blocks.length, "blocks");
+        return injectedPayload;
+      }
+    } catch (injErr) {
+      warnLog("Context injection error (fail-safe, returning original):", injErr.message);
+      updateRuntimeState("lastInjectionStatus", "error", { detail: injErr.message });
+    }
+    return null;
+  }
+
+  // Says why nothing was injected.
+  function noteSkippedInjection(orchResult, type, contextInjectionGate) {
+    if (orchResult && orchResult._trace && orchResult._trace.injection && orchResult._trace.injection.status === "pending") {
+        const injectionSkippedReason = !isContextInjectionType(type)
+          ? "non_model_type"
+          : (!orchResult.searchResult
+            ? "missing_search_result"
+            : (!contextInjectionGate.allowed
+              ? "main_request_not_verified_for_injection:" + (contextInjectionGate.reason || "unknown")
+              : (!contextInjectionGate.writablePayloadMessages ? "no_writable_payload_messages" : "not_applied")));
+      orchResult._trace.injection = {
+        ...orchResult._trace.injection,
+        status: "skipped",
+        applied: false,
+        reason: injectionSkippedReason,
+        contextInjectionGate: { ...contextInjectionGate },
+      };
+      syncRuntimeStateFromTurnTrace(orchResult._trace);
+    }
+  }
+
+  // Describes the payload that is sent.
+  function traceFinalPayload(orchResult, payload, finalPayload, payloadMutated, orchSessionId, type) {
+    const trace = orchResult._trace;
+    const transparency = trace && trace._inputTransparency ? trace._inputTransparency : null;
+    const backendPreview = transparency && isBackendEffectiveInputPreview(transparency.backendEffectiveInputPreview)
+      ? transparency.backendEffectiveInputPreview
+      : null;
+    attachFinalPayloadParityTrace(trace, payload, finalPayload, {
+      chatSessionId: orchSessionId,
+      requestType: type,
+      userInputSource: orchResult._userInputSource,
+      effectiveUserInput: backendPreview && typeof backendPreview.final_user_text === "string" ? backendPreview.final_user_text : "",
+      payloadMutated,
+      applyMode: trace ? trace.applyMode : null,
+      injectionResult: transparency ? transparency.injection : null,
+      effectiveInputText: transparency ? composeEffectiveInputFromTransparency(transparency) : "",
+      prepareTurnSource: _lastPrepareTurnSource,
+      prepareTurnFallbackReason: _lastPrepareTurnFallbackReason,
+    });
+  }
+
   async function onBeforeRequest(payload, type) {
     let orchSessionId = null;
     let orchRequestId = "";
@@ -30306,55 +30712,7 @@
       // skeleton 응답을 받아도 기존 local orchestration path는 그대로 유지된다.
       // backend off / timeout 시 fail-open으로 진행.
       if (isSaveType(type)) {
-        try {
-          const ptResult = preparedTurnResult;
-          if (ptResult) {
-            _lastPrepareTurnSource = ptResult.source || "backend-off";
-            // fallback_reason: "" (완전 성공) 이 falsy 처리되지 않도록 ?? 방어
-            _lastPrepareTurnFallbackReason = ptResult.fallback_reason != null ? ptResult.fallback_reason : "backend_off";
-            _prepareTurnEverContacted = ptResult.source !== "backend-off" && ptResult.source !== "backend-error";
-            debugLog("prepare-turn probe:", _lastPrepareTurnSource, "/ fallback:", _lastPrepareTurnFallbackReason);
-            // M-2a: bundled reads 캐시 — orchestrateTurnHelpers에서 개별 fetch를 skip하는 데 사용
-            const b = ptResult.bundle;
-            // M-1d: runtimeState 갱신 — 대시보드에서 source/degraded 상태 확인 가능
-            const ptLaneStatus = ptResult.sourceContract && ptResult.sourceContract.lane_status
-              ? ptResult.sourceContract.lane_status
-              : null;
-            const ptStatus = _prepareTurnEverContacted
-              ? String(ptLaneStatus && ptLaneStatus.status || ptResult.status || "ok")
-              : "off";
-            updateRuntimeState("prepareTurnStatus", ptStatus, {
-              source: _lastPrepareTurnSource,
-              fallback_reason: _lastPrepareTurnFallbackReason,
-              // M-2d: trace_preview H-4 groundwork — debug 없이도 basic 상태 노출
-              tracePreview: (b && b.tracePreview) || null,
-              backendTiming: ptResult.backendTiming || null,
-              sourceContract: ptResult.sourceContract || (b && b.sourceContract) || null,
-              reason_code: ptLaneStatus && ptLaneStatus.reason_code || null,
-              retryable: ptLaneStatus ? !!ptLaneStatus.retryable : null,
-              affected_lane: ptLaneStatus && ptLaneStatus.affected_lane || null,
-              original_payload_preserved: ptLaneStatus ? !!ptLaneStatus.original_payload_preserved : null,
-              detail: ptLaneStatus ? {
-                reason_code: ptLaneStatus.reason_code || null,
-                retryable: !!ptLaneStatus.retryable,
-                affected_lane: ptLaneStatus.affected_lane || null,
-                original_payload_preserved: !!ptLaneStatus.original_payload_preserved,
-              } : null,
-            });
-            _lastPrepareTurnBundle = (b && (b.sessionState || b.narrativeControl || b.progressionLedger || b.generationPacket || b.continuityPack || b.recallResult || b.supervisorInputPack || b.supervisorResult || b.injectionPack || b.payloadApplicationPlan || b.memoryTransportPlan || b.memoryTransportPayload || b.referenceInjection || b.inputTransparencyModel || b.effectiveInputPreview || b.responseExecutionContract || b.writebackPreview || b.tracePreview || b.sourceContract)) ? b : null;
-          } else {
-            _lastPrepareTurnSource = "backend-off";
-            _lastPrepareTurnFallbackReason = "backend_off";
-            _lastPrepareTurnBundle = null;
-            updateRuntimeState("prepareTurnStatus", "off", { source: "backend-off", fallback_reason: "backend_off" });
-          }
-        } catch (ptErr) {
-          // 완전히 예상치 못한 에러 — non-fatal
-          debugLog("prepare-turn probe unexpected error (non-fatal):", ptErr.message);
-          _lastPrepareTurnSource = "backend-error";
-          _lastPrepareTurnFallbackReason = "backend_error";
-          _lastPrepareTurnBundle = null;
-        }
+        rememberPreparedTurn(preparedTurnResult);
 
         orchestrationDirtySignals = resolveOrchestrationDirtySignalsOr1c(orchSessionId, {
           userInput,
@@ -30365,14 +30723,7 @@
         });
         orchestrationCacheDescriptor = buildOrchestrationCacheDescriptorOr1d(orchSessionId, orchestrationDirtySignals);
 
-        // SEQ-08/M-1 fail-open: backend off/timeout/error is visible, but chat continues on the local path.
-        const prepareTurnBackendUnavailable = _lastPrepareTurnSource === "backend-off" || _lastPrepareTurnSource === "backend-error" || _lastPrepareTurnSource === "backend-timeout";
-        if (prepareTurnBackendUnavailable) {
-          updateRuntimeState("lastBridgeHealth", "fail", { detail: _lastPrepareTurnSource });
-          debugLog("prepare-turn unavailable - local fallback continues:", _lastPrepareTurnSource, _lastPrepareTurnFallbackReason || "");
-        } else {
-          updateRuntimeState("lastBridgeHealth", "ok", { detail: _lastPrepareTurnSource || "ok" });
-        }
+        notePrepareTurnBridgeHealth();
       }
 
       const recentContext = getHostContextMessages(archiveReadMessages);
@@ -30405,92 +30756,10 @@
       }
       _latestOrchResultForUI = lastOrchResult;
       if (!lastOrchResult) {
-        const emptyFallbackRoute = resolveOrchestrationFallbackRouteOr1b("empty_result");
-        const orchBlock = buildLlmGateBlock("입력 오케스트레이션", "orchestration returned null", "orchestration_failed");
-
-        const orchFailTrace = newTurnTrace();
-        orchFailTrace.chatSessionId = orchSessionId;
-        orchFailTrace.userInputPreview = "(orchestration failed)";
-        attachLanguageContextTrace(orchFailTrace, turnLanguageContext);
-        applyOrchestrationFallbackTraceOr1b(orchFailTrace, emptyFallbackRoute);
-        applyOrchestrationDirtySignalTraceOr1c(orchFailTrace, orchestrationDirtySignals);
-        const orchFailDirtyMatrixState = buildOrchestrationDirtyMatrixStateOr1h(orchSessionId, {
-          dirtySignals: orchestrationDirtySignals,
-          guidanceState: orchFailTrace.guidanceState,
-        });
-        applyOrchestrationDirtyMatrixTraceOr1h(orchFailTrace, orchFailDirtyMatrixState);
-        applyRollbackInvalidationTraceOr1g(orchFailTrace, orchSessionId, orchestrationDirtySignals);
-        applyOrchestrationRebuildTraceOr1i(orchFailTrace, buildOrchestrationRebuildStateOr1i(orchSessionId, {
-          dirtyMatrixState: orchFailDirtyMatrixState,
-          guidanceState: orchFailTrace.guidanceState,
-        }));
-        applyOrchestrationStaleProposalTraceOr1j(orchFailTrace, assessOrchestrationStaleProposalServingOr1j(orchSessionId, null));
-        applyOrchestrationCacheTraceOr1d(orchFailTrace, null, {
-          reusable: false,
-          route: "direct_result",
-          reason: "no_cache_on_empty_result",
-          currentInvalidation: orchestrationCacheDescriptor ? Object.assign({}, orchestrationCacheDescriptor.invalidation) : { rollback_token: 0, guidance_token: 0 },
-        });
-        applyStep13GovernorTraceGv1d(orchFailTrace, {
-          dirtyState: orchestrationDirtySignals,
-          blockedReason: emptyFallbackRoute.route,
-          failureBudgetState: peekStep13FailureBudgetStateGv1c(orchSessionId),
-        });
-        applyOrchestrationModuleTransportTraceOr1e(orchFailTrace, buildOrchestrationModuleTransportStateOr1e({
-          prepareTurnSource: _lastPrepareTurnSource,
-          preparedBundle: _lastPrepareTurnBundle,
-        }));
-        orchFailTrace.deliveryGate = { status: "warn", code: orchBlock.code, reason: orchBlock.reason, failOpenMainPayload: true };
-        orchFailTrace.endedAt = new Date().toISOString();
-        lastTurnTrace = orchFailTrace;
-        pushTurnHistory(orchFailTrace);
-        commitOrchestrationDirtySnapshotOr1c(orchSessionId, orchestrationDirtySignals);
-
-        _effectiveInputAwaitingNewTurn = false;
-        updateRuntimeState("lastCompleteTurnStatus", "warn", {
-          source: "local",
-          detail: "orchestration_failed_main_payload_preserved",
-          failReasons: [orchBlock.code || "orchestration_failed"],
-        });
+        recordEmptyOrchestration(orchSessionId, turnLanguageContext, orchestrationDirtySignals, orchestrationCacheDescriptor);
         return payload;
       }
-      attachLanguageContextTrace(lastOrchResult._trace, turnLanguageContext);
-      applyOrchestrationFallbackTraceOr1b(lastOrchResult._trace, resolveOrchestrationFallbackRouteOr1b("direct_result"));
-      applyOrchestrationDirtySignalTraceOr1c(lastOrchResult._trace, orchestrationDirtySignals);
-      const lastOrchDirtyMatrixState = buildOrchestrationDirtyMatrixStateOr1h(orchSessionId, {
-        dirtySignals: orchestrationDirtySignals,
-        guidanceState: lastOrchResult._trace.guidanceState,
-      });
-      applyOrchestrationDirtyMatrixTraceOr1h(lastOrchResult._trace, lastOrchDirtyMatrixState);
-      applyRollbackInvalidationTraceOr1g(lastOrchResult._trace, orchSessionId, orchestrationDirtySignals);
-      applyOrchestrationRebuildTraceOr1i(lastOrchResult._trace, buildOrchestrationRebuildStateOr1i(orchSessionId, {
-        dirtyMatrixState: lastOrchDirtyMatrixState,
-        guidanceState: lastOrchResult._trace.guidanceState,
-      }));
-      applyOrchestrationStaleProposalTraceOr1j(lastOrchResult._trace, assessOrchestrationStaleProposalServingOr1j(orchSessionId, null));
-      applyOrchestrationModuleTransportTraceOr1e(lastOrchResult._trace, buildOrchestrationModuleTransportStateOr1e({
-        prepareTurnSource: _lastPrepareTurnSource,
-        preparedBundle: _lastPrepareTurnBundle,
-      }));
-      orchestrationCacheDescriptor = buildOrchestrationCacheDescriptorOr1d(orchSessionId, orchestrationDirtySignals, {
-        requestId: orchRequestId,
-      });
-      lastOrchResult._orchestrationCacheDescriptor = orchestrationCacheDescriptor;
-      applyOrchestrationCacheTraceOr1d(lastOrchResult._trace, orchestrationCacheDescriptor, {
-        reusable: false,
-        route: "direct_result",
-        reason: "fresh_result_built",
-        currentInvalidation: Object.assign({}, orchestrationCacheDescriptor.invalidation),
-      });
-      applyStep13GovernorTraceGv1d(lastOrchResult._trace, {
-        dirtyState: orchestrationDirtySignals,
-        cacheAssessment: {
-          reusable: false,
-          route: "direct_result",
-          reason: "fresh_result_built",
-        },
-        failureBudgetState: peekStep13FailureBudgetStateGv1c(orchSessionId),
-      });
+      orchestrationCacheDescriptor = traceOrchestration(lastOrchResult, orchSessionId, orchRequestId, turnLanguageContext, orchestrationDirtySignals);
       commitOrchestrationDirtySnapshotOr1c(orchSessionId, orchestrationDirtySignals);
       let outgoingPayload = payload;
       let payloadMutated = false;
@@ -30544,237 +30813,21 @@
         }
       }
       if (contextInjectionAllowedForRequest) {
-        try {
-          // E-6: inject stage 타이밍 측정
-          const _injectStart = Date.now();
-          const { payload: injectedPayload, injectionResult } = applyContextInjection(outgoingPayload, lastOrchResult);
-          const _injectMs = Date.now() - _injectStart;
-
-          // E-6: Activity Snapshot — inject 단계 + tokenUsage 완성
-          if (_lastActivitySnapshot) {
-            _lastActivitySnapshot.stages.inject = _injectMs;
-            const _updatedActivityTotalMs = (_lastActivitySnapshot.duration_ms || _lastActivitySnapshot.totalMs || 0) + _injectMs;
-            _lastActivitySnapshot.duration_ms = _updatedActivityTotalMs;
-            _lastActivitySnapshot.totalMs = _updatedActivityTotalMs;
-            _lastActivitySnapshot.tokenUsage = {
-              injectedChars: injectionResult.totalChars || 0,
-              budgetUsed: injectionResult.totalChars || 0,
-              budgetLimit: injectionResult.budgetLimit || 0,
-              sectionsIncluded: (injectionResult.blocks || []).map(function(b) { return b.label; }),
-              sectionsSkipped: (injectionResult.trimmed || []).filter(function(t) { return t.reason === "budget_exhausted"; }).map(function(t) { return t.label; }),
-            };
-            _lastActivitySnapshot.injectedSections = (injectionResult.blocks || []).map(function(b) { return b.label; });
-          }
-
-          // trace에 injection 결과 기록
-          if (lastOrchResult._trace) {
-            lastOrchResult._trace.injection = {
-              status: injectionResult.applied ? "ok" : "skipped",
-              applied: injectionResult.applied,
-              memoriesUsed: injectionResult.memoriesUsed,
-              referenceIncluded: injectionResult.referenceIncluded || false,
-              referenceSelectedCount: injectionResult.referenceSelectedCount || 0,
-              vectorMemoriesUsed: injectionResult.vectorMemoriesUsed || 0,
-              vectorMemoryHitCount: injectionResult.vectorMemoryHitCount || 0,
-              vectorMemoryHydratedCount: injectionResult.vectorMemoryHydratedCount || 0,
-              vectorMemoryInjectedCount: injectionResult.vectorMemoryInjectedCount || 0,
-              memoryLaneCounts: injectionResult.memoryLaneCounts || null,
-              vectorRecallStatus: injectionResult.vectorRecallStatus || null,
-              vectorRecallReason: injectionResult.vectorRecallReason || null,
-              fallbackUsed: injectionResult.fallbackUsed,
-              directiveIncluded: injectionResult.directiveIncluded,
-              sectionWorldIncluded: injectionResult.sectionWorldIncluded || false,
-              activeStateIncluded: injectionResult.activeStateIncluded || false,
-              pendingThreadIncluded: injectionResult.pendingThreadIncluded || false,
-              episodeIncluded: injectionResult.episodeIncluded || false,
-              chapterIncluded: injectionResult.chapterIncluded || false,
-              arcIncluded: injectionResult.arcIncluded || false,
-              sagaIncluded: injectionResult.sagaIncluded || false,
-              chapterDelivered: injectionResult.chapterDelivered || false,
-              arcDelivered: injectionResult.arcDelivered || false,
-              sagaDelivered: injectionResult.sagaDelivered || false,
-              hierarchyEscalation: injectionResult.hierarchyEscalation || null,
-              budgetPolicy: injectionResult.budgetPolicy || null,
-              precedencePolicyVersion: injectionResult.precedencePolicyVersion || null,
-              precedenceOrder: Array.isArray(injectionResult.precedenceOrder) ? injectionResult.precedenceOrder.slice() : [],
-              trimmedCount: injectionResult.trimmedCount,
-              totalChars: injectionResult.totalChars,
-              budgetLimit: injectionResult.budgetLimit,
-              contextInjectionGate: { ...contextInjectionGate },
-              // M-3c: injection 소스 + apply_verdict_rule 필드
-              injectionTextSource: injectionResult.injectionTextSource || null,
-              applyVerdictRule: injectionResult.applyVerdictRule || null,
-              applyModeReflected: injectionResult.applyModeReflected || null,
-              auxiliaryPlacement: injectionResult.auxiliaryPlacement || null,
-            };
-            // Phase 4-2: 보호적 주입 패턴 trace
-            const prot = injectionResult.protection || {};
-            lastOrchResult._trace.protection = {
-              userPriorityIncluded: prot.userPriorityIncluded || false,
-              baseRulesIncluded: prot.baseRulesIncluded || false,
-              reliabilityGuardIncluded: prot.reliabilityGuardIncluded || false,
-              guardTriggerReasons: prot.guardTriggerReasons || [],
-              protectionPreview: prot.preview || "",
-            };
-            syncRuntimeStateFromTurnTrace(lastOrchResult._trace);
-
-            const scr = lastOrchResult._trace.generationPacket && lastOrchResult._trace.generationPacket.shadowCompareRecord;
-            if (scr && scr.takeover_mode && scr.takeover_mode !== "off") {
-              const localInjChars = injectionResult.applied ? Number(injectionResult.totalChars || 0) : 0;
-              const localHasInjection = localInjChars > 0;
-              const chapterBlock = Array.isArray(injectionResult.blocks)
-                ? injectionResult.blocks.find(function(b) { return b && (b.label === "chapter" || b.label === "Chapter Recall"); })
-                : null;
-              const localChapterChars = chapterBlock ? Number(chapterBlock.chars || 0) : 0;
-              const localHasChapter = !!(injectionResult.chapterIncluded && localChapterChars > 0);
-              const localHasChapterInput = !!(
-                injectionResult.inputContext &&
-                typeof injectionResult.inputContext.text === "string" &&
-                injectionResult.inputContext.text.indexOf("[Chapter]") !== -1
-              );
-              const noteParts = [];
-
-              scr.old_injection_chars = localInjChars;
-              scr.old_has_chapter = localHasChapter;
-              scr.old_chapter_chars = localChapterChars;
-              scr.old_has_chapter_input = localHasChapterInput;
-              scr.divergence_injection = (!!scr.new_has_injection) !== localHasInjection;
-              scr.divergence_chapter = (!!scr.new_has_chapter) !== localHasChapter;
-              scr.divergence_chapter_input = (!!scr.new_has_chapter_input) !== localHasChapterInput;
-
-              if (scr.divergence_chapter === true) noteParts.push("chapter block mismatch");
-              if (scr.divergence_chapter_input === true) noteParts.push("chapter input anchor mismatch");
-              if (noteParts.length > 0) {
-                scr.divergence_note = [scr.divergence_note, noteParts.join("; ")].filter(Boolean).join(" | ");
-              }
-            }
-          }
-
-          // transparency에 injection 결과 추가
-          if (lastOrchResult._trace && lastOrchResult._trace._inputTransparency) {
-            lastOrchResult._trace._inputTransparency.injection = {
-              applied: injectionResult.applied,
-              auxiliaryPreview: injectionResult.auxiliaryPreview || "",
-              mainInjectionPreview: injectionResult.mainInjectionPreview || "",
-              referenceInjectionPreview: injectionResult.referenceInjectionPreview || "",
-              guidanceInjectionPreview: injectionResult.guidanceInjectionPreview || "",
-              payloadApplicationPlan: injectionResult.payloadApplicationPlan || null,
-              payloadApplicationObservation: injectionResult.payloadApplicationObservation || null,
-              memoryDeliveryPlan: injectionResult.memoryDeliveryPlan || null,
-              blocks: injectionResult.blocks || [],
-              trimmed: injectionResult.trimmed || [],
-              totalChars: injectionResult.totalChars,
-              budgetLimit: injectionResult.budgetLimit,
-              memoriesUsed: injectionResult.memoriesUsed,
-              vectorMemoriesUsed: injectionResult.vectorMemoriesUsed || 0,
-              memoryLaneCounts: injectionResult.memoryLaneCounts || null,
-              vectorRecallStatus: injectionResult.vectorRecallStatus || null,
-              vectorRecallReason: injectionResult.vectorRecallReason || null,
-              fallbackUsed: injectionResult.fallbackUsed,
-              directiveIncluded: injectionResult.directiveIncluded,
-              activeStateIncluded: injectionResult.activeStateIncluded || false,
-              episodeIncluded: injectionResult.episodeIncluded || false,
-              chapterIncluded: injectionResult.chapterIncluded || false,
-              arcIncluded: injectionResult.arcIncluded || false,
-              sagaIncluded: injectionResult.sagaIncluded || false,
-              chapterDelivered: injectionResult.chapterDelivered || false,
-              arcDelivered: injectionResult.arcDelivered || false,
-              sagaDelivered: injectionResult.sagaDelivered || false,
-              hierarchyEscalation: injectionResult.hierarchyEscalation || null,
-              budgetPolicy: injectionResult.budgetPolicy || null,
-              sectionWorldIncluded: injectionResult.sectionWorldIncluded || false,
-              activeStateSections: injectionResult.activeStateSections || [],
-              activeStateTrimmed: injectionResult.activeStateTrimmed || [],
-              auxiliaryPlacement: injectionResult.auxiliaryPlacement || null,
-              // Phase 4-2: 보호적 주입 패턴 transparency
-              protection: injectionResult.protection || {},
-            };
-            lastOrchResult._trace._inputTransparency.verbatimSupport = injectionResult.verbatimSupport || null;
-            lastOrchResult._trace._inputTransparency.hierarchyEscapeHatch = injectionResult.hierarchyEscapeHatch || null;
-            lastOrchResult._trace._inputTransparency.assembledPreview = assembleInputPreview(lastOrchResult._trace._inputTransparency);
-            // M-3b: Input Context (연속성 앵커) 투명성 노출
-            lastOrchResult._trace._inputTransparency.inputContext = injectionResult.inputContext || null;
-          }
-
-          if (injectionResult.applied) {
-            // debug: save injection preview
-            if (settings.debug && lastOrchResult._trace && lastOrchResult._trace._rawPreviews) {
-              lastOrchResult._trace._rawPreviews.injectionPreview = truncPreview(injectionResult.auxiliaryPreview || "", 800);
-            }
-            debugLog("Context injection applied:", injectionResult.totalChars, "/", injectionResult.budgetLimit, "chars,",
-              injectionResult.blocks.length, "blocks");
-            outgoingPayload = injectedPayload;
-            payloadMutated = true;
-          }
-        } catch (injErr) {
-          warnLog("Context injection error (fail-safe, returning original):", injErr.message);
-          updateRuntimeState("lastInjectionStatus", "error", { detail: injErr.message });
+        const injectedPayload = injectContextIntoRequest(outgoingPayload, lastOrchResult, contextInjectionGate);
+        if (injectedPayload) {
+          outgoingPayload = injectedPayload;
+          payloadMutated = true;
         }
       }
 
-      const _finalPayloadTransparency = lastOrchResult && lastOrchResult._trace && lastOrchResult._trace._inputTransparency
-        ? lastOrchResult._trace._inputTransparency
-        : null;
-      const _finalPayloadBackendPreview = _finalPayloadTransparency && isBackendEffectiveInputPreview(_finalPayloadTransparency.backendEffectiveInputPreview)
-        ? _finalPayloadTransparency.backendEffectiveInputPreview
-        : null;
-      let _finalPayloadEffectiveUserInput = _finalPayloadBackendPreview && typeof _finalPayloadBackendPreview.final_user_text === "string"
-        ? _finalPayloadBackendPreview.final_user_text
-        : "";
-      const _finalPayloadParityEffectiveInput = _finalPayloadTransparency
-        ? composeEffectiveInputFromTransparency(_finalPayloadTransparency)
-        : "";
       markFinalConfirmationRetryPayloadReady(finalConfirmationRequestContext, lastOrchResult, {
         injectionRequested: contextInjectionAllowedForRequest,
       });
       attachFinalConfirmationMemoryTransport(finalConfirmationRequestContext, lastOrchResult, _lastPrepareTurnBundle);
-      if (payloadMutated) {
-        attachFinalPayloadParityTrace(lastOrchResult && lastOrchResult._trace, payload, outgoingPayload, {
-          chatSessionId: orchSessionId,
-          requestType: type,
-          userInputSource: lastOrchResult && lastOrchResult._userInputSource,
-          effectiveUserInput: _finalPayloadEffectiveUserInput,
-          payloadMutated: true,
-          applyMode: lastOrchResult && lastOrchResult._trace ? lastOrchResult._trace.applyMode : null,
-          injectionResult: lastOrchResult && lastOrchResult._trace && lastOrchResult._trace._inputTransparency ? lastOrchResult._trace._inputTransparency.injection : null,
-          effectiveInputText: _finalPayloadParityEffectiveInput,
-          prepareTurnSource: _lastPrepareTurnSource,
-          prepareTurnFallbackReason: _lastPrepareTurnFallbackReason,
-        });
-        return outgoingPayload;
-      }
-
-      // injection이 적용되지 않았거나 실패한 경우 원본 반환
-      if (lastOrchResult && lastOrchResult._trace && lastOrchResult._trace.injection && lastOrchResult._trace.injection.status === "pending") {
-          const injectionSkippedReason = !isContextInjectionType(type)
-            ? "non_model_type"
-            : (!lastOrchResult.searchResult
-              ? "missing_search_result"
-              : (!contextInjectionGate.allowed
-                ? "main_request_not_verified_for_injection:" + (contextInjectionGate.reason || "unknown")
-                : (!contextInjectionGate.writablePayloadMessages ? "no_writable_payload_messages" : "not_applied")));
-        lastOrchResult._trace.injection = {
-          ...lastOrchResult._trace.injection,
-          status: "skipped",
-          applied: false,
-          reason: injectionSkippedReason,
-          contextInjectionGate: { ...contextInjectionGate },
-        };
-        syncRuntimeStateFromTurnTrace(lastOrchResult._trace);
-      }
-      attachFinalPayloadParityTrace(lastOrchResult && lastOrchResult._trace, payload, payload, {
-        chatSessionId: orchSessionId,
-        requestType: type,
-        userInputSource: lastOrchResult && lastOrchResult._userInputSource,
-        effectiveUserInput: _finalPayloadEffectiveUserInput,
-        payloadMutated: false,
-        applyMode: lastOrchResult && lastOrchResult._trace ? lastOrchResult._trace.applyMode : null,
-        injectionResult: lastOrchResult && lastOrchResult._trace && lastOrchResult._trace._inputTransparency ? lastOrchResult._trace._inputTransparency.injection : null,
-        effectiveInputText: _finalPayloadParityEffectiveInput,
-        prepareTurnSource: _lastPrepareTurnSource,
-        prepareTurnFallbackReason: _lastPrepareTurnFallbackReason,
-      });
-      return payload;
+      const finalPayload = payloadMutated ? outgoingPayload : payload;
+      if (!payloadMutated) noteSkippedInjection(lastOrchResult, type, contextInjectionGate);
+      traceFinalPayload(lastOrchResult, payload, finalPayload, payloadMutated, orchSessionId, type);
+      return finalPayload;
     } catch (err) {
       warnLog("onBeforeRequest error:", err.message);
       finishFailedBeforeRequestPreparation(finalConfirmationRequestContext, "before_request_exception");
@@ -39472,6 +39525,418 @@
     return explorerRunEntityIdentityMerge("item", mode, sourceId, targetId);
   }
 
+  // The people of the session and what is known about them.
+  function renderEntityCharacters(ent) {
+    let sectionHtml = '';
+    if (ent.characters.length === 0) {
+      sectionHtml = '<div class="mo-note">' + t('explorer.entities.empty') + '</div>';
+    } else {
+      sectionHtml = renderExplorerCharacterIdentityMergePanel() + ent.characters.map(c => {
+        const rawName = String(c.character_name || '');
+        const displayName = escapeAttr(formatDisplayEntityLabel(rawName));
+        const turn = c.turn_index != null ? '<span class="mo-ent-turn">' + t('explorer.entities.turnLabel') + ' ' + c.turn_index + '</span>' : '';
+        const isEditingCharacter = explorerIsEditing("char", rawName);
+        const isEditingSpeech = explorerIsEditing("char_speech", rawName);
+
+        let aliasHtml = '';
+        if (Array.isArray(c.aliases) && c.aliases.length > 0) {
+          aliasHtml = '<div class="mo-ent-alias">' + escapeAttr(t('explorer.entities.identityAliasesLabel')) + ': ' + c.aliases.map(a => escapeAttr(sanitizePlayerTokenForDisplayText(a))).join(', ') + '</div>';
+        }
+
+        let statusHtml = '';
+        try {
+          const st = typeof c.status_json === 'string' ? JSON.parse(c.status_json) : (c.status_json || null);
+          if (st && typeof st === 'object') {
+            const lines = Object.entries(st).slice(0, 4).map(([k, v]) =>
+              '<span class="mo-ent-kv"><b>' + escapeAttr(k) + '</b>: ' + escapeAttr(String(v).slice(0, 40)) + '</span>'
+            ).join(' ');
+            if (lines) statusHtml = '<div class="mo-ent-detail">' + lines + '</div>';
+          }
+        } catch (_) {}
+
+        let relHtml = '';
+        try {
+          const rels = typeof c.relationships_json === 'string' ? JSON.parse(c.relationships_json) : (c.relationships_json || null);
+          if (Array.isArray(rels) && rels.length > 0) {
+            const relLines = rels.slice(0, 3).map(r =>
+              escapeAttr(formatDisplayEntityLabel(r.target || '') + ': ' + (r.sentiment || r.affection || ''))
+            ).join(' | ');
+            relHtml = '<div class="mo-ent-rel">🔗 ' + relLines + '</div>';
+          }
+        } catch (_) {}
+
+        let speech = {};
+        try {
+          speech = typeof c.speech_style_json === "string"
+            ? JSON.parse(c.speech_style_json)
+            : (c.speech_style_json || {});
+        } catch (_) { speech = {}; }
+        let speechHtml = '';
+        const typedVoice = speech && (speech.contract_version === "voice_behavior_projection.v1" || Array.isArray(speech.principles));
+        if (typedVoice && Array.isArray(speech.principles) && speech.principles.length > 0) {
+          const principleRows = speech.principles.map((principle) => {
+            if (!principle || typeof principle !== "object") return '';
+            const titleParts = [];
+            if (principle.principle_key) titleParts.push(String(principle.principle_key));
+            if (principle.trait_domain) titleParts.push('[' + String(principle.trait_domain) + ']');
+            const detailParts = [];
+            const contextKeys = Array.isArray(principle.contexts)
+              ? principle.contexts.map(v => v && (v.context_key || v.context_expression)).filter(Boolean)
+              : [];
+            const counterpartKeys = Array.isArray(principle.counterparts)
+              ? principle.counterparts.map(v => v && (v.counterpart_label || v.counterpart_expression)).filter(Boolean)
+              : [];
+            const modulationKeys = Array.isArray(principle.state_modulations)
+              ? principle.state_modulations.map(v => v && (v.state_modulation_key || v.state_modulation_expression)).filter(Boolean)
+              : [];
+            if (contextKeys.length) detailParts.push(t('explorer.entities.voiceContext') + ': ' + contextKeys.join(', '));
+            if (counterpartKeys.length) detailParts.push(t('explorer.entities.voiceCounterpart') + ': ' + counterpartKeys.join(', '));
+            if (modulationKeys.length) detailParts.push(t('explorer.entities.voiceModulation') + ': ' + modulationKeys.join(', '));
+            if (Array.isArray(principle.counterevidence_refs) && principle.counterevidence_refs.length) detailParts.push('counterevidence');
+            if (Array.isArray(principle.exception_refs) && principle.exception_refs.length) detailParts.push('exception');
+            return '<div class="mo-ent-detail"><b>' + escapeAttr(titleParts.join(' ')) + '</b>' +
+              (detailParts.length ? '<br><span class="mo-note">' + escapeAttr(detailParts.join(' | ')) + '</span>' : '') + '</div>';
+          }).filter(Boolean).join('');
+          if (principleRows) {
+            speechHtml = '<div class="mo-ent-speech"><b>' + escapeAttr(t('explorer.entities.voicePrinciples')) + '</b>' + principleRows + '</div>';
+          }
+        }
+        const manualSpeech = speech && speech.manual_overrides && typeof speech.manual_overrides === "object"
+          ? speech.manual_overrides
+          : speech;
+        if (manualSpeech && typeof manualSpeech === "object" && (manualSpeech.default_tone || manualSpeech.honorific_style || manualSpeech.speech_notes)) {
+          const speechParts = [];
+          if (manualSpeech.default_tone) speechParts.push("tone: " + manualSpeech.default_tone);
+          if (manualSpeech.honorific_style) speechParts.push("honorific: " + manualSpeech.honorific_style);
+          if (manualSpeech.speech_notes) speechParts.push("notes: " + manualSpeech.speech_notes);
+          speechHtml += '<div class="mo-ent-speech"><b>' + escapeAttr(typedVoice ? t('explorer.entities.voiceManual') : t('explorer.entities.voicePrinciples')) + '</b> ' + escapeAttr(speechParts.join(' | ')) + '</div>';
+        }
+
+        const editingAnyCharacterField = isEditingCharacter || isEditingSpeech;
+        const editCharacterBtn = editingAnyCharacterField ? '' : '<button class="mo-ent-speech-btn" data-ent-char-edit="' + escapeAttr(rawName) + '" title="' + escapeAttr(t('explorer.btn.editTooltip')) + '">' + escapeAttr(t('explorer.btn.editTooltip')) + '</button>';
+        const editSpeechBtn = editingAnyCharacterField ? '' : '<button class="mo-ent-speech-btn" data-ent-speech-edit="' + escapeAttr(rawName) + '" title="말투 편집">✎ 말투</button>';
+        const delBtn = editingAnyCharacterField ? '' : '<button class="mo-ent-del-btn" data-ent-del-char="' + escapeAttr(rawName) + '" title="삭제">🗑️</button>';
+        const stableID = String(c.stable_entity_id || "");
+        const mergeState = ent.identityMerge || {};
+        const mergeSelected = mergeState.sourceIds instanceof Set && mergeState.sourceIds.has(stableID);
+        const mergeBtn = !editingAnyCharacterField && stableID
+          ? '<button class="mo-ent-speech-btn" data-ent-identity-source="' + escapeAttr(stableID) + '">' + escapeAttr(mergeSelected ? t('explorer.entities.identityMergeSelectedButton') : t('explorer.entities.identityMergeSelect')) + '</button>'
+          : '';
+        const aliasManageBtn = !editingAnyCharacterField && stableID
+          ? '<button class="mo-ent-speech-btn" data-ent-identity-manage="' + escapeAttr(stableID) + '">' + escapeAttr(t('explorer.entities.identityAliasManage')) + '</button>'
+          : '';
+        const batchCheck = renderExplorerBatchDeleteCheckbox('entities', explorerBuildBatchDeleteKey('character', rawName), 'character ' + rawName + ' 선택');
+        let bodyHtml = aliasHtml +
+          (statusHtml || '<div class="mo-ent-detail mo-ent-empty">' + t('explorer.entities.noStatus') + '</div>') +
+          relHtml +
+          speechHtml;
+        if (isEditingSpeech) {
+          const ef = _explorer.editFields || {};
+          const statusLine = _explorer.editStatus === "saving"
+            ? '<span class="mo-ed-status mo-ed-saving">' + t('explorer.edit.saving') + '</span>'
+            : _explorer.editStatus === "success"
+            ? '<span class="mo-ed-status mo-ed-success">' + t('explorer.edit.success') + '</span>'
+            : _explorer.editStatus === "error"
+            ? '<span class="mo-ed-status mo-ed-error">❌ ' + escapeAttr(_explorer.editError) + '</span>'
+            : '';
+          bodyHtml += '<div class="mo-ed-form mo-ent-speech-form" data-edit-type="char_speech" data-edit-id="' + escapeAttr(rawName) + '">' +
+            '<div class="mo-ed-row">' +
+              '<div class="mo-ed-field mo-ed-field-sm"><label>default_tone</label><input class="mo-ed-input" data-field="default_tone" value="' + escapeAttr(ef.default_tone || "") + '"></div>' +
+              '<div class="mo-ed-field mo-ed-field-sm"><label>honorific_style</label><input class="mo-ed-input" data-field="honorific_style" value="' + escapeAttr(ef.honorific_style || "") + '"></div>' +
+            '</div>' +
+            '<div class="mo-ed-field"><label>speech_notes</label><textarea class="mo-ed-textarea" data-field="speech_notes" rows="2">' + escapeAttr(ef.speech_notes || "") + '</textarea></div>' +
+            '<div class="mo-ed-actions">' +
+              '<button class="mo-btn mo-btn-primary mo-ed-save-btn" data-save-type="char_speech" data-save-key="' + escapeAttr(rawName) + '"' +
+                (_explorer.editStatus === "saving" ? ' disabled' : '') + '>' + t('explorer.edit.saveBtn') + '</button>' +
+              '<button class="mo-btn mo-btn-ghost mo-ed-cancel-btn">' + t('explorer.edit.cancelBtn') + '</button>' +
+              statusLine +
+            '</div>' +
+          '</div>';
+        } else if (isEditingCharacter) {
+          const ef = _explorer.editFields || {};
+          const statusLine = _explorer.editStatus === "saving"
+            ? '<span class="mo-ed-status mo-ed-saving">' + t('explorer.edit.saving') + '</span>'
+            : _explorer.editStatus === "success"
+            ? '<span class="mo-ed-status mo-ed-success">' + t('explorer.edit.success') + '</span>'
+            : _explorer.editStatus === "error"
+            ? '<span class="mo-ed-status mo-ed-error">❌ ' + escapeAttr(_explorer.editError) + '</span>'
+            : '';
+          bodyHtml += '<div class="mo-ed-form mo-ent-character-form" data-edit-type="char" data-edit-id="' + escapeAttr(rawName) + '">' +
+            '<div class="mo-ed-field mo-ed-field-sm"><label>turn_index</label><input type="number" class="mo-ed-input" data-field="turn_index" value="' + escapeAttr(String(ef.turn_index ?? "")) + '"></div>' +
+            '<div class="mo-ed-field"><label>status_json</label><textarea class="mo-ed-textarea" data-field="status_json" rows="4">' + escapeAttr(ef.status_json || "") + '</textarea></div>' +
+            '<div class="mo-ed-field"><label>relationships_json</label><textarea class="mo-ed-textarea" data-field="relationships_json" rows="4">' + escapeAttr(ef.relationships_json || "") + '</textarea></div>' +
+            '<div class="mo-ed-field"><label>appearance_json</label><textarea class="mo-ed-textarea" data-field="appearance_json" rows="3">' + escapeAttr(ef.appearance_json || "") + '</textarea></div>' +
+            '<div class="mo-ed-field"><label>personality_json</label><textarea class="mo-ed-textarea" data-field="personality_json" rows="3">' + escapeAttr(ef.personality_json || "") + '</textarea></div>' +
+            '<div class="mo-ed-field"><label>speech_style_json</label><textarea class="mo-ed-textarea" data-field="speech_style_json" rows="3">' + escapeAttr(ef.speech_style_json || "") + '</textarea></div>' +
+            '<div class="mo-ed-hint">' + escapeAttr(t("explorer.edit.validJsonHint")) + '</div>' +
+            '<div class="mo-ed-actions">' +
+              '<button class="mo-btn mo-btn-primary mo-ed-save-btn" data-save-type="char" data-save-key="' + escapeAttr(rawName) + '"' +
+                (_explorer.editStatus === "saving" ? ' disabled' : '') + '>' + t('explorer.edit.saveBtn') + '</button>' +
+              '<button class="mo-btn mo-btn-ghost mo-ed-cancel-btn">' + t('explorer.edit.cancelBtn') + '</button>' +
+              statusLine +
+            '</div>' +
+          '</div>';
+        }
+
+        return '<div class="mo-ent-card">' +
+          '<div class="mo-ent-card-header">' + batchCheck + '<span class="mo-ent-name">' + displayName + '</span>' + (c.user_corrected ? '<span class="mo-trust-badge">' + escapeAttr(t('explorer.edit.userCorrected')) + '</span>' : '') + turn + mergeBtn + aliasManageBtn + editCharacterBtn + editSpeechBtn + delBtn + '</div>' +
+          bodyHtml +
+          '</div>';
+      }).join('');
+    }
+    return sectionHtml;
+  }
+
+  // The places.
+  function renderEntityLocations(ent) {
+    let sectionHtml = '';
+    if (ent.locations.length === 0) {
+      sectionHtml = '<div class="mo-note">' + t('explorer.entities.empty') + '</div>';
+    } else {
+      sectionHtml = ent.locations.map(r => {
+        const name = escapeAttr(r.scope_name || r.key || '(이름 없음)');
+        const isEditing = explorerIsEditing("wr", r.id);
+        let note = '';
+        try {
+          const val = typeof r.value_json === 'string' ? JSON.parse(r.value_json) : (r.value_json || null);
+          if (val && typeof val === 'object' && !Array.isArray(val)) {
+            note = Object.entries(val).slice(0, 2).map(([k, v]) =>
+              escapeAttr(k + ': ' + String(v).slice(0, 40))
+            ).join(' | ');
+          } else if (typeof val === 'string') {
+            note = escapeAttr(val.slice(0, 80));
+          }
+        } catch (_) {}
+        const editBtn = !isEditing && r.id != null ? '<button class="mo-ent-speech-btn" data-ent-edit-loc="' + r.id + '" title="' + escapeAttr(t('explorer.btn.editTooltip')) + '">' + escapeAttr(t('explorer.btn.editTooltip')) + '</button>' : '';
+        const delBtn = isEditing ? '' : '<button class="mo-ent-del-btn" data-ent-del-loc="' + r.id + '" title="삭제">🗑️</button>';
+        const batchCheck = renderExplorerBatchDeleteCheckbox('entities', explorerBuildBatchDeleteKey('location', r.id), 'location #' + r.id + ' 선택');
+        const ef = isEditing ? (_explorer.editFields || {}) : {};
+        const editForm = isEditing
+          ? '<div class="mo-ed-form" data-edit-type="wr" data-edit-id="' + r.id + '">' +
+              '<div class="mo-ed-row">' +
+                '<div class="mo-ed-field mo-ed-field-sm"><label>장소 이름</label><input type="text" class="mo-ed-input" data-field="scope_name" value="' + escapeAttr(ef.scope_name || "") + '"></div>' +
+                '<div class="mo-ed-field mo-ed-field-sm"><label>규칙 이름</label><input type="text" class="mo-ed-input" data-field="key" value="' + escapeAttr(ef.key || "") + '"></div>' +
+              '</div>' +
+              '<div class="mo-ed-field"><label>내용</label><textarea class="mo-ed-textarea" data-field="value_json" rows="3">' + escapeAttr(ef.value_json || "") + '</textarea></div>' +
+              '<div class="mo-ed-actions">' +
+                '<button class="mo-btn mo-btn-primary mo-ed-save-btn" data-save-type="wr" data-save-id="' + r.id + '">' + escapeAttr(t('explorer.edit.saveBtn')) + '</button>' +
+                '<button class="mo-btn mo-btn-ghost mo-ed-cancel-btn">' + escapeAttr(t('explorer.edit.cancelBtn')) + '</button>' +
+              '</div>' +
+            '</div>'
+          : '';
+        return '<div class="mo-ent-card">' +
+          '<div class="mo-ent-card-header">' + batchCheck + '<span class="mo-ent-name">' + name + '</span>' +
+          (r.user_corrected ? '<span class="mo-trust-badge">' + escapeAttr(t('explorer.edit.userCorrected')) + '</span>' : '') +
+          '<span class="mo-ent-scope">' + escapeAttr(r.scope || '') + '</span>' + editBtn + delBtn + '</div>' +
+          (note ? '<div class="mo-ent-detail">' + note + '</div>' : '') +
+          editForm +
+          '</div>';
+      }).join('');
+    }
+    return sectionHtml;
+  }
+
+  // The things.
+  function renderEntityItems(ent) {
+    let sectionHtml = '';
+    if (ent.items.length === 0) {
+      sectionHtml = '<div class="mo-note">' + t('explorer.entities.empty') + '</div>';
+    } else {
+      sectionHtml = renderExplorerItemIdentityMergePanel() + ent.items.map(it => {
+        const name = escapeAttr(it.item || '');
+        const isEditing = explorerIsEditing("kg", it.id);
+        const meta = (it.owner ? escapeAttr(it.owner) + ' · ' : '') + escapeAttr(it.predicate || '');
+        const turn = it.source_turn != null ? '<span class="mo-ent-turn">' + t('explorer.entities.turnLabel') + ' ' + it.source_turn + '</span>' : '';
+        const editBtn = it.id != null && !isEditing
+          ? '<button class="mo-ent-speech-btn" data-ent-edit-item="' + it.id + '" title="' + escapeAttr(t('explorer.btn.editTooltip')) + '">' + escapeAttr(t('explorer.btn.editTooltip')) + '</button>'
+          : '';
+        const delBtn = it.id != null && !isEditing
+          ? '<button class="mo-ent-del-btn" data-ent-del-item="' + it.id + '" title="삭제">🗑️</button>'
+          : '';
+        const batchCheck = it.id != null
+          ? renderExplorerBatchDeleteCheckbox('entities', explorerBuildBatchDeleteKey('item', it.id), 'item #' + it.id + ' 선택')
+          : '';
+        const stableID = String(it.stable_entity_id || "");
+        const itemMergeState = ent.itemIdentityMerge || {};
+        const mergeSelected = itemMergeState.sourceIds instanceof Set && itemMergeState.sourceIds.has(stableID);
+        const mergeBtn = stableID
+          ? '<button class="mo-ent-speech-btn" data-ent-item-identity-source="' + escapeAttr(stableID) + '">' + escapeAttr(mergeSelected ? t('explorer.entities.identityMergeSelectedButton') : t('explorer.entities.itemIdentityMergeSelect')) + '</button>'
+          : '';
+        const aliasHtml = Array.isArray(it.aliases) && it.aliases.length > 0
+          ? '<div class="mo-ent-alias">' + escapeAttr(t('explorer.entities.identityAliasesLabel')) + ': ' + it.aliases.map(alias => escapeAttr(alias)).join(', ') + '</div>'
+          : '';
+        const ef = isEditing ? (_explorer.editFields || {}) : {};
+        const editForm = isEditing
+          ? '<div class="mo-ed-form" data-edit-type="kg" data-edit-id="' + it.id + '">' +
+              '<div class="mo-ed-row">' +
+                '<div class="mo-ed-field mo-ed-field-sm"><label>물품 이름</label><input type="text" class="mo-ed-input" data-field="object" value="' + escapeAttr(ef.object || "") + '"></div>' +
+                '<div class="mo-ed-field mo-ed-field-sm"><label>소유자</label><input type="text" class="mo-ed-input" data-field="subject" value="' + escapeAttr(ef.subject || "") + '"></div>' +
+                '<div class="mo-ed-field mo-ed-field-sm"><label>관계</label><input type="text" class="mo-ed-input" data-field="predicate" value="' + escapeAttr(ef.predicate || "") + '"></div>' +
+              '</div>' +
+              '<div class="mo-ed-actions">' +
+                '<button class="mo-btn mo-btn-primary mo-ed-save-btn" data-save-type="kg" data-save-id="' + it.id + '">' + escapeAttr(t('explorer.edit.saveBtn')) + '</button>' +
+                '<button class="mo-btn mo-btn-ghost mo-ed-cancel-btn">' + escapeAttr(t('explorer.edit.cancelBtn')) + '</button>' +
+              '</div>' +
+            '</div>'
+          : '';
+        return '<div class="mo-ent-card">' +
+          '<div class="mo-ent-card-header">' + batchCheck + '<span class="mo-ent-name">' + name + '</span>' + turn + editBtn + delBtn + '</div>' +
+          '<div class="mo-ent-detail">' + meta + '</div>' + aliasHtml + mergeBtn +
+          editForm +
+          '</div>';
+      }).join('');
+    }
+    return sectionHtml;
+  }
+
+  // The memories, grouped by turn.
+  function renderEntityMemories(ent) {
+    let sectionHtml = '';
+    const bundles = Array.isArray(ent.memoryBundles) ? ent.memoryBundles : [];
+    const selectedBundle = explorerSelectedEntityMemoryBundle();
+    if (!(ent.forceMergeKeys instanceof Set)) ent.forceMergeKeys = new Set();
+    const bundleList = bundles.length
+      ? bundles.map((bundle) => {
+          const key = explorerEntityMemoryBundleKey(bundle);
+          const active = key === ent.selectedMemoryBundleKey;
+          if (active) ent.forceMergeKeys.delete(key);
+          const mergeSelected = ent.forceMergeKeys.has(key);
+          const name = bundle.owner_entity_name || bundle.owner_entity_key || "";
+          const count = Number(bundle.memory_count || 0);
+          const latest = String(bundle.latest_memory_text || "");
+          const mergeButton = active ? '' :
+            '<button type="button" class="mo-btn" data-ent-force-merge-toggle="' + escapeAttr(key) + '" style="margin-top:6px;padding:4px 8px">' +
+              escapeAttr(mergeSelected ? t('explorer.entities.forceMergeSelected') : t('explorer.entities.forceMergeSelect')) +
+            '</button>';
+          return '<div class="mo-ent-card" style="padding:6px;margin:0 0 8px 0;background:rgba(15,23,42,0.22)">' +
+            '<button type="button" class="mo-dash-row" data-ent-memory-bundle-key="' + escapeAttr(key) + '" style="width:100%;text-align:left;align-items:flex-start;border:' + (active ? '1px solid var(--mo-accent)' : '1px solid transparent') + ';border-radius:8px;padding:8px;background:' + (active ? 'rgba(59,130,246,0.12)' : 'transparent') + '">' +
+              '<span class="mo-dot ' + (active ? 'mo-dot-ok' : 'mo-dot-unknown') + '"></span>' +
+              '<span class="mo-dash-label">' + escapeAttr(formatDisplayEntityLabel(name)) + '</span>' +
+              '<span class="mo-dash-value">' +
+                '<b>' + escapeAttr(String(bundle.owner_entity_key || "")) + '</b> <span class="mo-note">' + escapeAttr(String(count)) + ' ' + escapeAttr(t('explorer.entities.memoryCount')) + '</span><br>' +
+                '<span class="mo-note">' + escapeAttr(String(bundle.owner_entity_role || "")) + ' · ' + escapeAttr(String(bundle.owner_visibility || "")) + ' · ' + escapeAttr(String(bundle.default_prepare_lane || "")) + '</span><br>' +
+                '<span>' + escapeAttr(truncPreview(latest, 120)) + '</span>' +
+              '</span>' +
+            '</button>' +
+            mergeButton +
+          '</div>';
+        }).join('')
+      : '<div class="mo-note">' + t('explorer.entities.memoryBundlesEmpty') + '</div>';
+    const selectedHeader = selectedBundle
+      ? '<div class="mo-section">' + escapeAttr(formatDisplayEntityLabel(selectedBundle.owner_entity_name || selectedBundle.owner_entity_key || "")) + '</div>' +
+        '<div class="mo-section-desc">' +
+          escapeAttr(String(selectedBundle.owner_entity_role || "")) + ' · ' +
+          escapeAttr(t('explorer.entities.visibility')) + ': ' + escapeAttr(String(selectedBundle.owner_visibility || "")) + ' · ' +
+          escapeAttr(t('explorer.entities.revealPolicy')) + ': ' + escapeAttr(String(selectedBundle.default_reveal_policy || "")) +
+        '</div>'
+      : '<div class="mo-section">' + escapeAttr(t('explorer.entities.memoryBrowserTitle')) + '</div>';
+    let memoryRows = '';
+    if (ent.memoryLoading) {
+      memoryRows = '<div class="mo-note">⏳ ' + t('explorer.entities.loading') + '</div>';
+    } else if (ent.memoryError) {
+      memoryRows = '<div class="mo-note">❌ ' + escapeAttr(ent.memoryError) + '</div>';
+    } else if (!Array.isArray(ent.memoryItems) || ent.memoryItems.length === 0) {
+      memoryRows = '<div class="mo-note">' + t('explorer.entities.memoryItemsEmpty') + '</div>';
+    } else {
+      const optionHtml = (value, label, current) => '<option value="' + escapeAttr(value) + '"' + (String(current || "") === value ? ' selected' : '') + '>' + escapeAttr(label) + '</option>';
+      memoryRows = ent.memoryItems.map((memory) => {
+        const memoryId = Number(memory.id || 0);
+        const isEditing = explorerIsEditing("entity_memory", memoryId);
+        const text = String(memory.memory_text || "");
+        const evidence = String(memory.evidence_excerpt || "");
+        const turn = memory.source_turn_index != null ? '<span class="mo-ent-turn">' + escapeAttr(t('explorer.entities.turnLabel')) + ' ' + escapeAttr(String(memory.source_turn_index)) + '</span>' : '';
+        const secret = memory.secret_guard ? '<span class="mo-tl-badge">' + escapeAttr(t('explorer.entities.secretGuard')) + '</span>' : '';
+        if (isEditing) {
+          const ef = _explorer.editFields || {};
+          const statusHtml = _explorer.editStatus === "saving"
+            ? '<span class="mo-ed-status mo-ed-saving">' + escapeAttr(t('explorer.edit.saving')) + '</span>'
+            : _explorer.editStatus === "success"
+            ? '<span class="mo-ed-status mo-ed-success">' + escapeAttr(t('explorer.edit.success')) + '</span>'
+            : _explorer.editStatus === "error"
+            ? '<span class="mo-ed-status mo-ed-error">❌ ' + escapeAttr(_explorer.editError) + '</span>'
+            : '';
+          return '<div class="mo-ent-card">' +
+            '<div class="mo-ent-card-header">' +
+              '<span class="mo-ent-name">' + escapeAttr(t('explorer.entities.memoryEditTitle')) + ' #' + escapeAttr(String(memoryId)) + '</span>' +
+              turn +
+            '</div>' +
+            '<div class="mo-ed-form" data-edit-type="entity_memory" data-edit-id="' + escapeAttr(String(memoryId)) + '">' +
+              '<div class="mo-ed-row">' +
+                '<div class="mo-ed-field mo-ed-field-sm"><label>기억 소유자 이름</label><input type="text" class="mo-ed-input" data-field="owner_entity_name" value="' + escapeAttr(ef.owner_entity_name || "") + '"></div>' +
+                '<div class="mo-ed-field mo-ed-field-sm"><label>소유자 식별값</label><input type="text" class="mo-ed-input" data-field="owner_entity_key" value="' + escapeAttr(ef.owner_entity_key || "") + '" readonly></div>' +
+                '<div class="mo-ed-field mo-ed-field-sm"><label>' + escapeAttr(t('explorer.entities.ownerRole')) + '</label><select class="mo-ed-input mo-ed-select" data-field="owner_entity_role">' +
+                  optionHtml("protagonist", t('explorer.entities.roleProtagonist'), ef.owner_entity_role) +
+                  optionHtml("npc", t('explorer.entities.roleNpc'), ef.owner_entity_role) +
+                '</select></div>' +
+              '</div>' +
+              '<div class="mo-ed-row">' +
+                '<div class="mo-ed-field mo-ed-field-sm"><label>' + escapeAttr(t('explorer.entities.visibility')) + '</label><select class="mo-ed-input mo-ed-select" data-field="owner_visibility">' +
+                  optionHtml("player_known", t('explorer.entities.visibilityPlayerKnown'), ef.owner_visibility) +
+                  optionHtml("owner_private", t('explorer.entities.visibilityOwnerPrivate'), ef.owner_visibility) +
+                  optionHtml("narrator_private", t('explorer.entities.visibilityNarratorPrivate'), ef.owner_visibility) +
+                  optionHtml("admin_only", t('explorer.entities.visibilityAdminOnly'), ef.owner_visibility) +
+                '</select></div>' +
+                '<div class="mo-ed-field mo-ed-field-sm"><label>' + escapeAttr(t('explorer.entities.revealPolicy')) + '</label><select class="mo-ed-input mo-ed-select" data-field="target_reveal_policy">' +
+                  optionHtml("requires_explicit_attachment", t('explorer.entities.revealRequiresAttachment'), ef.target_reveal_policy) +
+                  optionHtml("owner_private_until_revealed", t('explorer.entities.revealOwnerPrivateUntilRevealed'), ef.target_reveal_policy) +
+                  optionHtml("explicit_user_reveal_required", t('explorer.entities.revealExplicitUserRequired'), ef.target_reveal_policy) +
+                  optionHtml("current_session_confirmation_required", t('explorer.entities.revealCurrentSessionConfirm'), ef.target_reveal_policy) +
+                '</select></div>' +
+                '<div class="mo-ed-field mo-ed-field-sm"><label>secret_guard</label><select class="mo-ed-input mo-ed-select" data-field="secret_guard">' +
+                  optionHtml("false", "false", ef.secret_guard) +
+                  optionHtml("true", "true", ef.secret_guard) +
+                '</select></div>' +
+              '</div>' +
+              '<div class="mo-ed-field"><label>memory_text</label><textarea class="mo-ed-textarea" data-field="memory_text" rows="4">' + escapeAttr(ef.memory_text || "") + '</textarea></div>' +
+              '<div class="mo-ed-field"><label>evidence_excerpt</label><textarea class="mo-ed-textarea" data-field="evidence_excerpt" rows="2">' + escapeAttr(ef.evidence_excerpt || "") + '</textarea></div>' +
+              '<div class="mo-ed-row">' +
+                '<div class="mo-ed-field mo-ed-field-sm"><label>importance_10</label><input type="number" class="mo-ed-input" data-field="importance_10" step="0.1" min="0" max="10" value="' + escapeAttr(String(ef.importance_10 ?? "")) + '"></div>' +
+                '<div class="mo-ed-field mo-ed-field-sm"><label>emotional_weight</label><input type="number" class="mo-ed-input" data-field="emotional_weight" step="0.01" min="0" max="1" value="' + escapeAttr(String(ef.emotional_weight ?? "")) + '"></div>' +
+                '<div class="mo-ed-field mo-ed-field-sm"><label>portability</label><input type="text" class="mo-ed-input" data-field="portability" value="' + escapeAttr(ef.portability || "") + '"></div>' +
+              '</div>' +
+              '<div class="mo-ed-field"><label>tags_json</label><textarea class="mo-ed-textarea" data-field="tags_json" rows="2">' + escapeAttr(ef.tags_json || "[]") + '</textarea></div>' +
+              '<div class="mo-ed-actions">' +
+                '<button class="mo-btn mo-btn-primary mo-ed-save-btn" data-save-type="entity_memory" data-save-id="' + escapeAttr(String(memoryId)) + '"' + (_explorer.editStatus === "saving" ? ' disabled' : '') + '>' + escapeAttr(t('explorer.edit.saveBtn')) + '</button>' +
+                '<button class="mo-btn mo-btn-ghost mo-ed-cancel-btn">' + escapeAttr(t('explorer.edit.cancelBtn')) + '</button>' +
+                statusHtml +
+              '</div>' +
+            '</div>' +
+          '</div>';
+        }
+        return '<div class="mo-ent-card">' +
+          '<div class="mo-ent-card-header">' +
+            '<span class="mo-ent-name">' + escapeAttr(formatDisplayEntityLabel(memory.owner_entity_name || memory.persona_entity_name || memory.owner_entity_key || "")) + ' · #' + escapeAttr(String(memory.id || "")) + '</span>' +
+            turn +
+            '<span class="mo-tl-badge">' + escapeAttr(String(memory.importance_10 ?? "")) + '/10</span>' +
+            secret +
+            '<button type="button" class="mo-btn mo-btn-ghost mo-ed-edit-btn" data-edit-type="entity_memory" data-edit-id="' + escapeAttr(String(memoryId)) + '" style="padding:3px 8px">' + escapeAttr(t('explorer.btn.editTooltip')) + '</button>' +
+            '<button type="button" class="mo-btn mo-btn-danger" data-ent-memory-delete-id="' + escapeAttr(String(memoryId)) + '" style="padding:3px 8px">' + escapeAttr(t('explorer.entities.memoryDelete')) + '</button>' +
+          '</div>' +
+          '<div class="mo-ent-detail">' + escapeAttr(text) + '</div>' +
+          (evidence ? '<div class="mo-ent-detail mo-note">' + escapeAttr(t('explorer.entities.evidence')) + ': ' + escapeAttr(evidence) + '</div>' : '') +
+          '<div class="mo-ent-rel">' +
+            escapeAttr(t('explorer.entities.visibility')) + ': ' + escapeAttr(String(memory.owner_visibility || "")) +
+            ' · ' + escapeAttr(t('explorer.entities.revealPolicy')) + ': ' + escapeAttr(String(memory.target_reveal_policy || "")) +
+            ' · ' + escapeAttr(String(memory.portability || "")) +
+          '</div>' +
+        '</div>';
+      }).join('');
+    }
+    sectionHtml = '<div class="mo-settings-card">' +
+      '<div class="mo-section">' + escapeAttr(t('explorer.entities.memoryBrowserTitle')) + '</div>' +
+      '<div class="mo-section-desc">' + escapeAttr(t('explorer.entities.memoryBrowserDesc')) + '</div>' +
+      '<div class="mo-entity-memory-tools-grid">' +
+        renderExplorerEntityAliasRepairPanel() +
+        renderExplorerEntityForceMergePanel(selectedBundle) +
+      '</div>' +
+      '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;align-items:start">' +
+        '<div>' + bundleList + '</div>' +
+        '<div>' + selectedHeader + memoryRows + '</div>' +
+      '</div>' +
+    '</div>';
+    return sectionHtml;
+  }
+
   // ── Entities tab: render ────────────────────────────────────────────────────
   function renderExplorerEntities() {
     const ent = _explorer.entities;
@@ -39497,409 +39962,13 @@
       '</div>';
     const batchToolbar = renderExplorerBatchDeleteToolbar('entities');
 
-    // ── 인물 ──
-    let sectionHtml = '';
-    if (activeSubTab === "characters") {
-      if (ent.characters.length === 0) {
-        sectionHtml = '<div class="mo-note">' + t('explorer.entities.empty') + '</div>';
-      } else {
-        sectionHtml = renderExplorerCharacterIdentityMergePanel() + ent.characters.map(c => {
-          const rawName = String(c.character_name || '');
-          const displayName = escapeAttr(formatDisplayEntityLabel(rawName));
-          const turn = c.turn_index != null ? '<span class="mo-ent-turn">' + t('explorer.entities.turnLabel') + ' ' + c.turn_index + '</span>' : '';
-          const isEditingCharacter = explorerIsEditing("char", rawName);
-          const isEditingSpeech = explorerIsEditing("char_speech", rawName);
-
-          let aliasHtml = '';
-          if (Array.isArray(c.aliases) && c.aliases.length > 0) {
-            aliasHtml = '<div class="mo-ent-alias">' + escapeAttr(t('explorer.entities.identityAliasesLabel')) + ': ' + c.aliases.map(a => escapeAttr(sanitizePlayerTokenForDisplayText(a))).join(', ') + '</div>';
-          }
-
-          let statusHtml = '';
-          try {
-            const st = typeof c.status_json === 'string' ? JSON.parse(c.status_json) : (c.status_json || null);
-            if (st && typeof st === 'object') {
-              const lines = Object.entries(st).slice(0, 4).map(([k, v]) =>
-                '<span class="mo-ent-kv"><b>' + escapeAttr(k) + '</b>: ' + escapeAttr(String(v).slice(0, 40)) + '</span>'
-              ).join(' ');
-              if (lines) statusHtml = '<div class="mo-ent-detail">' + lines + '</div>';
-            }
-          } catch (_) {}
-
-          let relHtml = '';
-          try {
-            const rels = typeof c.relationships_json === 'string' ? JSON.parse(c.relationships_json) : (c.relationships_json || null);
-            if (Array.isArray(rels) && rels.length > 0) {
-              const relLines = rels.slice(0, 3).map(r =>
-                escapeAttr(formatDisplayEntityLabel(r.target || '') + ': ' + (r.sentiment || r.affection || ''))
-              ).join(' | ');
-              relHtml = '<div class="mo-ent-rel">🔗 ' + relLines + '</div>';
-            }
-          } catch (_) {}
-
-          let speech = {};
-          try {
-            speech = typeof c.speech_style_json === "string"
-              ? JSON.parse(c.speech_style_json)
-              : (c.speech_style_json || {});
-          } catch (_) { speech = {}; }
-          let speechHtml = '';
-          const typedVoice = speech && (speech.contract_version === "voice_behavior_projection.v1" || Array.isArray(speech.principles));
-          if (typedVoice && Array.isArray(speech.principles) && speech.principles.length > 0) {
-            const principleRows = speech.principles.map((principle) => {
-              if (!principle || typeof principle !== "object") return '';
-              const titleParts = [];
-              if (principle.principle_key) titleParts.push(String(principle.principle_key));
-              if (principle.trait_domain) titleParts.push('[' + String(principle.trait_domain) + ']');
-              const detailParts = [];
-              const contextKeys = Array.isArray(principle.contexts)
-                ? principle.contexts.map(v => v && (v.context_key || v.context_expression)).filter(Boolean)
-                : [];
-              const counterpartKeys = Array.isArray(principle.counterparts)
-                ? principle.counterparts.map(v => v && (v.counterpart_label || v.counterpart_expression)).filter(Boolean)
-                : [];
-              const modulationKeys = Array.isArray(principle.state_modulations)
-                ? principle.state_modulations.map(v => v && (v.state_modulation_key || v.state_modulation_expression)).filter(Boolean)
-                : [];
-              if (contextKeys.length) detailParts.push(t('explorer.entities.voiceContext') + ': ' + contextKeys.join(', '));
-              if (counterpartKeys.length) detailParts.push(t('explorer.entities.voiceCounterpart') + ': ' + counterpartKeys.join(', '));
-              if (modulationKeys.length) detailParts.push(t('explorer.entities.voiceModulation') + ': ' + modulationKeys.join(', '));
-              if (Array.isArray(principle.counterevidence_refs) && principle.counterevidence_refs.length) detailParts.push('counterevidence');
-              if (Array.isArray(principle.exception_refs) && principle.exception_refs.length) detailParts.push('exception');
-              return '<div class="mo-ent-detail"><b>' + escapeAttr(titleParts.join(' ')) + '</b>' +
-                (detailParts.length ? '<br><span class="mo-note">' + escapeAttr(detailParts.join(' | ')) + '</span>' : '') + '</div>';
-            }).filter(Boolean).join('');
-            if (principleRows) {
-              speechHtml = '<div class="mo-ent-speech"><b>' + escapeAttr(t('explorer.entities.voicePrinciples')) + '</b>' + principleRows + '</div>';
-            }
-          }
-          const manualSpeech = speech && speech.manual_overrides && typeof speech.manual_overrides === "object"
-            ? speech.manual_overrides
-            : speech;
-          if (manualSpeech && typeof manualSpeech === "object" && (manualSpeech.default_tone || manualSpeech.honorific_style || manualSpeech.speech_notes)) {
-            const speechParts = [];
-            if (manualSpeech.default_tone) speechParts.push("tone: " + manualSpeech.default_tone);
-            if (manualSpeech.honorific_style) speechParts.push("honorific: " + manualSpeech.honorific_style);
-            if (manualSpeech.speech_notes) speechParts.push("notes: " + manualSpeech.speech_notes);
-            speechHtml += '<div class="mo-ent-speech"><b>' + escapeAttr(typedVoice ? t('explorer.entities.voiceManual') : t('explorer.entities.voicePrinciples')) + '</b> ' + escapeAttr(speechParts.join(' | ')) + '</div>';
-          }
-
-          const editingAnyCharacterField = isEditingCharacter || isEditingSpeech;
-          const editCharacterBtn = editingAnyCharacterField ? '' : '<button class="mo-ent-speech-btn" data-ent-char-edit="' + escapeAttr(rawName) + '" title="' + escapeAttr(t('explorer.btn.editTooltip')) + '">' + escapeAttr(t('explorer.btn.editTooltip')) + '</button>';
-          const editSpeechBtn = editingAnyCharacterField ? '' : '<button class="mo-ent-speech-btn" data-ent-speech-edit="' + escapeAttr(rawName) + '" title="말투 편집">✎ 말투</button>';
-          const delBtn = editingAnyCharacterField ? '' : '<button class="mo-ent-del-btn" data-ent-del-char="' + escapeAttr(rawName) + '" title="삭제">🗑️</button>';
-          const stableID = String(c.stable_entity_id || "");
-          const mergeState = ent.identityMerge || {};
-          const mergeSelected = mergeState.sourceIds instanceof Set && mergeState.sourceIds.has(stableID);
-          const mergeBtn = !editingAnyCharacterField && stableID
-            ? '<button class="mo-ent-speech-btn" data-ent-identity-source="' + escapeAttr(stableID) + '">' + escapeAttr(mergeSelected ? t('explorer.entities.identityMergeSelectedButton') : t('explorer.entities.identityMergeSelect')) + '</button>'
-            : '';
-          const aliasManageBtn = !editingAnyCharacterField && stableID
-            ? '<button class="mo-ent-speech-btn" data-ent-identity-manage="' + escapeAttr(stableID) + '">' + escapeAttr(t('explorer.entities.identityAliasManage')) + '</button>'
-            : '';
-          const batchCheck = renderExplorerBatchDeleteCheckbox('entities', explorerBuildBatchDeleteKey('character', rawName), 'character ' + rawName + ' 선택');
-          let bodyHtml = aliasHtml +
-            (statusHtml || '<div class="mo-ent-detail mo-ent-empty">' + t('explorer.entities.noStatus') + '</div>') +
-            relHtml +
-            speechHtml;
-          if (isEditingSpeech) {
-            const ef = _explorer.editFields || {};
-            const statusLine = _explorer.editStatus === "saving"
-              ? '<span class="mo-ed-status mo-ed-saving">' + t('explorer.edit.saving') + '</span>'
-              : _explorer.editStatus === "success"
-              ? '<span class="mo-ed-status mo-ed-success">' + t('explorer.edit.success') + '</span>'
-              : _explorer.editStatus === "error"
-              ? '<span class="mo-ed-status mo-ed-error">❌ ' + escapeAttr(_explorer.editError) + '</span>'
-              : '';
-            bodyHtml += '<div class="mo-ed-form mo-ent-speech-form" data-edit-type="char_speech" data-edit-id="' + escapeAttr(rawName) + '">' +
-              '<div class="mo-ed-row">' +
-                '<div class="mo-ed-field mo-ed-field-sm"><label>default_tone</label><input class="mo-ed-input" data-field="default_tone" value="' + escapeAttr(ef.default_tone || "") + '"></div>' +
-                '<div class="mo-ed-field mo-ed-field-sm"><label>honorific_style</label><input class="mo-ed-input" data-field="honorific_style" value="' + escapeAttr(ef.honorific_style || "") + '"></div>' +
-              '</div>' +
-              '<div class="mo-ed-field"><label>speech_notes</label><textarea class="mo-ed-textarea" data-field="speech_notes" rows="2">' + escapeAttr(ef.speech_notes || "") + '</textarea></div>' +
-              '<div class="mo-ed-actions">' +
-                '<button class="mo-btn mo-btn-primary mo-ed-save-btn" data-save-type="char_speech" data-save-key="' + escapeAttr(rawName) + '"' +
-                  (_explorer.editStatus === "saving" ? ' disabled' : '') + '>' + t('explorer.edit.saveBtn') + '</button>' +
-                '<button class="mo-btn mo-btn-ghost mo-ed-cancel-btn">' + t('explorer.edit.cancelBtn') + '</button>' +
-                statusLine +
-              '</div>' +
-            '</div>';
-          } else if (isEditingCharacter) {
-            const ef = _explorer.editFields || {};
-            const statusLine = _explorer.editStatus === "saving"
-              ? '<span class="mo-ed-status mo-ed-saving">' + t('explorer.edit.saving') + '</span>'
-              : _explorer.editStatus === "success"
-              ? '<span class="mo-ed-status mo-ed-success">' + t('explorer.edit.success') + '</span>'
-              : _explorer.editStatus === "error"
-              ? '<span class="mo-ed-status mo-ed-error">❌ ' + escapeAttr(_explorer.editError) + '</span>'
-              : '';
-            bodyHtml += '<div class="mo-ed-form mo-ent-character-form" data-edit-type="char" data-edit-id="' + escapeAttr(rawName) + '">' +
-              '<div class="mo-ed-field mo-ed-field-sm"><label>turn_index</label><input type="number" class="mo-ed-input" data-field="turn_index" value="' + escapeAttr(String(ef.turn_index ?? "")) + '"></div>' +
-              '<div class="mo-ed-field"><label>status_json</label><textarea class="mo-ed-textarea" data-field="status_json" rows="4">' + escapeAttr(ef.status_json || "") + '</textarea></div>' +
-              '<div class="mo-ed-field"><label>relationships_json</label><textarea class="mo-ed-textarea" data-field="relationships_json" rows="4">' + escapeAttr(ef.relationships_json || "") + '</textarea></div>' +
-              '<div class="mo-ed-field"><label>appearance_json</label><textarea class="mo-ed-textarea" data-field="appearance_json" rows="3">' + escapeAttr(ef.appearance_json || "") + '</textarea></div>' +
-              '<div class="mo-ed-field"><label>personality_json</label><textarea class="mo-ed-textarea" data-field="personality_json" rows="3">' + escapeAttr(ef.personality_json || "") + '</textarea></div>' +
-              '<div class="mo-ed-field"><label>speech_style_json</label><textarea class="mo-ed-textarea" data-field="speech_style_json" rows="3">' + escapeAttr(ef.speech_style_json || "") + '</textarea></div>' +
-              '<div class="mo-ed-hint">' + escapeAttr(t("explorer.edit.validJsonHint")) + '</div>' +
-              '<div class="mo-ed-actions">' +
-                '<button class="mo-btn mo-btn-primary mo-ed-save-btn" data-save-type="char" data-save-key="' + escapeAttr(rawName) + '"' +
-                  (_explorer.editStatus === "saving" ? ' disabled' : '') + '>' + t('explorer.edit.saveBtn') + '</button>' +
-                '<button class="mo-btn mo-btn-ghost mo-ed-cancel-btn">' + t('explorer.edit.cancelBtn') + '</button>' +
-                statusLine +
-              '</div>' +
-            '</div>';
-          }
-
-          return '<div class="mo-ent-card">' +
-            '<div class="mo-ent-card-header">' + batchCheck + '<span class="mo-ent-name">' + displayName + '</span>' + (c.user_corrected ? '<span class="mo-trust-badge">' + escapeAttr(t('explorer.edit.userCorrected')) + '</span>' : '') + turn + mergeBtn + aliasManageBtn + editCharacterBtn + editSpeechBtn + delBtn + '</div>' +
-            bodyHtml +
-            '</div>';
-        }).join('');
-      }
-    }
-
-    // ── 장소 ──
-    if (activeSubTab === "locations") {
-      if (ent.locations.length === 0) {
-        sectionHtml = '<div class="mo-note">' + t('explorer.entities.empty') + '</div>';
-      } else {
-        sectionHtml = ent.locations.map(r => {
-          const name = escapeAttr(r.scope_name || r.key || '(이름 없음)');
-          const isEditing = explorerIsEditing("wr", r.id);
-          let note = '';
-          try {
-            const val = typeof r.value_json === 'string' ? JSON.parse(r.value_json) : (r.value_json || null);
-            if (val && typeof val === 'object' && !Array.isArray(val)) {
-              note = Object.entries(val).slice(0, 2).map(([k, v]) =>
-                escapeAttr(k + ': ' + String(v).slice(0, 40))
-              ).join(' | ');
-            } else if (typeof val === 'string') {
-              note = escapeAttr(val.slice(0, 80));
-            }
-          } catch (_) {}
-          const editBtn = !isEditing && r.id != null ? '<button class="mo-ent-speech-btn" data-ent-edit-loc="' + r.id + '" title="' + escapeAttr(t('explorer.btn.editTooltip')) + '">' + escapeAttr(t('explorer.btn.editTooltip')) + '</button>' : '';
-          const delBtn = isEditing ? '' : '<button class="mo-ent-del-btn" data-ent-del-loc="' + r.id + '" title="삭제">🗑️</button>';
-          const batchCheck = renderExplorerBatchDeleteCheckbox('entities', explorerBuildBatchDeleteKey('location', r.id), 'location #' + r.id + ' 선택');
-          const ef = isEditing ? (_explorer.editFields || {}) : {};
-          const editForm = isEditing
-            ? '<div class="mo-ed-form" data-edit-type="wr" data-edit-id="' + r.id + '">' +
-                '<div class="mo-ed-row">' +
-                  '<div class="mo-ed-field mo-ed-field-sm"><label>장소 이름</label><input type="text" class="mo-ed-input" data-field="scope_name" value="' + escapeAttr(ef.scope_name || "") + '"></div>' +
-                  '<div class="mo-ed-field mo-ed-field-sm"><label>규칙 이름</label><input type="text" class="mo-ed-input" data-field="key" value="' + escapeAttr(ef.key || "") + '"></div>' +
-                '</div>' +
-                '<div class="mo-ed-field"><label>내용</label><textarea class="mo-ed-textarea" data-field="value_json" rows="3">' + escapeAttr(ef.value_json || "") + '</textarea></div>' +
-                '<div class="mo-ed-actions">' +
-                  '<button class="mo-btn mo-btn-primary mo-ed-save-btn" data-save-type="wr" data-save-id="' + r.id + '">' + escapeAttr(t('explorer.edit.saveBtn')) + '</button>' +
-                  '<button class="mo-btn mo-btn-ghost mo-ed-cancel-btn">' + escapeAttr(t('explorer.edit.cancelBtn')) + '</button>' +
-                '</div>' +
-              '</div>'
-            : '';
-          return '<div class="mo-ent-card">' +
-            '<div class="mo-ent-card-header">' + batchCheck + '<span class="mo-ent-name">' + name + '</span>' +
-            (r.user_corrected ? '<span class="mo-trust-badge">' + escapeAttr(t('explorer.edit.userCorrected')) + '</span>' : '') +
-            '<span class="mo-ent-scope">' + escapeAttr(r.scope || '') + '</span>' + editBtn + delBtn + '</div>' +
-            (note ? '<div class="mo-ent-detail">' + note + '</div>' : '') +
-            editForm +
-            '</div>';
-        }).join('');
-      }
-    }
-
-    // ── 물품 ──
-    if (activeSubTab === "items") {
-      if (ent.items.length === 0) {
-        sectionHtml = '<div class="mo-note">' + t('explorer.entities.empty') + '</div>';
-      } else {
-        sectionHtml = renderExplorerItemIdentityMergePanel() + ent.items.map(it => {
-          const name = escapeAttr(it.item || '');
-          const isEditing = explorerIsEditing("kg", it.id);
-          const meta = (it.owner ? escapeAttr(it.owner) + ' · ' : '') + escapeAttr(it.predicate || '');
-          const turn = it.source_turn != null ? '<span class="mo-ent-turn">' + t('explorer.entities.turnLabel') + ' ' + it.source_turn + '</span>' : '';
-          const editBtn = it.id != null && !isEditing
-            ? '<button class="mo-ent-speech-btn" data-ent-edit-item="' + it.id + '" title="' + escapeAttr(t('explorer.btn.editTooltip')) + '">' + escapeAttr(t('explorer.btn.editTooltip')) + '</button>'
-            : '';
-          const delBtn = it.id != null && !isEditing
-            ? '<button class="mo-ent-del-btn" data-ent-del-item="' + it.id + '" title="삭제">🗑️</button>'
-            : '';
-          const batchCheck = it.id != null
-            ? renderExplorerBatchDeleteCheckbox('entities', explorerBuildBatchDeleteKey('item', it.id), 'item #' + it.id + ' 선택')
-            : '';
-          const stableID = String(it.stable_entity_id || "");
-          const itemMergeState = ent.itemIdentityMerge || {};
-          const mergeSelected = itemMergeState.sourceIds instanceof Set && itemMergeState.sourceIds.has(stableID);
-          const mergeBtn = stableID
-            ? '<button class="mo-ent-speech-btn" data-ent-item-identity-source="' + escapeAttr(stableID) + '">' + escapeAttr(mergeSelected ? t('explorer.entities.identityMergeSelectedButton') : t('explorer.entities.itemIdentityMergeSelect')) + '</button>'
-            : '';
-          const aliasHtml = Array.isArray(it.aliases) && it.aliases.length > 0
-            ? '<div class="mo-ent-alias">' + escapeAttr(t('explorer.entities.identityAliasesLabel')) + ': ' + it.aliases.map(alias => escapeAttr(alias)).join(', ') + '</div>'
-            : '';
-          const ef = isEditing ? (_explorer.editFields || {}) : {};
-          const editForm = isEditing
-            ? '<div class="mo-ed-form" data-edit-type="kg" data-edit-id="' + it.id + '">' +
-                '<div class="mo-ed-row">' +
-                  '<div class="mo-ed-field mo-ed-field-sm"><label>물품 이름</label><input type="text" class="mo-ed-input" data-field="object" value="' + escapeAttr(ef.object || "") + '"></div>' +
-                  '<div class="mo-ed-field mo-ed-field-sm"><label>소유자</label><input type="text" class="mo-ed-input" data-field="subject" value="' + escapeAttr(ef.subject || "") + '"></div>' +
-                  '<div class="mo-ed-field mo-ed-field-sm"><label>관계</label><input type="text" class="mo-ed-input" data-field="predicate" value="' + escapeAttr(ef.predicate || "") + '"></div>' +
-                '</div>' +
-                '<div class="mo-ed-actions">' +
-                  '<button class="mo-btn mo-btn-primary mo-ed-save-btn" data-save-type="kg" data-save-id="' + it.id + '">' + escapeAttr(t('explorer.edit.saveBtn')) + '</button>' +
-                  '<button class="mo-btn mo-btn-ghost mo-ed-cancel-btn">' + escapeAttr(t('explorer.edit.cancelBtn')) + '</button>' +
-                '</div>' +
-              '</div>'
-            : '';
-          return '<div class="mo-ent-card">' +
-            '<div class="mo-ent-card-header">' + batchCheck + '<span class="mo-ent-name">' + name + '</span>' + turn + editBtn + delBtn + '</div>' +
-            '<div class="mo-ent-detail">' + meta + '</div>' + aliasHtml + mergeBtn +
-            editForm +
-            '</div>';
-        }).join('');
-      }
-    }
-
-    if (activeSubTab === "memories") {
-      const bundles = Array.isArray(ent.memoryBundles) ? ent.memoryBundles : [];
-      const selectedBundle = explorerSelectedEntityMemoryBundle();
-      if (!(ent.forceMergeKeys instanceof Set)) ent.forceMergeKeys = new Set();
-      const bundleList = bundles.length
-        ? bundles.map((bundle) => {
-            const key = explorerEntityMemoryBundleKey(bundle);
-            const active = key === ent.selectedMemoryBundleKey;
-            if (active) ent.forceMergeKeys.delete(key);
-            const mergeSelected = ent.forceMergeKeys.has(key);
-            const name = bundle.owner_entity_name || bundle.owner_entity_key || "";
-            const count = Number(bundle.memory_count || 0);
-            const latest = String(bundle.latest_memory_text || "");
-            const mergeButton = active ? '' :
-              '<button type="button" class="mo-btn" data-ent-force-merge-toggle="' + escapeAttr(key) + '" style="margin-top:6px;padding:4px 8px">' +
-                escapeAttr(mergeSelected ? t('explorer.entities.forceMergeSelected') : t('explorer.entities.forceMergeSelect')) +
-              '</button>';
-            return '<div class="mo-ent-card" style="padding:6px;margin:0 0 8px 0;background:rgba(15,23,42,0.22)">' +
-              '<button type="button" class="mo-dash-row" data-ent-memory-bundle-key="' + escapeAttr(key) + '" style="width:100%;text-align:left;align-items:flex-start;border:' + (active ? '1px solid var(--mo-accent)' : '1px solid transparent') + ';border-radius:8px;padding:8px;background:' + (active ? 'rgba(59,130,246,0.12)' : 'transparent') + '">' +
-                '<span class="mo-dot ' + (active ? 'mo-dot-ok' : 'mo-dot-unknown') + '"></span>' +
-                '<span class="mo-dash-label">' + escapeAttr(formatDisplayEntityLabel(name)) + '</span>' +
-                '<span class="mo-dash-value">' +
-                  '<b>' + escapeAttr(String(bundle.owner_entity_key || "")) + '</b> <span class="mo-note">' + escapeAttr(String(count)) + ' ' + escapeAttr(t('explorer.entities.memoryCount')) + '</span><br>' +
-                  '<span class="mo-note">' + escapeAttr(String(bundle.owner_entity_role || "")) + ' · ' + escapeAttr(String(bundle.owner_visibility || "")) + ' · ' + escapeAttr(String(bundle.default_prepare_lane || "")) + '</span><br>' +
-                  '<span>' + escapeAttr(truncPreview(latest, 120)) + '</span>' +
-                '</span>' +
-              '</button>' +
-              mergeButton +
-            '</div>';
-          }).join('')
-        : '<div class="mo-note">' + t('explorer.entities.memoryBundlesEmpty') + '</div>';
-      const selectedHeader = selectedBundle
-        ? '<div class="mo-section">' + escapeAttr(formatDisplayEntityLabel(selectedBundle.owner_entity_name || selectedBundle.owner_entity_key || "")) + '</div>' +
-          '<div class="mo-section-desc">' +
-            escapeAttr(String(selectedBundle.owner_entity_role || "")) + ' · ' +
-            escapeAttr(t('explorer.entities.visibility')) + ': ' + escapeAttr(String(selectedBundle.owner_visibility || "")) + ' · ' +
-            escapeAttr(t('explorer.entities.revealPolicy')) + ': ' + escapeAttr(String(selectedBundle.default_reveal_policy || "")) +
-          '</div>'
-        : '<div class="mo-section">' + escapeAttr(t('explorer.entities.memoryBrowserTitle')) + '</div>';
-      let memoryRows = '';
-      if (ent.memoryLoading) {
-        memoryRows = '<div class="mo-note">⏳ ' + t('explorer.entities.loading') + '</div>';
-      } else if (ent.memoryError) {
-        memoryRows = '<div class="mo-note">❌ ' + escapeAttr(ent.memoryError) + '</div>';
-      } else if (!Array.isArray(ent.memoryItems) || ent.memoryItems.length === 0) {
-        memoryRows = '<div class="mo-note">' + t('explorer.entities.memoryItemsEmpty') + '</div>';
-      } else {
-        const optionHtml = (value, label, current) => '<option value="' + escapeAttr(value) + '"' + (String(current || "") === value ? ' selected' : '') + '>' + escapeAttr(label) + '</option>';
-        memoryRows = ent.memoryItems.map((memory) => {
-          const memoryId = Number(memory.id || 0);
-          const isEditing = explorerIsEditing("entity_memory", memoryId);
-          const text = String(memory.memory_text || "");
-          const evidence = String(memory.evidence_excerpt || "");
-          const turn = memory.source_turn_index != null ? '<span class="mo-ent-turn">' + escapeAttr(t('explorer.entities.turnLabel')) + ' ' + escapeAttr(String(memory.source_turn_index)) + '</span>' : '';
-          const secret = memory.secret_guard ? '<span class="mo-tl-badge">' + escapeAttr(t('explorer.entities.secretGuard')) + '</span>' : '';
-          if (isEditing) {
-            const ef = _explorer.editFields || {};
-            const statusHtml = _explorer.editStatus === "saving"
-              ? '<span class="mo-ed-status mo-ed-saving">' + escapeAttr(t('explorer.edit.saving')) + '</span>'
-              : _explorer.editStatus === "success"
-              ? '<span class="mo-ed-status mo-ed-success">' + escapeAttr(t('explorer.edit.success')) + '</span>'
-              : _explorer.editStatus === "error"
-              ? '<span class="mo-ed-status mo-ed-error">❌ ' + escapeAttr(_explorer.editError) + '</span>'
-              : '';
-            return '<div class="mo-ent-card">' +
-              '<div class="mo-ent-card-header">' +
-                '<span class="mo-ent-name">' + escapeAttr(t('explorer.entities.memoryEditTitle')) + ' #' + escapeAttr(String(memoryId)) + '</span>' +
-                turn +
-              '</div>' +
-              '<div class="mo-ed-form" data-edit-type="entity_memory" data-edit-id="' + escapeAttr(String(memoryId)) + '">' +
-                '<div class="mo-ed-row">' +
-                  '<div class="mo-ed-field mo-ed-field-sm"><label>기억 소유자 이름</label><input type="text" class="mo-ed-input" data-field="owner_entity_name" value="' + escapeAttr(ef.owner_entity_name || "") + '"></div>' +
-                  '<div class="mo-ed-field mo-ed-field-sm"><label>소유자 식별값</label><input type="text" class="mo-ed-input" data-field="owner_entity_key" value="' + escapeAttr(ef.owner_entity_key || "") + '" readonly></div>' +
-                  '<div class="mo-ed-field mo-ed-field-sm"><label>' + escapeAttr(t('explorer.entities.ownerRole')) + '</label><select class="mo-ed-input mo-ed-select" data-field="owner_entity_role">' +
-                    optionHtml("protagonist", t('explorer.entities.roleProtagonist'), ef.owner_entity_role) +
-                    optionHtml("npc", t('explorer.entities.roleNpc'), ef.owner_entity_role) +
-                  '</select></div>' +
-                '</div>' +
-                '<div class="mo-ed-row">' +
-                  '<div class="mo-ed-field mo-ed-field-sm"><label>' + escapeAttr(t('explorer.entities.visibility')) + '</label><select class="mo-ed-input mo-ed-select" data-field="owner_visibility">' +
-                    optionHtml("player_known", t('explorer.entities.visibilityPlayerKnown'), ef.owner_visibility) +
-                    optionHtml("owner_private", t('explorer.entities.visibilityOwnerPrivate'), ef.owner_visibility) +
-                    optionHtml("narrator_private", t('explorer.entities.visibilityNarratorPrivate'), ef.owner_visibility) +
-                    optionHtml("admin_only", t('explorer.entities.visibilityAdminOnly'), ef.owner_visibility) +
-                  '</select></div>' +
-                  '<div class="mo-ed-field mo-ed-field-sm"><label>' + escapeAttr(t('explorer.entities.revealPolicy')) + '</label><select class="mo-ed-input mo-ed-select" data-field="target_reveal_policy">' +
-                    optionHtml("requires_explicit_attachment", t('explorer.entities.revealRequiresAttachment'), ef.target_reveal_policy) +
-                    optionHtml("owner_private_until_revealed", t('explorer.entities.revealOwnerPrivateUntilRevealed'), ef.target_reveal_policy) +
-                    optionHtml("explicit_user_reveal_required", t('explorer.entities.revealExplicitUserRequired'), ef.target_reveal_policy) +
-                    optionHtml("current_session_confirmation_required", t('explorer.entities.revealCurrentSessionConfirm'), ef.target_reveal_policy) +
-                  '</select></div>' +
-                  '<div class="mo-ed-field mo-ed-field-sm"><label>secret_guard</label><select class="mo-ed-input mo-ed-select" data-field="secret_guard">' +
-                    optionHtml("false", "false", ef.secret_guard) +
-                    optionHtml("true", "true", ef.secret_guard) +
-                  '</select></div>' +
-                '</div>' +
-                '<div class="mo-ed-field"><label>memory_text</label><textarea class="mo-ed-textarea" data-field="memory_text" rows="4">' + escapeAttr(ef.memory_text || "") + '</textarea></div>' +
-                '<div class="mo-ed-field"><label>evidence_excerpt</label><textarea class="mo-ed-textarea" data-field="evidence_excerpt" rows="2">' + escapeAttr(ef.evidence_excerpt || "") + '</textarea></div>' +
-                '<div class="mo-ed-row">' +
-                  '<div class="mo-ed-field mo-ed-field-sm"><label>importance_10</label><input type="number" class="mo-ed-input" data-field="importance_10" step="0.1" min="0" max="10" value="' + escapeAttr(String(ef.importance_10 ?? "")) + '"></div>' +
-                  '<div class="mo-ed-field mo-ed-field-sm"><label>emotional_weight</label><input type="number" class="mo-ed-input" data-field="emotional_weight" step="0.01" min="0" max="1" value="' + escapeAttr(String(ef.emotional_weight ?? "")) + '"></div>' +
-                  '<div class="mo-ed-field mo-ed-field-sm"><label>portability</label><input type="text" class="mo-ed-input" data-field="portability" value="' + escapeAttr(ef.portability || "") + '"></div>' +
-                '</div>' +
-                '<div class="mo-ed-field"><label>tags_json</label><textarea class="mo-ed-textarea" data-field="tags_json" rows="2">' + escapeAttr(ef.tags_json || "[]") + '</textarea></div>' +
-                '<div class="mo-ed-actions">' +
-                  '<button class="mo-btn mo-btn-primary mo-ed-save-btn" data-save-type="entity_memory" data-save-id="' + escapeAttr(String(memoryId)) + '"' + (_explorer.editStatus === "saving" ? ' disabled' : '') + '>' + escapeAttr(t('explorer.edit.saveBtn')) + '</button>' +
-                  '<button class="mo-btn mo-btn-ghost mo-ed-cancel-btn">' + escapeAttr(t('explorer.edit.cancelBtn')) + '</button>' +
-                  statusHtml +
-                '</div>' +
-              '</div>' +
-            '</div>';
-          }
-          return '<div class="mo-ent-card">' +
-            '<div class="mo-ent-card-header">' +
-              '<span class="mo-ent-name">' + escapeAttr(formatDisplayEntityLabel(memory.owner_entity_name || memory.persona_entity_name || memory.owner_entity_key || "")) + ' · #' + escapeAttr(String(memory.id || "")) + '</span>' +
-              turn +
-              '<span class="mo-tl-badge">' + escapeAttr(String(memory.importance_10 ?? "")) + '/10</span>' +
-              secret +
-              '<button type="button" class="mo-btn mo-btn-ghost mo-ed-edit-btn" data-edit-type="entity_memory" data-edit-id="' + escapeAttr(String(memoryId)) + '" style="padding:3px 8px">' + escapeAttr(t('explorer.btn.editTooltip')) + '</button>' +
-              '<button type="button" class="mo-btn mo-btn-danger" data-ent-memory-delete-id="' + escapeAttr(String(memoryId)) + '" style="padding:3px 8px">' + escapeAttr(t('explorer.entities.memoryDelete')) + '</button>' +
-            '</div>' +
-            '<div class="mo-ent-detail">' + escapeAttr(text) + '</div>' +
-            (evidence ? '<div class="mo-ent-detail mo-note">' + escapeAttr(t('explorer.entities.evidence')) + ': ' + escapeAttr(evidence) + '</div>' : '') +
-            '<div class="mo-ent-rel">' +
-              escapeAttr(t('explorer.entities.visibility')) + ': ' + escapeAttr(String(memory.owner_visibility || "")) +
-              ' · ' + escapeAttr(t('explorer.entities.revealPolicy')) + ': ' + escapeAttr(String(memory.target_reveal_policy || "")) +
-              ' · ' + escapeAttr(String(memory.portability || "")) +
-            '</div>' +
-          '</div>';
-        }).join('');
-      }
-      sectionHtml = '<div class="mo-settings-card">' +
-        '<div class="mo-section">' + escapeAttr(t('explorer.entities.memoryBrowserTitle')) + '</div>' +
-        '<div class="mo-section-desc">' + escapeAttr(t('explorer.entities.memoryBrowserDesc')) + '</div>' +
-        '<div class="mo-entity-memory-tools-grid">' +
-          renderExplorerEntityAliasRepairPanel() +
-          renderExplorerEntityForceMergePanel(selectedBundle) +
-        '</div>' +
-        '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:12px;align-items:start">' +
-          '<div>' + bundleList + '</div>' +
-          '<div>' + selectedHeader + memoryRows + '</div>' +
-        '</div>' +
-      '</div>';
-    }
+    const renderSection = {
+      characters: renderEntityCharacters,
+      locations: renderEntityLocations,
+      items: renderEntityItems,
+      memories: renderEntityMemories,
+    }[activeSubTab];
+    const sectionHtml = renderSection ? renderSection(ent) : '';
 
     return '<div class="mo-ent-container">' + subTabBar + batchToolbar + '<div class="mo-ent-section">' + sectionHtml + '</div></div>';
   }
@@ -40312,6 +40381,384 @@
       counts + '<br>' + analysis + (details ? '<details><summary>' + t('hypaImport.details') + '</summary><pre class="mo-ex-json">' + escapeAttr(details) + '</pre></details>' : '') + '</div>';
   }
 
+  // Repairs the stored turns of the selected session.
+  function renderSessionNormalizePanel(selectedSid) {
+    let normalizeResultHtml = '';
+    if (_sessionNormalizeState.job && (_sessionNormalizeState.loading || String(_sessionNormalizeState.job.status || "") !== "completed")) {
+      normalizeResultHtml += renderAdminJobProgressHtml(_sessionNormalizeState.job, "Session Normalize Background Job", "session_normalize");
+    }
+    if (_sessionNormalizeState.result) {
+      normalizeResultHtml += renderSessionNormalizeResultHtml(_sessionNormalizeState.result);
+    }
+    if (_sessionNormalizeState.planWarning) {
+      normalizeResultHtml += '<div class="mo-reindex-row" style="font-size:11px;color:#f59e0b">active chat plan warning: ' + escapeAttr(_sessionNormalizeState.planWarning) + '</div>';
+    }
+    if (_sessionNormalizeState.error) {
+      const normalizeError = normalizeSessionNormalizeFailure({ error: _sessionNormalizeState.error });
+      normalizeResultHtml = '<div class="mo-session-normalize-result is-fail">' +
+        '<div class="mo-session-normalize-result-head">' +
+          '<strong>' + escapeAttr(t("sessionNormalize.failed")) + '</strong>' +
+          '<button type="button" class="mo-session-normalize-dismiss" data-session-normalize-dismiss>' +
+            escapeAttr(t("sessionNormalize.close")) +
+          '</button>' +
+        '</div>' +
+        '<div class="mo-session-normalize-failure">' +
+          '<span>' + escapeAttr(localizeSessionNormalizeFailure(normalizeError)) + '</span>' +
+        '</div>' +
+        renderKeptOpenDetails("session-normalize-error", "mo-session-normalize-technical",
+          escapeAttr(t("sessionNormalize.technicalDetails")),
+          '<div>' + escapeAttr(normalizeError.raw) + '</div>') +
+        '</div>';
+    }
+    const normalizeNeedsAttention = !!(_sessionNormalizeState.loading || _sessionNormalizeState.error || _sessionNormalizeState.result || _sessionNormalizeState.job || _sessionNormalizeState.planWarning);
+    return '<div class="mo-reindex-panel mo-session-normalize-panel' + (normalizeNeedsAttention ? ' is-attention' : '') + '">' +
+      '<details data-session-normalize-panel' + (_sessionNormalizeState.panelOpen !== false ? ' open' : '') + '>' +
+      '<summary class="mo-reindex-summary">🧭 ' + escapeAttr(t("sessionNormalize.title")) + '</summary>' +
+      '<div class="mo-reindex-body">' +
+        '<div class="mo-reindex-row" style="font-size:11px;color:#888">' +
+          escapeAttr(t("sessionNormalize.description")) +
+        '</div>' +
+        '<div class="mo-reindex-row">' +
+          forkNormalizeRangeHtml() +
+        '</div>' +
+        '<div class="mo-reindex-row">' +
+          '<label>max_items (0=all): <input type="number" id="mo-session-normalize-max" value="0" min="0" style="width:80px"></label>' +
+          ' <label><input type="checkbox" id="mo-session-normalize-skip-rescan"> skip_rescan</label>' +
+          '<button class="mo-btn" id="mo-session-diagnose-btn"' +
+            (_sessionDiagnoseState.loading || _sessionNormalizeState.loading ? ' disabled' : '') + '>' +
+            (_sessionDiagnoseState.loading
+              ? '⏳ ' + escapeAttr(t("sessionDiagnose.running"))
+              : '🔍 ' + escapeAttr(t("sessionDiagnose.button"))) +
+          '</button> ' +
+          '<button class="mo-btn mo-btn-primary" id="mo-session-normalize-btn"' +
+            (_sessionNormalizeState.loading ? ' disabled' : '') + '>' +
+            (_sessionNormalizeState.loading
+              ? '⏳ ' + escapeAttr(t("sessionNormalize.normalizing"))
+              : '▶ ' + escapeAttr(t("sessionNormalize.execute"))) +
+          '</button> ' +
+          '<button class="mo-btn" id="mo-session-normalize-vector-btn"' +
+            (_sessionNormalizeState.loading ? ' disabled' : '') + '>🧬 ' +
+            escapeAttr(t("sessionNormalize.vector.button")) +
+          '</button>' +
+        '</div>' +
+        renderSessionNormalizeRestartHtml() +
+        renderSessionDiagnoseHtml(_sessionDiagnoseState, selectedSid) +
+        renderSummaryFailureListHtml(_summaryFailureState, selectedSid) +
+        normalizeResultHtml +
+      '</div></details>' +
+    '</div>';
+  }
+
+  // Builds the vectors of the session again.
+  function renderReindexPanel() {
+    let reindexResultHtml = '';
+    if (_reindexState.job && (_reindexState.loading || String(_reindexState.job.status || "") !== "completed")) {
+      reindexResultHtml += renderAdminJobProgressHtml(_reindexState.job, "Reindex Background Job", "reindex");
+    }
+    if (_reindexState.result) {
+      const r = _reindexState.result;
+      const failedIds = Array.isArray(r.failed_ids) ? r.failed_ids : [];
+      const skippedIds = Array.isArray(r.skipped_ids) ? r.skipped_ids : [];
+      const errors = Array.isArray(r.errors) ? r.errors : [];
+      const reindexModel = String(r.embedding_model || r.model || settings.embeddingModel || "");
+      const reindexProvider = String(r.embedding_provider || settings.embeddingProvider || "");
+      const candidateCount = Number(r.candidates || r.candidate_count || 0);
+      const processedCount = Number(r.processed || 0);
+      const upsertedCount = Number(r.upserted || r.succeeded || 0);
+      const skippedCount = Number(r.skipped || 0);
+      reindexResultHtml += '<div class="mo-reindex-result">' +
+        '<strong>✅ Reindex 완료</strong> (model: ' + escapeAttr(reindexModel || "unset") + ', provider: ' + escapeAttr(reindexProvider || "unset") + ')<br>' +
+        '대상: ' + candidateCount + ' / 처리: ' + processedCount +
+        ' / vector upsert: ' + upsertedCount + ' / 건너뜀: ' + skippedCount +
+        ' / 실패 ID: ' + failedIds.length +
+        (r.embedding_configured === false ? '<br><span style="color:#f59e0b">embedding 설정 미완성: ' + escapeAttr((Array.isArray(r.embedding_missing_fields) ? r.embedding_missing_fields.join(', ') : 'unknown')) + '</span>' : '') +
+        (failedIds.length > 0 ? '<br>failed ids: ' + escapeAttr(failedIds.slice(0, 40).join(', ')) : '') +
+        (skippedIds.length > 0 ? '<br>skipped ids: ' + escapeAttr(skippedIds.slice(0, 40).join(', ')) : '') +
+        (errors.length > 0 ? '<br>errors: ' + escapeAttr(errors.slice(0, 3).join(' / ')) : '') +
+        '</div>';
+    }
+    if (_reindexState.error) {
+      reindexResultHtml = '<div class="mo-reindex-error">❌ ' + escapeAttr(_reindexState.error) + '</div>';
+    }
+
+    return '<div class="mo-reindex-panel">' +
+      '<details><summary class="mo-reindex-summary">' + t('explorer.reindex.title') + '</summary>' +
+      '<div class="mo-reindex-body">' +
+        '<div class="mo-reindex-row">' +
+          '<label><input type="checkbox" id="mo-reindex-force"> force (전체 재생성)</label>' +
+        '</div>' +
+        '<div class="mo-reindex-row">' +
+          '<label>batch_size (0=unbounded): <input type="number" id="mo-reindex-batch" value="0" min="0" style="width:60px"></label>' +
+          ' <label>max_items (0=all): <input type="number" id="mo-reindex-max" value="0" min="0" style="width:70px"></label>' +
+        '</div>' +
+        '<div class="mo-reindex-row">' +
+          '<button class="mo-btn mo-btn-primary" id="mo-reindex-btn"' +
+            (_reindexState.loading ? ' disabled' : '') + '>' +
+            (_reindexState.loading ? '⏳ 처리 중...' : '▶ Reindex 실행') +
+          '</button>' +
+        '</div>' +
+        reindexResultHtml +
+      '</div></details>' +
+    '</div>';
+  }
+
+  // Compares the open chat with the stored turns.
+  function renderActiveChatRescanPanel() {
+    let dryRunResultHtml = '';
+    if (_activeChatRescanDryRunState.result) {
+      const r = _activeChatRescanDryRunState.result;
+      const rowPreview = Array.isArray(r.rows_preview) ? r.rows_preview : [];
+      const contentIssues = Array.isArray(r.assistant_content_issues) ? r.assistant_content_issues : [];
+      const contentIssuesHtml = contentIssues.length > 0
+        ? '<div class="mo-reindex-row" style="font-size:11px;color:#f59e0b">' +
+            escapeAttr(t('explorer.activeRescan.contentIssues')) + ': ' + contentIssues.length + '<br>' +
+            contentIssues.map(function(issue) {
+              return '#' + escapeAttr(String(issue.turn_index)) + ' · ' +
+                escapeAttr(t('explorer.activeRescan.' + issue.reason));
+            }).join('<br>') + '</div>'
+        : '';
+      const previewHtml = rowPreview.length > 0
+        ? '<div class="mo-reindex-row" style="font-size:11px;color:#aaa">' +
+            rowPreview.map(function(row) {
+              return '#'+ escapeAttr(String(row.turn_index)) +
+                ' raw=' + escapeAttr(String(row.raw_status || "")) +
+                ' derived=' + escapeAttr(String(row.derived_status || "")) +
+                ' mem/evi/kg/ep=' + escapeAttr(String(row.memory_count || 0)) + '/' + escapeAttr(String(row.evidence_count || 0)) + '/' + escapeAttr(String(row.kg_count || 0)) + '/' + escapeAttr(String(row.episode_count || 0)) +
+                (Array.isArray(row.episode_ranges) && row.episode_ranges.length > 0 ? ' epRange=' + escapeAttr(row.episode_ranges.join(',')) : '');
+            }).join('<br>') +
+          '</div>'
+        : '';
+      dryRunResultHtml = '<div class="mo-reindex-result">' +
+        '<strong>✅ ' + escapeAttr(t('explorer.activeRescan.done')) + '</strong><br>' +
+        'source: ' + escapeAttr(String(r.active_chat_source || "none")) +
+        ' / active messages: ' + Number(r.active_message_count || 0) +
+        ' / active raw: ' + Number(r.active_chat_raw_message_count || 0) +
+        ' / unparsed raw: ' + Number(r.active_chat_unparsed_raw_count || 0) +
+        (
+          Array.isArray(r.active_chat_sample_keys) && r.active_chat_sample_keys.length > 0
+            ? '<br>sample keys: ' + escapeAttr(r.active_chat_sample_keys.join(", "))
+            : ''
+        ) +
+        (
+          Array.isArray(r.active_chat_reference_keys) && r.active_chat_reference_keys.length > 0
+            ? '<br>reference keys: ' + escapeAttr(r.active_chat_reference_keys.join(", "))
+            : ''
+        ) +
+        (
+          Array.isArray(r.active_chat_raw_sample_types) && r.active_chat_raw_sample_types.length > 0
+            ? '<br>raw sample types: ' + escapeAttr(r.active_chat_raw_sample_types.join(", "))
+            : ''
+        ) +
+        (
+          Number(r.active_chat_primitive_reference_count || 0) > 0
+            ? '<br>primitive refs: ' + Number(r.active_chat_primitive_reference_count || 0)
+            : ''
+        ) +
+        (
+          Array.isArray(r.active_chat_keys) && r.active_chat_keys.length > 0
+            ? '<br>active chat keys: ' + escapeAttr(r.active_chat_keys.join(", "))
+            : ''
+        ) +
+        (
+          Array.isArray(r.risu_db_root_keys) && r.risu_db_root_keys.length > 0
+            ? '<br>DBState keys: ' + escapeAttr(r.risu_db_root_keys.join(", "))
+            : ''
+        ) +
+        '<br>active pairs: ' + Number(r.active_pair_count || 0) +
+        ' / assistant outputs: ' + Number(r.assistant_output_count || 0) +
+        ' / complete pairs: ' + Number(r.paired_output_count || 0) +
+        ' / DB input restored: ' + Number(r.db_input_recovered_count || 0) +
+        ' / output only: ' + Number(r.assistant_only_count || 0) +
+        ' / unresolved: ' + Number(r.unresolved_output_count || 0) +
+        ' / pair source: ' + escapeAttr(String(r.active_pair_source || "active_chat_role_parse")) +
+        ' / DB raw rows: ' + Number(r.db_chat_log_rows_checked || 0) +
+        ' / DB turns: ' + Number(r.db_raw_turns_checked || 0) +
+        ' / raw missing: ' + Number(r.raw_missing_count || 0) +
+        ' / raw mismatch: ' + Number(r.raw_mismatch_or_partial_count || 0) +
+        ' / derived suspect: ' + Number(r.derived_missing_suspected_count || 0) +
+        ' / world rules: ' + Number(r.world_rule_count || 0) +
+        ' / world-rule suspect: ' + Number(r.world_rule_missing_suspected_count || 0) +
+        ' / processable: ' + Number(r.processable_turn_count || 0) +
+        (r.scan_limited ? '<br><span style="color:#f59e0b">scan limited; run smaller batches before full rebuild</span>' : '') +
+        (Array.isArray(r.processable_turns) && r.processable_turns.length > 0 ? '<br>turns: ' + escapeAttr(formatTurnIndexPreview(r.processable_turns, 12)) : '') +
+        '<br><span style="font-size:11px;color:#888">dry_run_only=' + escapeAttr(String(!!r.dry_run_only)) +
+        ' / write_attempted=' + escapeAttr(String(!!r.write_attempted)) +
+        ' / llm_call_attempted=' + escapeAttr(String(!!r.llm_call_attempted)) + '</span>' +
+        previewHtml + contentIssuesHtml +
+        '</div>';
+    }
+    if (_activeChatRescanDryRunState.error) {
+      dryRunResultHtml = '<div class="mo-reindex-error">❌ ' + escapeAttr(_activeChatRescanDryRunState.error) + '</div>';
+    }
+    let recentRebuildResultHtml = '';
+    if (_activeChatRecentRebuildState.result) {
+      const rr = _activeChatRecentRebuildState.result;
+      const detailRows = Array.isArray(rr.details) ? rr.details.slice(0, 10) : [];
+      const ep = rr.episode_backfill && typeof rr.episode_backfill === "object" ? rr.episode_backfill : null;
+      const blockedMismatchTurns = Array.isArray(rr.blocked_mismatch_turns) ? rr.blocked_mismatch_turns : [];
+      recentRebuildResultHtml = '<div class="mo-reindex-result">' +
+        '<strong>✅ ' + escapeAttr(t('explorer.activeRebuild.done')) + '</strong><br>' +
+        'target: ' + Number(rr.total_targeted || 0) +
+        ' / saved: ' + Number(rr.saved || 0) +
+        ' / exists: ' + Number(rr.exists || 0) +
+        ' / queued: ' + Number(rr.queued || 0) +
+        ' / skipped: ' + Number(rr.skipped || 0) +
+        ' / order: ' + escapeAttr(String(rr.target_order || ACTIVE_CHAT_REBUILD_DEFAULT_ORDER)) +
+        (Array.isArray(rr.target_turns) && rr.target_turns.length > 0 ? '<br>turns: ' + escapeAttr(formatTurnIndexPreview(rr.target_turns, 12)) : '') +
+        (blockedMismatchTurns.length > 0 ? '<br>blocked mismatch: ' + escapeAttr(formatTurnIndexPreview(blockedMismatchTurns, 16)) + ' (inspect before overwrite)' : '') +
+        (ep
+          ? '<br>episode backfill: ' + escapeAttr(String(ep.status || "")) +
+            ' / candidate: ' + Number(ep.candidate || 0) +
+            ' / generated: ' + Number(ep.generated || 0) +
+            ' / existing: ' + Number(ep.existing || 0) +
+            (ep.error ? ' / error: ' + escapeAttr(String(ep.error || "")) : '')
+          : '<br>episode backfill: unavailable') +
+        '<br><span style="font-size:11px;color:#888">write_attempted=' + escapeAttr(String(!!rr.write_attempted)) +
+        ' / llm_call_attempted=' + escapeAttr(String(!!rr.llm_call_attempted)) + '</span>' +
+        (detailRows.length > 0
+          ? '<div class="mo-reindex-row" style="font-size:11px;color:#aaa">' + detailRows.map(function(row) {
+              return '#' + escapeAttr(String(row.turn_index)) +
+                ' ' + escapeAttr(String(row.status || "")) +
+                ' raw=' + escapeAttr(String(row.raw_status || "")) +
+                ' derived=' + escapeAttr(String(row.derived_status || "")) +
+                (row.world_rule_rejudge ? ' world_rule=rejudge' : '');
+            }).join('<br>') + '</div>'
+          : '') +
+        '</div>';
+    }
+    if (_activeChatRecentRebuildState.error) {
+      recentRebuildResultHtml = '<div class="mo-reindex-error">❌ ' + escapeAttr(_activeChatRecentRebuildState.error) + '</div>';
+    }
+
+    return '<div class="mo-reindex-panel">' +
+      '<details open><summary class="mo-reindex-summary">' + escapeAttr(t('explorer.activeRescan.title')) + '</summary>' +
+      '<div class="mo-reindex-body">' +
+        '<div class="mo-reindex-row" style="font-size:11px;color:#888">' + escapeAttr(t('explorer.activeRescan.desc')).replace(/\n/g, '<br>') + '</div>' +
+        '<div class="mo-reindex-row">' +
+          '<button class="mo-btn mo-btn-primary" id="mo-active-chat-rescan-dry-run-btn"' +
+            (_activeChatRescanDryRunState.loading ? ' disabled' : '') + '>' +
+            (_activeChatRescanDryRunState.loading ? escapeAttr(t('explorer.activeRescan.loading')) : escapeAttr(t('explorer.activeRescan.runBtn'))) +
+          '</button>' +
+        '</div>' +
+        '<div class="mo-reindex-row">' +
+          '<label>recent N: <input type="number" id="mo-active-chat-recent-rebuild-limit" value="' + String(ACTIVE_CHAT_RECENT_REBUILD_DEFAULT_TURNS) + '" min="1" style="width:60px"></label> ' +
+          '<select id="mo-active-chat-rebuild-order">' +
+            '<option value="oldest" selected>' + escapeAttr(t('explorer.activeRebuild.orderOldest')) + '</option>' +
+            '<option value="recent">' + escapeAttr(t('explorer.activeRebuild.orderRecent')) + '</option>' +
+          '</select> ' +
+          '<button class="mo-btn mo-btn-primary" id="mo-active-chat-recent-rebuild-btn"' +
+            (_activeChatRecentRebuildState.loading ? ' disabled' : '') + '>' +
+            (_activeChatRecentRebuildState.loading ? escapeAttr(t('explorer.activeRebuild.loading')) : escapeAttr(t('explorer.activeRebuild.runBtn'))) +
+          '</button>' +
+        '</div>' +
+        dryRunResultHtml +
+        recentRebuildResultHtml +
+      '</div></details>' +
+    '</div>';
+  }
+
+  // Lets the critic read stored turns again.
+  function renderRescanPanel() {
+    let rescanResultHtml = '';
+    if (_rescanState.job && (_rescanState.loading || String(_rescanState.job.status || "") !== "completed")) {
+      rescanResultHtml += renderAdminJobProgressHtml(_rescanState.job, "Rescan Background Job", "rescan");
+    }
+    if (_rescanState.result) {
+      const r = _rescanState.result;
+      const requestedTurnCount = Number(r.requested_turn_count || 0);
+      const requestedTurnPreview = Array.isArray(r.requested_turn_preview) ? r.requested_turn_preview : [];
+      const ep = r.episode_backfill && typeof r.episode_backfill === "object" ? r.episode_backfill : null;
+      const wr = r.world_rule_backfill && typeof r.world_rule_backfill === "object" ? r.world_rule_backfill : null;
+      const hb = r.hierarchy_backfill && typeof r.hierarchy_backfill === "object" ? r.hierarchy_backfill : null;
+      const artifactCounts = r.artifact_counts && typeof r.artifact_counts === "object" ? r.artifact_counts : {};
+      const processedTurns = Array.isArray(r.processed_turns) ? r.processed_turns : [];
+      const failedTurns = Array.isArray(r.failed_turns) ? r.failed_turns : [];
+      const skippedTurns = Array.isArray(r.skipped_turns) ? r.skipped_turns : [];
+      const hChapter = hb && hb.chapter && typeof hb.chapter === "object" ? hb.chapter : null;
+      const hArc = hb && hb.arc && typeof hb.arc === "object" ? hb.arc : null;
+      const hSaga = hb && hb.saga && typeof hb.saga === "object" ? hb.saga : null;
+      const hierarchyBlockedSummary = formatHierarchyBlockedSummary(hb);
+      const artifactSummary = [
+        "mem:" + Number(artifactCounts.memories || 0),
+        "evi:" + Number(artifactCounts.evidence || 0),
+        "kg:" + Number(artifactCounts.kg_triples || 0),
+        "state:" + Number(artifactCounts.character_states || 0),
+        "rule:" + Number(artifactCounts.world_rules || 0),
+        "ep:" + Number(artifactCounts.episode_summaries || 0),
+        "ch:" + Number(artifactCounts.chapter_summaries || 0),
+        "arc:" + Number(artifactCounts.arc_summaries || 0),
+        "saga:" + Number(artifactCounts.saga_digests || 0),
+        "vec:" + Number(artifactCounts.vectors_upserted || 0),
+      ].join(" / ");
+      rescanResultHtml += '<div class="mo-reindex-result">' +
+        '<strong>✅ Rescan 완료</strong><br>' +
+        '후보: ' + Number(r.candidate_count || r.total_turns || 0) +
+        ' / 성공: ' + Number(r.succeeded || 0) +
+        ' / 실패: ' + Number(r.failed || failedTurns.length || 0) +
+        ' / 건너뜀: ' + Number(r.skipped || skippedTurns.length || 0) +
+        ' / 처리턴: ' + processedTurns.length +
+        (requestedTurnCount > 0 ? ' / 요청 턴: ' + requestedTurnCount : '') +
+        '<br>artifacts: ' + escapeAttr(artifactSummary) +
+        (requestedTurnPreview.length > 0 ? '<br>요청 미리보기: ' + escapeAttr(formatTurnIndexPreview(requestedTurnPreview)) : '') +
+        (processedTurns.length > 0 ? '<br>processed: ' + escapeAttr(formatTurnIndexPreview(processedTurns, 16)) : '') +
+        (failedTurns.length > 0 ? '<br>failed: ' + escapeAttr(failedTurns.slice(0, 8).map(function(item) { return "#" + String(item.turn_index || "?") + ":" + String(item.reason || "failed"); }).join(" / ")) : '') +
+        (skippedTurns.length > 0 ? '<br>skipped: ' + escapeAttr(skippedTurns.slice(0, 8).map(function(item) { return "#" + String(item.turn_index || "?") + ":" + String(item.reason || "skipped"); }).join(" / ")) : '') +
+        (ep ? '<br>episode backfill: ' + escapeAttr(String(ep.status || "")) + ' / candidate ' + Number(ep.candidate || 0) + ' / generated ' + Number(ep.generated || 0) + ' / existing ' + Number(ep.existing || 0) + ' / skipped ' + Number(ep.skipped || 0) + (ep.reason ? ' / reason ' + escapeAttr(String(ep.reason || "")) : '') : '') +
+        (wr ? '<br>world rule backfill: ' + escapeAttr(String(wr.status || "")) + ' / candidate ' + Number(wr.candidate || 0) + ' / generated ' + Number(wr.generated || 0) + ' / existing ' + Number(wr.existing || 0) + ' / skipped ' + Number(wr.skipped || 0) + (wr.reason ? ' / reason ' + escapeAttr(String(wr.reason || "")) : '') : '') +
+        (hb ? '<br>hierarchy backfill: chapter ' + Number(hChapter && hChapter.generated || 0) + '/' + Number(hChapter && hChapter.candidate || 0) + ' / arc ' + Number(hArc && hArc.generated || 0) + '/' + Number(hArc && hArc.candidate || 0) + ' / saga ' + Number(hSaga && hSaga.generated || 0) + '/' + Number(hSaga && hSaga.candidate || 0) + (hb.reason ? ' / reason ' + escapeAttr(String(hb.reason || "")) : '') : '') +
+        (hierarchyBlockedSummary ? '<br>hierarchy blocked: ' + escapeAttr(hierarchyBlockedSummary) : '') +
+        (formatHierarchyWaitingSummary(hb) ? '<br>' + escapeAttr(formatHierarchyWaitingSummary(hb)) : '') +
+        '</div>';
+    }
+    if (_rescanState.error) {
+      rescanResultHtml = '<div class="mo-reindex-error">❌ ' + escapeAttr(_rescanState.error) + '</div>';
+    }
+
+    return '<div class="mo-reindex-panel">' +
+      '<details><summary class="mo-reindex-summary">🔍 Rescan (누락 턴 채우기)</summary>' +
+      '<div class="mo-reindex-body">' +
+        '<div class="mo-reindex-row" style="font-size:11px;color:#888">' + escapeAttr(t('explorer.rescan.desc')).replace(/\n/g, '<br>') + '</div>' +
+        '<div class="mo-reindex-row">' +
+          '<label>max_items: <input type="number" id="mo-rescan-max" value="200" min="1" max="1000" style="width:70px"></label>' +
+        '</div>' +
+        '<div class="mo-reindex-row">' +
+          '<button class="mo-btn mo-btn-primary" id="mo-rescan-btn"' +
+            (_rescanState.loading ? ' disabled' : '') + '>' +
+            (_rescanState.loading ? '⏳ 처리 중...' : '▶ Rescan 실행') +
+          '</button>' +
+        '</div>' +
+        rescanResultHtml +
+      '</div></details>' +
+    '</div>';
+  }
+
+  // Takes over summaries from HypaMemory.
+  function renderHypaImportPanel() {
+    let hypaResultHtml = '';
+    if (_hypaImportState.result) {
+      hypaResultHtml = renderHypaImportResult(_hypaImportState.result);
+    }
+    if (_hypaImportState.error) {
+      hypaResultHtml = '<div class="mo-reindex-error">❌ ' + escapeAttr(_hypaImportState.error) + '</div>';
+    }
+
+    return '<div class="mo-reindex-panel">' +
+      '<details><summary class="mo-reindex-summary">📥 HypaMemory 가져오기</summary>' +
+      '<div class="mo-reindex-body">' +
+        '<div class="mo-reindex-row" style="font-size:11px;color:#888">' +
+          escapeAttr(t('explorer.hypaImport.desc')).replace(/\n/g, '<br>') +
+        '</div>' +
+        '<div class="mo-reindex-row">' +
+          '<button class="mo-btn mo-btn-primary" id="mo-hypa-import-btn"' +
+            (_hypaImportState.loading ? ' disabled' : '') + '>' +
+            (_hypaImportState.loading ? t('explorer.hypaImport.loading') : t('explorer.hypaImport.runBtn')) +
+          '</button>' +
+        '</div>' +
+        hypaResultHtml +
+      '</div></details>' +
+    '</div>';
+  }
+
   function renderExplorerSection(mode) {
     const managementMode = mode === "management";
     if (!_explorer.viewModel) composePresentationViewModels();
@@ -40331,387 +40778,19 @@
       }
     }
 
-    let sessionNormalizePanel = '';
-    if (selectedSid && managementMode) {
-      let normalizeResultHtml = '';
-      if (_sessionNormalizeState.job && (_sessionNormalizeState.loading || String(_sessionNormalizeState.job.status || "") !== "completed")) {
-        normalizeResultHtml += renderAdminJobProgressHtml(_sessionNormalizeState.job, "Session Normalize Background Job", "session_normalize");
-      }
-      if (_sessionNormalizeState.result) {
-        normalizeResultHtml += renderSessionNormalizeResultHtml(_sessionNormalizeState.result);
-      }
-      if (_sessionNormalizeState.planWarning) {
-        normalizeResultHtml += '<div class="mo-reindex-row" style="font-size:11px;color:#f59e0b">active chat plan warning: ' + escapeAttr(_sessionNormalizeState.planWarning) + '</div>';
-      }
-      if (_sessionNormalizeState.error) {
-        const normalizeError = normalizeSessionNormalizeFailure({ error: _sessionNormalizeState.error });
-        normalizeResultHtml = '<div class="mo-session-normalize-result is-fail">' +
-          '<div class="mo-session-normalize-result-head">' +
-            '<strong>' + escapeAttr(t("sessionNormalize.failed")) + '</strong>' +
-            '<button type="button" class="mo-session-normalize-dismiss" data-session-normalize-dismiss>' +
-              escapeAttr(t("sessionNormalize.close")) +
-            '</button>' +
-          '</div>' +
-          '<div class="mo-session-normalize-failure">' +
-            '<span>' + escapeAttr(localizeSessionNormalizeFailure(normalizeError)) + '</span>' +
-          '</div>' +
-          renderKeptOpenDetails("session-normalize-error", "mo-session-normalize-technical",
-            escapeAttr(t("sessionNormalize.technicalDetails")),
-            '<div>' + escapeAttr(normalizeError.raw) + '</div>') +
-          '</div>';
-      }
-      const normalizeNeedsAttention = !!(_sessionNormalizeState.loading || _sessionNormalizeState.error || _sessionNormalizeState.result || _sessionNormalizeState.job || _sessionNormalizeState.planWarning);
-      sessionNormalizePanel = '<div class="mo-reindex-panel mo-session-normalize-panel' + (normalizeNeedsAttention ? ' is-attention' : '') + '">' +
-        '<details data-session-normalize-panel' + (_sessionNormalizeState.panelOpen !== false ? ' open' : '') + '>' +
-        '<summary class="mo-reindex-summary">🧭 ' + escapeAttr(t("sessionNormalize.title")) + '</summary>' +
-        '<div class="mo-reindex-body">' +
-          '<div class="mo-reindex-row" style="font-size:11px;color:#888">' +
-            escapeAttr(t("sessionNormalize.description")) +
-          '</div>' +
-          '<div class="mo-reindex-row">' +
-            forkNormalizeRangeHtml() +
-          '</div>' +
-          '<div class="mo-reindex-row">' +
-            '<label>max_items (0=all): <input type="number" id="mo-session-normalize-max" value="0" min="0" style="width:80px"></label>' +
-            ' <label><input type="checkbox" id="mo-session-normalize-skip-rescan"> skip_rescan</label>' +
-            '<button class="mo-btn" id="mo-session-diagnose-btn"' +
-              (_sessionDiagnoseState.loading || _sessionNormalizeState.loading ? ' disabled' : '') + '>' +
-              (_sessionDiagnoseState.loading
-                ? '⏳ ' + escapeAttr(t("sessionDiagnose.running"))
-                : '🔍 ' + escapeAttr(t("sessionDiagnose.button"))) +
-            '</button> ' +
-            '<button class="mo-btn mo-btn-primary" id="mo-session-normalize-btn"' +
-              (_sessionNormalizeState.loading ? ' disabled' : '') + '>' +
-              (_sessionNormalizeState.loading
-                ? '⏳ ' + escapeAttr(t("sessionNormalize.normalizing"))
-                : '▶ ' + escapeAttr(t("sessionNormalize.execute"))) +
-            '</button> ' +
-            '<button class="mo-btn" id="mo-session-normalize-vector-btn"' +
-              (_sessionNormalizeState.loading ? ' disabled' : '') + '>🧬 ' +
-              escapeAttr(t("sessionNormalize.vector.button")) +
-            '</button>' +
-          '</div>' +
-          renderSessionNormalizeRestartHtml() +
-          renderSessionDiagnoseHtml(_sessionDiagnoseState, selectedSid) +
-          renderSummaryFailureListHtml(_summaryFailureState, selectedSid) +
-          normalizeResultHtml +
-        '</div></details>' +
-      '</div>';
-    }
+    const sessionNormalizePanel = selectedSid && managementMode ? renderSessionNormalizePanel(selectedSid) : '';
 
     // Sprint 3-D: Reindex panel (세션 선택 시만 표시)
-    let reindexPanel = '';
-    if (selectedSid && debugToolsVisible) {
-      let reindexResultHtml = '';
-      if (_reindexState.job && (_reindexState.loading || String(_reindexState.job.status || "") !== "completed")) {
-        reindexResultHtml += renderAdminJobProgressHtml(_reindexState.job, "Reindex Background Job", "reindex");
-      }
-      if (_reindexState.result) {
-        const r = _reindexState.result;
-        const failedIds = Array.isArray(r.failed_ids) ? r.failed_ids : [];
-        const skippedIds = Array.isArray(r.skipped_ids) ? r.skipped_ids : [];
-        const errors = Array.isArray(r.errors) ? r.errors : [];
-        const reindexModel = String(r.embedding_model || r.model || settings.embeddingModel || "");
-        const reindexProvider = String(r.embedding_provider || settings.embeddingProvider || "");
-        const candidateCount = Number(r.candidates || r.candidate_count || 0);
-        const processedCount = Number(r.processed || 0);
-        const upsertedCount = Number(r.upserted || r.succeeded || 0);
-        const skippedCount = Number(r.skipped || 0);
-        reindexResultHtml += '<div class="mo-reindex-result">' +
-          '<strong>✅ Reindex 완료</strong> (model: ' + escapeAttr(reindexModel || "unset") + ', provider: ' + escapeAttr(reindexProvider || "unset") + ')<br>' +
-          '대상: ' + candidateCount + ' / 처리: ' + processedCount +
-          ' / vector upsert: ' + upsertedCount + ' / 건너뜀: ' + skippedCount +
-          ' / 실패 ID: ' + failedIds.length +
-          (r.embedding_configured === false ? '<br><span style="color:#f59e0b">embedding 설정 미완성: ' + escapeAttr((Array.isArray(r.embedding_missing_fields) ? r.embedding_missing_fields.join(', ') : 'unknown')) + '</span>' : '') +
-          (failedIds.length > 0 ? '<br>failed ids: ' + escapeAttr(failedIds.slice(0, 40).join(', ')) : '') +
-          (skippedIds.length > 0 ? '<br>skipped ids: ' + escapeAttr(skippedIds.slice(0, 40).join(', ')) : '') +
-          (errors.length > 0 ? '<br>errors: ' + escapeAttr(errors.slice(0, 3).join(' / ')) : '') +
-          '</div>';
-      }
-      if (_reindexState.error) {
-        reindexResultHtml = '<div class="mo-reindex-error">❌ ' + escapeAttr(_reindexState.error) + '</div>';
-      }
-
-      reindexPanel = '<div class="mo-reindex-panel">' +
-        '<details><summary class="mo-reindex-summary">' + t('explorer.reindex.title') + '</summary>' +
-        '<div class="mo-reindex-body">' +
-          '<div class="mo-reindex-row">' +
-            '<label><input type="checkbox" id="mo-reindex-force"> force (전체 재생성)</label>' +
-          '</div>' +
-          '<div class="mo-reindex-row">' +
-            '<label>batch_size (0=unbounded): <input type="number" id="mo-reindex-batch" value="0" min="0" style="width:60px"></label>' +
-            ' <label>max_items (0=all): <input type="number" id="mo-reindex-max" value="0" min="0" style="width:70px"></label>' +
-          '</div>' +
-          '<div class="mo-reindex-row">' +
-            '<button class="mo-btn mo-btn-primary" id="mo-reindex-btn"' +
-              (_reindexState.loading ? ' disabled' : '') + '>' +
-              (_reindexState.loading ? '⏳ 처리 중...' : '▶ Reindex 실행') +
-            '</button>' +
-          '</div>' +
-          reindexResultHtml +
-        '</div></details>' +
-      '</div>';
-    }
+    const reindexPanel = selectedSid && debugToolsVisible ? renderReindexPanel() : '';
 
     // Active chat rescan dry-run: read-only scan before rebuild.
-    let activeChatRescanDryRunPanel = '';
-    if (selectedSid && debugToolsVisible) {
-      let dryRunResultHtml = '';
-      if (_activeChatRescanDryRunState.result) {
-        const r = _activeChatRescanDryRunState.result;
-        const rowPreview = Array.isArray(r.rows_preview) ? r.rows_preview : [];
-        const contentIssues = Array.isArray(r.assistant_content_issues) ? r.assistant_content_issues : [];
-        const contentIssuesHtml = contentIssues.length > 0
-          ? '<div class="mo-reindex-row" style="font-size:11px;color:#f59e0b">' +
-              escapeAttr(t('explorer.activeRescan.contentIssues')) + ': ' + contentIssues.length + '<br>' +
-              contentIssues.map(function(issue) {
-                return '#' + escapeAttr(String(issue.turn_index)) + ' · ' +
-                  escapeAttr(t('explorer.activeRescan.' + issue.reason));
-              }).join('<br>') + '</div>'
-          : '';
-        const previewHtml = rowPreview.length > 0
-          ? '<div class="mo-reindex-row" style="font-size:11px;color:#aaa">' +
-              rowPreview.map(function(row) {
-                return '#'+ escapeAttr(String(row.turn_index)) +
-                  ' raw=' + escapeAttr(String(row.raw_status || "")) +
-                  ' derived=' + escapeAttr(String(row.derived_status || "")) +
-                  ' mem/evi/kg/ep=' + escapeAttr(String(row.memory_count || 0)) + '/' + escapeAttr(String(row.evidence_count || 0)) + '/' + escapeAttr(String(row.kg_count || 0)) + '/' + escapeAttr(String(row.episode_count || 0)) +
-                  (Array.isArray(row.episode_ranges) && row.episode_ranges.length > 0 ? ' epRange=' + escapeAttr(row.episode_ranges.join(',')) : '');
-              }).join('<br>') +
-            '</div>'
-          : '';
-        dryRunResultHtml = '<div class="mo-reindex-result">' +
-          '<strong>✅ ' + escapeAttr(t('explorer.activeRescan.done')) + '</strong><br>' +
-          'source: ' + escapeAttr(String(r.active_chat_source || "none")) +
-          ' / active messages: ' + Number(r.active_message_count || 0) +
-          ' / active raw: ' + Number(r.active_chat_raw_message_count || 0) +
-          ' / unparsed raw: ' + Number(r.active_chat_unparsed_raw_count || 0) +
-          (
-            Array.isArray(r.active_chat_sample_keys) && r.active_chat_sample_keys.length > 0
-              ? '<br>sample keys: ' + escapeAttr(r.active_chat_sample_keys.join(", "))
-              : ''
-          ) +
-          (
-            Array.isArray(r.active_chat_reference_keys) && r.active_chat_reference_keys.length > 0
-              ? '<br>reference keys: ' + escapeAttr(r.active_chat_reference_keys.join(", "))
-              : ''
-          ) +
-          (
-            Array.isArray(r.active_chat_raw_sample_types) && r.active_chat_raw_sample_types.length > 0
-              ? '<br>raw sample types: ' + escapeAttr(r.active_chat_raw_sample_types.join(", "))
-              : ''
-          ) +
-          (
-            Number(r.active_chat_primitive_reference_count || 0) > 0
-              ? '<br>primitive refs: ' + Number(r.active_chat_primitive_reference_count || 0)
-              : ''
-          ) +
-          (
-            Array.isArray(r.active_chat_keys) && r.active_chat_keys.length > 0
-              ? '<br>active chat keys: ' + escapeAttr(r.active_chat_keys.join(", "))
-              : ''
-          ) +
-          (
-            Array.isArray(r.risu_db_root_keys) && r.risu_db_root_keys.length > 0
-              ? '<br>DBState keys: ' + escapeAttr(r.risu_db_root_keys.join(", "))
-              : ''
-          ) +
-          '<br>active pairs: ' + Number(r.active_pair_count || 0) +
-          ' / assistant outputs: ' + Number(r.assistant_output_count || 0) +
-          ' / complete pairs: ' + Number(r.paired_output_count || 0) +
-          ' / DB input restored: ' + Number(r.db_input_recovered_count || 0) +
-          ' / output only: ' + Number(r.assistant_only_count || 0) +
-          ' / unresolved: ' + Number(r.unresolved_output_count || 0) +
-          ' / pair source: ' + escapeAttr(String(r.active_pair_source || "active_chat_role_parse")) +
-          ' / DB raw rows: ' + Number(r.db_chat_log_rows_checked || 0) +
-          ' / DB turns: ' + Number(r.db_raw_turns_checked || 0) +
-          ' / raw missing: ' + Number(r.raw_missing_count || 0) +
-          ' / raw mismatch: ' + Number(r.raw_mismatch_or_partial_count || 0) +
-          ' / derived suspect: ' + Number(r.derived_missing_suspected_count || 0) +
-          ' / world rules: ' + Number(r.world_rule_count || 0) +
-          ' / world-rule suspect: ' + Number(r.world_rule_missing_suspected_count || 0) +
-          ' / processable: ' + Number(r.processable_turn_count || 0) +
-          (r.scan_limited ? '<br><span style="color:#f59e0b">scan limited; run smaller batches before full rebuild</span>' : '') +
-          (Array.isArray(r.processable_turns) && r.processable_turns.length > 0 ? '<br>turns: ' + escapeAttr(formatTurnIndexPreview(r.processable_turns, 12)) : '') +
-          '<br><span style="font-size:11px;color:#888">dry_run_only=' + escapeAttr(String(!!r.dry_run_only)) +
-          ' / write_attempted=' + escapeAttr(String(!!r.write_attempted)) +
-          ' / llm_call_attempted=' + escapeAttr(String(!!r.llm_call_attempted)) + '</span>' +
-          previewHtml + contentIssuesHtml +
-          '</div>';
-      }
-      if (_activeChatRescanDryRunState.error) {
-        dryRunResultHtml = '<div class="mo-reindex-error">❌ ' + escapeAttr(_activeChatRescanDryRunState.error) + '</div>';
-      }
-      let recentRebuildResultHtml = '';
-      if (_activeChatRecentRebuildState.result) {
-        const rr = _activeChatRecentRebuildState.result;
-        const detailRows = Array.isArray(rr.details) ? rr.details.slice(0, 10) : [];
-        const ep = rr.episode_backfill && typeof rr.episode_backfill === "object" ? rr.episode_backfill : null;
-        const blockedMismatchTurns = Array.isArray(rr.blocked_mismatch_turns) ? rr.blocked_mismatch_turns : [];
-        recentRebuildResultHtml = '<div class="mo-reindex-result">' +
-          '<strong>✅ ' + escapeAttr(t('explorer.activeRebuild.done')) + '</strong><br>' +
-          'target: ' + Number(rr.total_targeted || 0) +
-          ' / saved: ' + Number(rr.saved || 0) +
-          ' / exists: ' + Number(rr.exists || 0) +
-          ' / queued: ' + Number(rr.queued || 0) +
-          ' / skipped: ' + Number(rr.skipped || 0) +
-          ' / order: ' + escapeAttr(String(rr.target_order || ACTIVE_CHAT_REBUILD_DEFAULT_ORDER)) +
-          (Array.isArray(rr.target_turns) && rr.target_turns.length > 0 ? '<br>turns: ' + escapeAttr(formatTurnIndexPreview(rr.target_turns, 12)) : '') +
-          (blockedMismatchTurns.length > 0 ? '<br>blocked mismatch: ' + escapeAttr(formatTurnIndexPreview(blockedMismatchTurns, 16)) + ' (inspect before overwrite)' : '') +
-          (ep
-            ? '<br>episode backfill: ' + escapeAttr(String(ep.status || "")) +
-              ' / candidate: ' + Number(ep.candidate || 0) +
-              ' / generated: ' + Number(ep.generated || 0) +
-              ' / existing: ' + Number(ep.existing || 0) +
-              (ep.error ? ' / error: ' + escapeAttr(String(ep.error || "")) : '')
-            : '<br>episode backfill: unavailable') +
-          '<br><span style="font-size:11px;color:#888">write_attempted=' + escapeAttr(String(!!rr.write_attempted)) +
-          ' / llm_call_attempted=' + escapeAttr(String(!!rr.llm_call_attempted)) + '</span>' +
-          (detailRows.length > 0
-            ? '<div class="mo-reindex-row" style="font-size:11px;color:#aaa">' + detailRows.map(function(row) {
-                return '#' + escapeAttr(String(row.turn_index)) +
-                  ' ' + escapeAttr(String(row.status || "")) +
-                  ' raw=' + escapeAttr(String(row.raw_status || "")) +
-                  ' derived=' + escapeAttr(String(row.derived_status || "")) +
-                  (row.world_rule_rejudge ? ' world_rule=rejudge' : '');
-              }).join('<br>') + '</div>'
-            : '') +
-          '</div>';
-      }
-      if (_activeChatRecentRebuildState.error) {
-        recentRebuildResultHtml = '<div class="mo-reindex-error">❌ ' + escapeAttr(_activeChatRecentRebuildState.error) + '</div>';
-      }
-
-      activeChatRescanDryRunPanel = '<div class="mo-reindex-panel">' +
-        '<details open><summary class="mo-reindex-summary">' + escapeAttr(t('explorer.activeRescan.title')) + '</summary>' +
-        '<div class="mo-reindex-body">' +
-          '<div class="mo-reindex-row" style="font-size:11px;color:#888">' + escapeAttr(t('explorer.activeRescan.desc')).replace(/\n/g, '<br>') + '</div>' +
-          '<div class="mo-reindex-row">' +
-            '<button class="mo-btn mo-btn-primary" id="mo-active-chat-rescan-dry-run-btn"' +
-              (_activeChatRescanDryRunState.loading ? ' disabled' : '') + '>' +
-              (_activeChatRescanDryRunState.loading ? escapeAttr(t('explorer.activeRescan.loading')) : escapeAttr(t('explorer.activeRescan.runBtn'))) +
-            '</button>' +
-          '</div>' +
-          '<div class="mo-reindex-row">' +
-            '<label>recent N: <input type="number" id="mo-active-chat-recent-rebuild-limit" value="' + String(ACTIVE_CHAT_RECENT_REBUILD_DEFAULT_TURNS) + '" min="1" style="width:60px"></label> ' +
-            '<select id="mo-active-chat-rebuild-order">' +
-              '<option value="oldest" selected>' + escapeAttr(t('explorer.activeRebuild.orderOldest')) + '</option>' +
-              '<option value="recent">' + escapeAttr(t('explorer.activeRebuild.orderRecent')) + '</option>' +
-            '</select> ' +
-            '<button class="mo-btn mo-btn-primary" id="mo-active-chat-recent-rebuild-btn"' +
-              (_activeChatRecentRebuildState.loading ? ' disabled' : '') + '>' +
-              (_activeChatRecentRebuildState.loading ? escapeAttr(t('explorer.activeRebuild.loading')) : escapeAttr(t('explorer.activeRebuild.runBtn'))) +
-            '</button>' +
-          '</div>' +
-          dryRunResultHtml +
-          recentRebuildResultHtml +
-        '</div></details>' +
-      '</div>';
-    }
+    const activeChatRescanDryRunPanel = selectedSid && debugToolsVisible ? renderActiveChatRescanPanel() : '';
 
     // Sprint 3-D-2: Rescan panel (세션 선택 시만 표시)
-    let rescanPanel = '';
-    if (selectedSid && debugToolsVisible) {
-      let rescanResultHtml = '';
-      if (_rescanState.job && (_rescanState.loading || String(_rescanState.job.status || "") !== "completed")) {
-        rescanResultHtml += renderAdminJobProgressHtml(_rescanState.job, "Rescan Background Job", "rescan");
-      }
-      if (_rescanState.result) {
-        const r = _rescanState.result;
-        const requestedTurnCount = Number(r.requested_turn_count || 0);
-        const requestedTurnPreview = Array.isArray(r.requested_turn_preview) ? r.requested_turn_preview : [];
-        const ep = r.episode_backfill && typeof r.episode_backfill === "object" ? r.episode_backfill : null;
-        const wr = r.world_rule_backfill && typeof r.world_rule_backfill === "object" ? r.world_rule_backfill : null;
-        const hb = r.hierarchy_backfill && typeof r.hierarchy_backfill === "object" ? r.hierarchy_backfill : null;
-        const artifactCounts = r.artifact_counts && typeof r.artifact_counts === "object" ? r.artifact_counts : {};
-        const processedTurns = Array.isArray(r.processed_turns) ? r.processed_turns : [];
-        const failedTurns = Array.isArray(r.failed_turns) ? r.failed_turns : [];
-        const skippedTurns = Array.isArray(r.skipped_turns) ? r.skipped_turns : [];
-        const hChapter = hb && hb.chapter && typeof hb.chapter === "object" ? hb.chapter : null;
-        const hArc = hb && hb.arc && typeof hb.arc === "object" ? hb.arc : null;
-        const hSaga = hb && hb.saga && typeof hb.saga === "object" ? hb.saga : null;
-        const hierarchyBlockedSummary = formatHierarchyBlockedSummary(hb);
-        const artifactSummary = [
-          "mem:" + Number(artifactCounts.memories || 0),
-          "evi:" + Number(artifactCounts.evidence || 0),
-          "kg:" + Number(artifactCounts.kg_triples || 0),
-          "state:" + Number(artifactCounts.character_states || 0),
-          "rule:" + Number(artifactCounts.world_rules || 0),
-          "ep:" + Number(artifactCounts.episode_summaries || 0),
-          "ch:" + Number(artifactCounts.chapter_summaries || 0),
-          "arc:" + Number(artifactCounts.arc_summaries || 0),
-          "saga:" + Number(artifactCounts.saga_digests || 0),
-          "vec:" + Number(artifactCounts.vectors_upserted || 0),
-        ].join(" / ");
-        rescanResultHtml += '<div class="mo-reindex-result">' +
-          '<strong>✅ Rescan 완료</strong><br>' +
-          '후보: ' + Number(r.candidate_count || r.total_turns || 0) +
-          ' / 성공: ' + Number(r.succeeded || 0) +
-          ' / 실패: ' + Number(r.failed || failedTurns.length || 0) +
-          ' / 건너뜀: ' + Number(r.skipped || skippedTurns.length || 0) +
-          ' / 처리턴: ' + processedTurns.length +
-          (requestedTurnCount > 0 ? ' / 요청 턴: ' + requestedTurnCount : '') +
-          '<br>artifacts: ' + escapeAttr(artifactSummary) +
-          (requestedTurnPreview.length > 0 ? '<br>요청 미리보기: ' + escapeAttr(formatTurnIndexPreview(requestedTurnPreview)) : '') +
-          (processedTurns.length > 0 ? '<br>processed: ' + escapeAttr(formatTurnIndexPreview(processedTurns, 16)) : '') +
-          (failedTurns.length > 0 ? '<br>failed: ' + escapeAttr(failedTurns.slice(0, 8).map(function(item) { return "#" + String(item.turn_index || "?") + ":" + String(item.reason || "failed"); }).join(" / ")) : '') +
-          (skippedTurns.length > 0 ? '<br>skipped: ' + escapeAttr(skippedTurns.slice(0, 8).map(function(item) { return "#" + String(item.turn_index || "?") + ":" + String(item.reason || "skipped"); }).join(" / ")) : '') +
-          (ep ? '<br>episode backfill: ' + escapeAttr(String(ep.status || "")) + ' / candidate ' + Number(ep.candidate || 0) + ' / generated ' + Number(ep.generated || 0) + ' / existing ' + Number(ep.existing || 0) + ' / skipped ' + Number(ep.skipped || 0) + (ep.reason ? ' / reason ' + escapeAttr(String(ep.reason || "")) : '') : '') +
-          (wr ? '<br>world rule backfill: ' + escapeAttr(String(wr.status || "")) + ' / candidate ' + Number(wr.candidate || 0) + ' / generated ' + Number(wr.generated || 0) + ' / existing ' + Number(wr.existing || 0) + ' / skipped ' + Number(wr.skipped || 0) + (wr.reason ? ' / reason ' + escapeAttr(String(wr.reason || "")) : '') : '') +
-          (hb ? '<br>hierarchy backfill: chapter ' + Number(hChapter && hChapter.generated || 0) + '/' + Number(hChapter && hChapter.candidate || 0) + ' / arc ' + Number(hArc && hArc.generated || 0) + '/' + Number(hArc && hArc.candidate || 0) + ' / saga ' + Number(hSaga && hSaga.generated || 0) + '/' + Number(hSaga && hSaga.candidate || 0) + (hb.reason ? ' / reason ' + escapeAttr(String(hb.reason || "")) : '') : '') +
-          (hierarchyBlockedSummary ? '<br>hierarchy blocked: ' + escapeAttr(hierarchyBlockedSummary) : '') +
-          (formatHierarchyWaitingSummary(hb) ? '<br>' + escapeAttr(formatHierarchyWaitingSummary(hb)) : '') +
-          '</div>';
-      }
-      if (_rescanState.error) {
-        rescanResultHtml = '<div class="mo-reindex-error">❌ ' + escapeAttr(_rescanState.error) + '</div>';
-      }
-
-      rescanPanel = '<div class="mo-reindex-panel">' +
-        '<details><summary class="mo-reindex-summary">🔍 Rescan (누락 턴 채우기)</summary>' +
-        '<div class="mo-reindex-body">' +
-          '<div class="mo-reindex-row" style="font-size:11px;color:#888">' + escapeAttr(t('explorer.rescan.desc')).replace(/\n/g, '<br>') + '</div>' +
-          '<div class="mo-reindex-row">' +
-            '<label>max_items: <input type="number" id="mo-rescan-max" value="200" min="1" max="1000" style="width:70px"></label>' +
-          '</div>' +
-          '<div class="mo-reindex-row">' +
-            '<button class="mo-btn mo-btn-primary" id="mo-rescan-btn"' +
-              (_rescanState.loading ? ' disabled' : '') + '>' +
-              (_rescanState.loading ? '⏳ 처리 중...' : '▶ Rescan 실행') +
-            '</button>' +
-          '</div>' +
-          rescanResultHtml +
-        '</div></details>' +
-      '</div>';
-    }
+    const rescanPanel = selectedSid && debugToolsVisible ? renderRescanPanel() : '';
 
     // 4th-step #3: HypaMemory Import panel (세션 선택 시만 표시)
-    let hypaImportPanel = '';
-    if (selectedSid && managementMode) {
-      let hypaResultHtml = '';
-      if (_hypaImportState.result) {
-        hypaResultHtml = renderHypaImportResult(_hypaImportState.result);
-      }
-      if (_hypaImportState.error) {
-        hypaResultHtml = '<div class="mo-reindex-error">❌ ' + escapeAttr(_hypaImportState.error) + '</div>';
-      }
-
-      hypaImportPanel = '<div class="mo-reindex-panel">' +
-        '<details><summary class="mo-reindex-summary">📥 HypaMemory 가져오기</summary>' +
-        '<div class="mo-reindex-body">' +
-          '<div class="mo-reindex-row" style="font-size:11px;color:#888">' +
-            escapeAttr(t('explorer.hypaImport.desc')).replace(/\n/g, '<br>') +
-          '</div>' +
-          '<div class="mo-reindex-row">' +
-            '<button class="mo-btn mo-btn-primary" id="mo-hypa-import-btn"' +
-              (_hypaImportState.loading ? ' disabled' : '') + '>' +
-              (_hypaImportState.loading ? t('explorer.hypaImport.loading') : t('explorer.hypaImport.runBtn')) +
-            '</button>' +
-          '</div>' +
-          hypaResultHtml +
-        '</div></details>' +
-      '</div>';
-    }
+    const hypaImportPanel = selectedSid && managementMode ? renderHypaImportPanel() : '';
 
     const tabItems = getExplorerTabItems();
     const activeTabItem = tabItems.find(function(item) { return item.key === _explorer.activeTab; }) || { label: _explorer.activeTab, count: 0 };

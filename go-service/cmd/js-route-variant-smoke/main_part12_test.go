@@ -756,7 +756,7 @@ func TestBeforeRequestSessionRouteFailureKeepsRisuPayloadRuntime(t *testing.T) {
 		}
 	}
 	src := readArchiveCenterJS(t)
-	beforeRequest := extractArchiveCenterJSAsyncFunction(t, src, "onBeforeRequest") + "\n" + extractArchiveCenterJSFunction(t, src, "finishFailedBeforeRequestPreparation") + "\nfunction recordHostDiagnostic(event) {} // Device-local logging is an external boundary here." + "\nfunction observeTurnWorkflowHUDTiming() {} // Timing UI is exercised in its dedicated runtime fixture." + "\nfunction startRisuModelBridge() {} // The Risu model bridge has its own tests."
+	beforeRequest := extractBeforeRequestForTest(t, src)
 	script := beforeRequest + `
 const SESSION_FALLBACK = "default";
 const settings = {enabled:true};
@@ -1611,7 +1611,7 @@ func TestRegisteredRequestCallbacksDetachExactBeforeRequestContext(t *testing.T)
 		extractArchiveCenterJSFunction(t, src, "finalConfirmationRequestContextHasReusablePayloadPlan"),
 		extractArchiveCenterJSFunction(t, src, "installFinalConfirmationRequestContext"),
 		extractArchiveCenterJSFunction(t, src, "acceptRisuAfterRequestFinal"),
-		extractArchiveCenterJSAsyncFunction(t, src, "onBeforeRequest") + "\n" + extractArchiveCenterJSFunction(t, src, "finishFailedBeforeRequestPreparation") + "\nfunction recordHostDiagnostic(event) {} // Device-local logging is an external boundary here." + "\nfunction observeTurnWorkflowHUDTiming() {} // Timing UI is exercised in its dedicated runtime fixture." + "\nfunction startRisuModelBridge() {} // The Risu model bridge has its own tests.",
+		extractBeforeRequestForTest(t, src),
 		(archiveTranslationOriginalReadJS(t, src) + extractArchiveCenterJSFunction(t, src, "onAfterRequest")) + "\nfunction observeTurnWorkflowHUDTiming() {} // Timing UI is exercised in its dedicated runtime fixture." + "\nfunction startRisuModelBridge() {} // The Risu model bridge has its own tests.",
 		extractArchiveCenterJSAsyncFunction(t, src, "registerRisuLifecycleHooks") + "\nfunction startRisuModelBridge() {} // The Risu model bridge has its own tests.",
 		extractArchiveCenterJSFunction(t, src, "startTurnWorkflowHUDWatch"),
@@ -1975,7 +1975,7 @@ func TestFailOnceProviderRetryUsesProductionBeforeRequestFastPath(t *testing.T) 
 		extractArchiveCenterJSFunction(t, src, "installFinalConfirmationRequestContext"),
 		extractArchiveCenterJSFunction(t, src, "renderTurnWorkflowHUDSameRequestRetry"),
 		extractArchiveCenterJSFunction(t, src, "rememberTurnWorkflowHUDHostWarning"),
-		extractArchiveCenterJSAsyncFunction(t, src, "onBeforeRequest") + "\n" + extractArchiveCenterJSFunction(t, src, "finishFailedBeforeRequestPreparation") + "\nfunction recordHostDiagnostic(event) {} // Device-local logging is an external boundary here." + "\nfunction observeTurnWorkflowHUDTiming() {} // Timing UI is exercised in its dedicated runtime fixture." + "\nfunction startRisuModelBridge() {} // The Risu model bridge has its own tests.",
+		extractBeforeRequestForTest(t, src),
 	}, "\n")
 	script := functions + `
 const settings={enabled:true,debug:false,turnFinalizationMode:'next_user_input'};

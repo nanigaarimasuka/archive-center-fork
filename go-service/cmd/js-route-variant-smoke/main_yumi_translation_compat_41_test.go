@@ -79,7 +79,7 @@ function record(model) { return JSON.stringify({v:1, model, status:"done", trans
 
 func TestBeforeRequestUsesYumiOriginalOnlyForArchiveReadPaths(t *testing.T) {
 	src := readArchiveCenterJS(t)
-	beforeRequest := extractArchiveCenterJSAsyncFunction(t, src, "onBeforeRequest")
+	beforeRequest := extractBeforeRequestForTest(t, src)
 
 	for _, needle := range []string{
 		`const yumiArchiveReadContext = await buildYumiV1ArchiveReadContext(`,
@@ -88,7 +88,7 @@ func TestBeforeRequestUsesYumiOriginalOnlyForArchiveReadPaths(t *testing.T) {
 		`resolveContinuityTriggerInfo(userInput, archiveReadMessages, orchSessionId`,
 		`tryPrepareTurn(orchSessionId, userInput, archiveReadMessages, continuityInfo`,
 		`const recentContext = getHostContextMessages(archiveReadMessages)`,
-		`const { payload: injectedPayload, injectionResult } = applyContextInjection(outgoingPayload, lastOrchResult)`,
+		`const { payload: injectedPayload, injectionResult } = applyContextInjection(outgoingPayload, orchResult)`,
 	} {
 		if !strings.Contains(beforeRequest, needle) {
 			t.Errorf("beforeRequest Yumi original-source wiring missing %q", needle)
