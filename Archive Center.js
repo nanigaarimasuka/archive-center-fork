@@ -45996,6 +45996,1177 @@
     } catch { /* silent */ }
   }
 
+  // The session list of the memory tab: choose, stitch, attach, copy, move, roll back, delete.
+  function attachMemorySessionEvents() {
+    document.querySelectorAll("[data-memory-admin-session-id]").forEach((sessionButton) => {
+      sessionButton.addEventListener("click", (event) => {
+        event.preventDefault();
+        selectWorkspaceSession(String(sessionButton.getAttribute("data-memory-admin-session-id") || ""), "memory_admin");
+      });
+    });
+    const runMemorySessionAction = async function(action) {
+      try {
+        await action();
+      } finally {
+        if (_settingsActiveTab === "memory_admin") {
+          await explorerFetchSessions();
+          await refreshExplorerUI();
+        }
+      }
+    };
+    document.querySelectorAll("[data-timeline-session-delete-id]").forEach((button) => {
+      button.addEventListener("click", (event) => {
+        event.preventDefault();
+        const sid = button.getAttribute("data-timeline-session-delete-id") || "";
+        runMemorySessionAction(() => deleteTimelineSessionFromBackend(sid));
+      });
+    });
+    const stitchOpen = document.getElementById("mo-session-stitch-open");
+    if (stitchOpen) stitchOpen.addEventListener("click", () => openSessionStitchDialog().catch(error => {
+      setSessionMigrationUiStatus("fail", "이어붙이기 창을 열지 못했습니다. " + String(error && error.message || error));
+      refreshExplorerUI();
+    }));
+    document.querySelectorAll("[data-timeline-session-attach-id]").forEach((button) => {
+      button.addEventListener("click", (event) => {
+        event.preventDefault();
+        const sid = button.getAttribute("data-timeline-session-attach-id") || "";
+        runMemorySessionAction(() => attachTimelineSessionToCurrentChat(sid));
+      });
+    });
+    document.querySelectorAll("[data-timeline-session-copy-id]").forEach((button) => {
+      button.addEventListener("click", (event) => {
+        event.preventDefault();
+        const sid = button.getAttribute("data-timeline-session-copy-id") || "";
+        runMemorySessionAction(() => runTimelineSessionCopy(sid));
+      });
+    });
+    document.querySelectorAll("[data-timeline-session-migrate-id]").forEach((button) => {
+      button.addEventListener("click", (event) => {
+        event.preventDefault();
+        const sid = button.getAttribute("data-timeline-session-migrate-id") || "";
+        runMemorySessionAction(() => runTimelineSessionMigration(sid));
+      });
+    });
+    document.querySelectorAll("[data-timeline-session-route-retry-id]").forEach((button) => {
+      button.addEventListener("click", (event) => {
+        event.preventDefault();
+        runMemorySessionAction(() => retryTimelineSessionMigrationRoute());
+      });
+    });
+    document.querySelectorAll("[data-timeline-session-rollback-id]").forEach((button) => {
+      button.addEventListener("click", (event) => {
+        event.preventDefault();
+        runMemorySessionAction(() => runTimelineSessionMigrationRollback());
+      });
+    });
+    document.querySelectorAll("[data-timeline-session-cleanup-id]").forEach((button) => {
+      button.addEventListener("click", (event) => {
+        event.preventDefault();
+        runMemorySessionAction(() => runTimelineSessionMigrationCleanup());
+      });
+    });
+  }
+
+  // The queue, the session repair panel and the running jobs.
+  function attachSessionWorkEvents() {
+    bindKeptOpenDetails(document.getElementById("mo-explorer-root"));
+    const queuePanel = sessionQueuePanel();
+    if (queuePanel) {
+      const queueSessionId = String(queuePanel.getAttribute("data-session-queue-panel") || "");
+      ensureSessionQueueStream(queueSessionId);
+      queuePanel.addEventListener("click", function(event) {
+        const target = event.target && event.target.closest ? event.target : null;
+        if (!target) return;
+        if (target.closest("[data-session-queue-cancel]")) {
+          cancelSessionQueues(queueSessionId);
+        } else if (target.closest("[data-session-queue-reconnect]")) {
+          ensureSessionQueueStream(queueSessionId);
+          paintSessionQueuePanel();
+        }
+      });
+    } else {
+      stopSessionQueueStream();
+    }
+    const sessionNormalizePanel = document.querySelector("[data-session-normalize-panel]");
+    if (sessionNormalizePanel) {
+      sessionNormalizePanel.addEventListener("toggle", () => {
+        _sessionNormalizeState.panelOpen = !!sessionNormalizePanel.open;
+      });
+    }
+    document.querySelectorAll("[data-session-normalize-dismiss]").forEach((button) => {
+      button.addEventListener("click", () => {
+        const jobId = String(_sessionNormalizeState.job && _sessionNormalizeState.job.job_id || "").trim();
+        if (jobId) cancelAdminBackgroundJobStream("session_normalize", jobId);
+        _sessionNormalizeState.loading = false;
+        _sessionNormalizeState.error = null;
+        _sessionNormalizeState.result = null;
+        _sessionNormalizeState.job = null;
+        _sessionNormalizeState.planWarning = "";
+        _sessionNormalizeState.panelOpen = false;
+        refreshExplorerUI({ preserveScroll: true });
+      });
+    });
+    bindSessionNormalizeReviewActions();
+    document.querySelectorAll("[data-admin-job-refresh]").forEach((button) => {
+      button.addEventListener("click", async () => {
+        const kind = String(button.getAttribute("data-admin-job-refresh") || "");
+        const stateByKind = {
+          reindex: _reindexState,
+          rescan: _rescanState,
+          session_normalize: _sessionNormalizeState,
+        };
+        const state = stateByKind[kind];
+        const jobId = String(state && state.job && state.job.job_id || "").trim();
+        if (state && jobId) await pollAdminBackgroundJob(kind, state, jobId);
+      });
+    });
+    document.querySelectorAll("[data-admin-job-cancel]").forEach((button) => {
+      button.addEventListener("click", async () => {
+        const kind = String(button.getAttribute("data-admin-job-cancel") || "");
+        const stateByKind = {
+          reindex: _reindexState,
+          rescan: _rescanState,
+          session_normalize: _sessionNormalizeState,
+        };
+        const state = stateByKind[kind];
+        const jobId = String(state && state.job && state.job.job_id || "").trim();
+        if (state && jobId) await cancelAdminBackgroundJob(kind, state, jobId);
+      });
+    });
+  }
+
+  // Tabs, batch selection, opening an item and loading more, on every tab.
+  function attachExplorerListEvents() {
+    // Sprint 2-G: "현재 채팅 보기" — 활성 세션으로 필터 전환
+    document.querySelectorAll(".mo-ex-goto-live").forEach(el => {
+      el.addEventListener("click", async () => {
+        if (_explorer.activeChatSessionId) {
+          explorerResetAllBatchDelete();
+          await loadTimelineData(true, {
+            sessionId: _explorer.activeChatSessionId,
+            skipRuntimeSessionResolve: true,
+            skipSessionListRefresh: true,
+          });
+          await explorerLoadTab(_explorer.activeTab, true);
+          await refreshExplorerUI();
+        }
+      });
+    });
+    // Tab switching
+    document.querySelectorAll(".mo-ex-tab").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        const tab = btn.dataset.tab;
+        if (tab && tab !== _explorer.activeTab) {
+          explorerResetAllBatchDelete();
+          _explorer.activeTab = tab;
+          explorerShowTabLoading(tab);
+          explorerRenderActiveTabShell();
+          const state = explorerPagedStateForTab(tab);
+          if (state) state.loading = false;
+          await explorerLoadTab(tab, true);
+          await refreshExplorerUI({ preserveScroll: true });
+        }
+      });
+    });
+    document.querySelectorAll(".mo-hierarchy-subtab[data-hierarchy-subtab]").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        const subTab = btn.dataset.hierarchySubtab;
+        if (!subTab || subTab === _explorer.hierarchySubTab) return;
+        _explorer.hierarchySubTab = subTab;
+        if (subTab === "chapters" || subTab === "arcs" || subTab === "sagas") {
+          const state = explorerPagedStateForTab(subTab);
+          if (state && state.items.length === 0 && !state.loading) {
+            await explorerFetchHierarchyList(subTab, true);
+          }
+        } else if (subTab === "episodes" && _explorer.episodes.items.length === 0 && !_explorer.episodes.loading) {
+          await explorerFetchEpisodes(true);
+        }
+        await refreshExplorerUI({ preserveScroll: true });
+      });
+    });
+    document.querySelectorAll(".mo-ex-batch-mode-btn[data-batch-tab]").forEach(btn => {
+      btn.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (_explorer.batchDelete.busy) return;
+        const tab = btn.dataset.batchTab;
+        if (!tab) return;
+        explorerSetBatchDeleteMode(tab, !explorerIsBatchDeleteMode(tab));
+        explorerSyncBatchDeleteSelection(tab);
+        refreshExplorerUI({ preserveScroll: true });
+      });
+    });
+    document.querySelectorAll(".mo-ex-batch-select-all[data-batch-tab]").forEach(cb => {
+      cb.addEventListener("click", (e) => e.stopPropagation());
+      cb.addEventListener("change", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (_explorer.batchDelete.busy) return;
+        const tab = cb.dataset.batchTab;
+        if (!tab) return;
+        explorerSelectAllVisibleBatchDeleteTargets(tab, !!cb.checked);
+        refreshExplorerUI({ preserveScroll: true });
+      });
+    });
+    document.querySelectorAll(".mo-ex-batch-delete-btn[data-batch-tab]").forEach(btn => {
+      btn.addEventListener("click", async (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        const tab = btn.dataset.batchTab;
+        if (!tab) return;
+        await explorerRunBatchDelete(tab);
+      });
+    });
+    document.querySelectorAll(".mo-ex-batch-check[data-batch-tab][data-batch-key]").forEach(cb => {
+      cb.addEventListener("click", (e) => e.stopPropagation());
+      cb.addEventListener("change", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (_explorer.batchDelete.busy) return;
+        const tab = cb.dataset.batchTab;
+        const key = cb.dataset.batchKey;
+        if (!tab || !key) return;
+        explorerToggleBatchDeleteSelection(tab, key, !!cb.checked);
+        refreshExplorerUI({ preserveScroll: true });
+      });
+    });
+    // Expand/collapse items
+    document.querySelectorAll(".mo-ex-item").forEach(el => {
+      const expandBtn = el.querySelector(".mo-ex-expand-btn");
+      if (expandBtn) {
+        expandBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          const type = el.dataset.expandType;
+          const id = parseInt(el.dataset.expandId, 10);
+          if (type && !isNaN(id)) {
+            explorerToggleExpand(type, id);
+            refreshExplorerUI({ preserveScroll: true });
+          }
+        });
+      }
+    });
+    // "더 보기" buttons
+    document.querySelectorAll(".mo-ex-more-btn").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        const type = btn.dataset.moreType;
+        if (type === "chat_logs") await explorerFetchChatLogs(false);
+        else if (type === "memories") await explorerFetchMemories(false);
+        else if (type === "direct_evidence") await explorerFetchDirectEvidence(false);
+        else if (type === "kg_triples") await explorerFetchKgTriples(false);
+        else if (type === "lorebook") await explorerFetchLorebook(false);
+        else if (type === "episodes") await explorerFetchEpisodes(false);
+        else if (type === "chapters" || type === "arcs" || type === "sagas") await explorerFetchHierarchyList(type, false);
+        await refreshExplorerUI();
+      });
+    });
+  }
+
+  // Evidence review and the trust tab.
+  function attachExplorerTrustEvents() {
+    // ── EA-1c: Direct Evidence review/revalidate 액션 버튼 ──
+    document.querySelectorAll(".mo-de-action-btn[data-de-action]").forEach(btn => {
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const action = btn.dataset.deAction;
+        const recordId = parseInt(btn.dataset.deId, 10);
+        if (!action || isNaN(recordId)) return;
+
+        let confirmMsg = t('common.confirmContinue');
+        if (action === "review_verified") {
+          confirmMsg = t('explorer.directEvidence.reviewConfirmVerified').replace('{id}', String(recordId));
+        } else if (action === "review_needs_review") {
+          confirmMsg = t('explorer.directEvidence.reviewConfirmNeedsReview').replace('{id}', String(recordId));
+        } else if (action === "revalidate") {
+          confirmMsg = t('explorer.directEvidence.revalidateConfirm').replace('{id}', String(recordId));
+        }
+
+        const confirmed = confirm(confirmMsg);
+        if (!confirmed) return;
+
+        if (action === "review_verified") {
+          await explorerReviewDirectEvidence(recordId, "verified");
+        } else if (action === "review_needs_review") {
+          await explorerReviewDirectEvidence(recordId, "needs_review");
+        } else if (action === "revalidate") {
+          await explorerRevalidateDirectEvidence(recordId);
+        }
+      });
+    });
+    // I-3c: Trust tab — pin/suppress/correct 버튼
+    document.querySelectorAll(".mo-trust-btn[data-trust-model]").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        const model = btn.dataset.trustModel;
+        const id    = Number(btn.dataset.trustId);
+        const field = btn.dataset.trustField;
+        const value = btn.dataset.trustVal === "true";
+        await explorerPatchTrust(model, id, field, value);
+      });
+    });
+    // Trust tab — 항목 수정 버튼
+    document.querySelectorAll(".mo-trust-edit-btn[data-trust-edit-model]").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        const model = btn.dataset.trustEditModel;
+        const id = Number(btn.dataset.trustEditId);
+        if (!model || Number.isNaN(id)) return;
+        if (_explorer.editingItem) explorerCancelEdit();
+
+        if (model === "storyline") {
+          const item = _explorer.trust.storylines.find(s => s.id === id);
+          if (!item) return;
+          explorerStartEdit("sl", id, {
+            name: item.name || "",
+            status: item.status || "active",
+            current_context: item.current_context || "",
+          });
+        } else if (model === "worldRule") {
+          const item = _explorer.trust.worldRules.find(r => r.id === id);
+          if (!item) return;
+          explorerStartEdit("wr", id, {
+            key: item.key || "",
+            value_json: item.value_json == null ? "" : String(item.value_json),
+            category: item.category || "",
+            scope: item.scope || "root",
+            scope_name: item.scope_name || "",
+          });
+        } else if (model === "hook") {
+          const item = _explorer.trust.hooks.find(h => h.id === id);
+          if (!item) return;
+          explorerStartEdit("hk", id, {
+            title: item.title || "",
+            status: item.status || "open",
+            resolution_note: item.resolution_note || "",
+          });
+        }
+        await refreshExplorerUI();
+      });
+    });
+    // Trust tab — 항목 삭제 버튼
+    document.querySelectorAll(".mo-trust-del-btn[data-trust-del-model]").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        const model = btn.dataset.trustDelModel;
+        const id = Number(btn.dataset.trustDelId);
+        if (!model || Number.isNaN(id)) return;
+        if (model === "storyline") await explorerDeleteStorylineItem(id);
+        else if (model === "worldRule") await explorerDeleteWorldRuleItem(id);
+        else if (model === "hook") await explorerDeleteHookItem(id);
+      });
+    });
+    // I-3c: Trust tab — 새로고침 버튼
+    document.querySelectorAll(".mo-trust-reload").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        await explorerFetchTrust();
+        await refreshExplorerUI();
+      });
+    });
+  }
+
+  function attachExplorerWorldEvents() {
+    // I-4d: World tab — scope 선택 버튼 (pendingScope만 변경; activeScope는 저장 후 변경)
+    document.querySelectorAll(".mo-world-scope-btn[data-world-scope]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const wg = _explorer.worldGraph;
+        wg.pendingScope = btn.dataset.worldScope;
+        // scope 전환 시 _scopeNames에서 해당 scope의 name 자동 로드
+        // (각 scope별 독립 저장이므로 다른 scope name이 섞이지 않음)
+        refreshExplorerUI();
+      });
+    });
+    document.querySelectorAll(".mo-world-scope-view-btn[data-world-scope-view]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const wg = _explorer.worldGraph;
+        wg.scopeView = btn.dataset.worldScopeView || "all";
+        refreshExplorerUI();
+      });
+    });
+    // I-4d: World tab — scope_name 입력 필드 값 추적 (현재 pendingScope 기준으로 저장)
+    const scopeNameInputEl = document.querySelector("[data-world-scope-name-input]");
+    if (scopeNameInputEl) {
+      scopeNameInputEl.addEventListener("input", () => {
+        const wg = _explorer.worldGraph;
+        const sc = wg.pendingScope || wg.activeScope;
+        wg._scopeNames[sc] = scopeNameInputEl.value.trim() || null;
+      });
+    }
+    // I-4d: World tab — scope 저장 버튼 (pendingScope + _scopeNames 기준)
+    document.querySelectorAll("[data-world-scope-apply]").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        const wg = _explorer.worldGraph;
+        const scope = wg.pendingScope || wg.activeScope;
+        const name  = scope === "root" ? null : (wg._scopeNames[scope] || null);
+        await explorerSetWorldScope(scope, name);
+      });
+    });
+    // I-4d: World tab — 새로고침 버튼
+    document.querySelectorAll(".mo-world-reload").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        await explorerFetchWorldGraph();
+      });
+    });
+    // World tab — rule 수정 버튼
+    document.querySelectorAll(".mo-world-rule-edit[data-world-rule-edit-id]").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        const id = Number(btn.dataset.worldRuleEditId);
+        if (Number.isNaN(id)) return;
+        const item = explorerFindWorldRuleById(id);
+        if (!item) return;
+        if (_explorer.editingItem) explorerCancelEdit();
+        explorerStartEdit("wr", id, {
+          key: item.key || "",
+          value_json: item.value_json == null ? "" : String(item.value_json),
+          category: item.category || "",
+          scope: item.scope || "root",
+          scope_name: item.scope_name || "",
+        });
+        await refreshExplorerUI();
+      });
+    });
+    // World tab — rule 삭제 버튼
+    document.querySelectorAll(".mo-world-rule-del[data-world-rule-del-id]").forEach(btn => {
+      btn.addEventListener("click", async () => {
+        const id = Number(btn.dataset.worldRuleDelId);
+        if (Number.isNaN(id)) return;
+        await explorerDeleteWorldRuleItem(id);
+      });
+    });
+  }
+
+  // The buttons on one stored record: regenerate, edit, delete, feedback.
+  function attachExplorerRecordEvents() {
+    // ── 메모리 재생성 버튼 (chat_logs 탭) ──
+    document.querySelectorAll(".mo-regen-btn[data-regen-turn]").forEach(btn => {
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const turnIndex = parseInt(btn.dataset.regenTurn, 10);
+        if (isNaN(turnIndex)) return;
+        await explorerRegenerateMemory(turnIndex);
+      });
+    });
+    // ── Sprint 2-F: Edit 버튼 ──
+    document.querySelectorAll(".mo-ed-edit-btn").forEach(btn => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const type = btn.dataset.editType;
+        const id = parseInt(btn.dataset.editId, 10);
+        if (!type || isNaN(id)) return;
+
+        // 기존 편집 취소
+        if (_explorer.editingItem) explorerCancelEdit();
+
+        // 편집할 항목의 현재 값을 가져온다
+        if (type === "mem") {
+          const item = _explorer.memories.items.find(i => i.id === id);
+          if (item) {
+            let prettyJson = item.summary_json || "";
+            try {
+              if (typeof prettyJson === "string" && prettyJson.trim().startsWith("{")) {
+                prettyJson = JSON.stringify(JSON.parse(prettyJson), null, 2);
+              }
+            } catch { /* 원문 그대로 */ }
+            explorerStartEdit("mem", id, {
+              summary_json: prettyJson,
+              importance: item.importance,
+              archive_wing: item.archive_wing || "",
+              archive_room: item.archive_room || "",
+            });
+          }
+        } else if (type === "kg") {
+          const item = _explorer.kgTriples.items.find(i => i.id === id);
+          if (item) {
+            explorerStartEdit("kg", id, {
+              subject: item.subject || "",
+              predicate: item.predicate || "",
+              object: item.object || "",
+              valid_from: item.valid_from,
+              valid_to: item.valid_to,
+            });
+          }
+        } else if (type === "de") {
+          const item = _explorer.directEvidence.items.find(i => i.id === id);
+          if (item) {
+            explorerStartEdit("de", id, {
+              evidence_text: item.evidence_text || "",
+              archive_state: item.archive_state || item.normalized_archive_state || "",
+              capture_verification: item.capture_verification || item.normalized_capture_verification || "",
+              committed_gate: item.committed_gate || item.normalized_committed_gate || "",
+              repair_needed: String(!!item.repair_needed),
+              tombstoned: String(!!item.tombstoned),
+              superseded_by_id: item.superseded_by_id || "",
+            });
+          }
+        } else if (type === "entity_memory") {
+          const item = (_explorer.entities.memoryItems || []).find(i => Number(i.id) === id);
+          if (item) {
+            explorerStartEdit("entity_memory", id, {
+              persona_entity_key: item.persona_entity_key || item.owner_entity_key || "",
+              persona_entity_name: item.persona_entity_name || item.owner_entity_name || "",
+              owner_entity_key: item.owner_entity_key || item.persona_entity_key || "",
+              owner_entity_name: item.owner_entity_name || item.persona_entity_name || "",
+              owner_entity_role: item.owner_entity_role || "protagonist",
+              owner_visibility: item.owner_visibility || "player_known",
+              source_character_name: item.source_character_name || "",
+              memory_text: item.memory_text || "",
+              evidence_excerpt: item.evidence_excerpt || "",
+              secret_guard: String(!!item.secret_guard),
+              portability: item.portability || "portable_persona_recollection",
+              target_reveal_policy: item.target_reveal_policy || "requires_explicit_attachment",
+              tags_json: item.tags_json || "[]",
+              importance_10: item.importance_10 ?? "",
+              emotional_weight: item.emotional_weight ?? "",
+            });
+          }
+        }
+        refreshExplorerUI();
+      });
+    });
+    // ── Sprint 3-A-1: Delete 버튼 (확인 절차 포함) ──
+    document.querySelectorAll(".mo-del-btn").forEach(btn => {
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const type = btn.dataset.delType;
+        const id = parseInt(btn.dataset.delId, 10);
+        const turnIndex = parseInt(btn.dataset.delTurn, 10);
+        if (!type || isNaN(id)) return;
+
+        // 삭제 대상 정보 수집
+        let confirmMsg = "";
+        if (type === "mem") {
+          const item = _explorer.memories.items.find(i => i.id === id);
+          const preview = item ? (item.summary_preview || t('common.empty')).slice(0, 80) : "?";
+          const session = item ? item.chat_session_id : explorerSessionId();
+          confirmMsg = "[" + t('explorer.delete.memTitle') + "]\n\n" +
+            "ID: #" + id + "\n" +
+            "Session: " + (session || "?") + "\n" +
+            t('explorer.delete.preview') + ": " + preview + "\n\n" +
+            t('explorer.delete.confirmWarn');
+        } else if (type === "kg") {
+          const item = _explorer.kgTriples.items.find(i => i.id === id);
+          const triple = item ? formatDisplayKgTripleLine(item, true) : "?";
+          const session = item ? item.chat_session_id : explorerSessionId();
+          confirmMsg = "[" + t('explorer.delete.kgTitle') + "]\n\n" +
+            "ID: #" + id + "\n" +
+            "Session: " + (session || "?") + "\n" +
+            "Triple: " + triple + "\n\n" +
+            t('explorer.delete.confirmWarn');
+        } else if (type === "log") {
+          const item = _explorer.chatLogs.items.find(i => i.id === id);
+          const userPreview = item && item.user ? (item.user.preview || item.user.content || "").slice(0, 60) : t('explorer.chatLogs.missing');
+          const assistantPreview = item && item.assistant ? (item.assistant.preview || item.assistant.content || "").slice(0, 60) : t('explorer.chatLogs.missing');
+          const preview = t('explorer.chatLogs.userInput') + ": " + userPreview + " / " +
+            t('explorer.chatLogs.assistantOutput') + ": " + assistantPreview;
+          const session = item ? item.chat_session_id : explorerSessionId();
+          if (isNaN(turnIndex)) return;
+          confirmMsg = "[" + t('explorer.delete.chatLogTitle') + "]\n\n" +
+            "ID: #" + id + "\n" +
+            "Session: " + (session || "?") + "\n" +
+            t('explorer.delete.turnLabel') + ": " + turnIndex + "\n" +
+            t('explorer.delete.preview') + ": " + preview + "\n\n" +
+            t('explorer.delete.rollbackWarn');
+        } else if (type === "de") {
+          const item = _explorer.directEvidence.items.find(i => i.id === id);
+          const preview = item ? (item.evidence_preview || item.evidence_text || t('common.empty')).slice(0, 80) : "?";
+          const session = item ? item.chat_session_id : explorerSessionId();
+          confirmMsg = t('explorer.directEvidence.deleteConfirm').replace('{id}', String(id)) + "\n\n" +
+            "Session: " + (session || "?") + "\n" +
+            t('explorer.delete.preview') + ": " + preview;
+        } else {
+          return;
+        }
+
+        const confirmed = confirm(confirmMsg);
+        if (!confirmed) return;
+
+        if (type === "mem") {
+          await explorerDeleteMemory(id);
+        } else if (type === "kg") {
+          await explorerDeleteKgTriple(id);
+        } else if (type === "de") {
+          await explorerDeleteDirectEvidence(id, { skipConfirm: true });
+        } else if (type === "log") {
+          await explorerDeleteChatLogTurn(turnIndex);
+        }
+      });
+    });
+    // ── Sprint 3-E-4: Feedback 버튼 ──
+    document.querySelectorAll(".mo-fb-btn").forEach(btn => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const fbType = btn.dataset.fbType;
+        const fbId = parseInt(btn.dataset.fbId, 10);
+        const fbVal = btn.dataset.fbVal;
+        if (!fbType || !fbId || !fbVal) return;
+        // 같은 값 재클릭 시 무시
+        const key = feedbackKey(fbType, fbId);
+        const cur = _feedback.latest[key];
+        if (cur && cur.feedback_value === fbVal) return;
+        feedbackSubmit(fbType, fbId, fbVal, null);
+      });
+    });
+  }
+
+  // Characters, places and items: merging names, editing, deleting.
+  function attachExplorerEntityEvents() {
+    // ── Entities: 서브탭 전환 ──
+    document.querySelectorAll("[data-ent-subtab]").forEach(btn => {
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const sub = btn.dataset.entSubtab;
+        if (sub) {
+          if (sub !== _explorer.entities.activeSubTab) explorerResetBatchDeleteTab("entities");
+          _explorer.entities.activeSubTab = sub;
+          if (sub === "memories") {
+            await explorerFetchSelectedEntityMemoryItems();
+          }
+          refreshExplorerUI();
+        }
+      });
+    });
+    document.querySelectorAll("[data-ent-identity-target]").forEach(select => {
+      select.addEventListener("change", (e) => {
+        const state = _explorer.entities.identityMerge;
+        state.targetId = String(e.target && e.target.value || "");
+        state.sourceIds.delete(state.targetId);
+        state.preview = null; state.error = ""; state.status = "";
+        refreshExplorerUI();
+      });
+    });
+    document.querySelectorAll("[data-ent-identity-source]").forEach(btn => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const id = String(btn.getAttribute("data-ent-identity-source") || "");
+        const state = _explorer.entities.identityMerge;
+        if (!id || id === state.targetId) return;
+        if (state.sourceIds.has(id)) state.sourceIds.delete(id); else state.sourceIds.add(id);
+        state.preview = null; state.error = ""; state.status = "";
+        refreshExplorerUI();
+      });
+    });
+    document.querySelectorAll("[data-ent-identity-manage]").forEach(btn => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const id = String(btn.getAttribute("data-ent-identity-manage") || "");
+        const state = _explorer.entities.identityMerge;
+        if (!id || !state) return;
+        state.targetId = id;
+        state.sourceIds.delete(id);
+        state.preview = null; state.error = ""; state.status = "";
+        refreshExplorerUI();
+      });
+    });
+    document.querySelectorAll("[data-ent-identity-preview]").forEach(btn => {
+      btn.addEventListener("click", async (e) => { e.stopPropagation(); await explorerRunCharacterIdentityMerge("preview"); });
+    });
+    document.querySelectorAll("[data-ent-identity-apply]").forEach(btn => {
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        if (!confirm(t('explorer.entities.identityMergeConfirm'))) return;
+        await explorerRunCharacterIdentityMerge("apply");
+      });
+    });
+    document.querySelectorAll("[data-ent-identity-unmerge-source]").forEach(btn => {
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        if (!confirm(t('explorer.entities.identityUnmergeConfirm'))) return;
+        await explorerRunCharacterIdentityMerge("unmerge", btn.getAttribute("data-ent-identity-unmerge-source"), btn.getAttribute("data-ent-identity-unmerge-target"));
+      });
+    });
+    document.querySelectorAll("[data-ent-item-identity-target]").forEach(select => {
+      select.addEventListener("change", (e) => {
+        const state = _explorer.entities.itemIdentityMerge;
+        state.targetId = String(e.target && e.target.value || "");
+        state.sourceIds.delete(state.targetId);
+        state.preview = null; state.error = ""; state.status = "";
+        refreshExplorerUI();
+      });
+    });
+    document.querySelectorAll("[data-ent-item-identity-source]").forEach(btn => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const id = String(btn.getAttribute("data-ent-item-identity-source") || "");
+        const state = _explorer.entities.itemIdentityMerge;
+        if (!id || id === state.targetId) return;
+        if (state.sourceIds.has(id)) state.sourceIds.delete(id); else state.sourceIds.add(id);
+        state.preview = null; state.error = ""; state.status = "";
+        refreshExplorerUI();
+      });
+    });
+    document.querySelectorAll("[data-ent-item-identity-preview]").forEach(btn => {
+      btn.addEventListener("click", async (e) => { e.stopPropagation(); await explorerRunItemIdentityMerge("preview"); });
+    });
+    document.querySelectorAll("[data-ent-item-identity-apply]").forEach(btn => {
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        if (!confirm(t('explorer.entities.itemIdentityMergeConfirm'))) return;
+        await explorerRunItemIdentityMerge("apply");
+      });
+    });
+    document.querySelectorAll("[data-ent-item-identity-unmerge-source]").forEach(btn => {
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        if (!confirm(t('explorer.entities.identityUnmergeConfirm'))) return;
+        await explorerRunItemIdentityMerge("unmerge", btn.getAttribute("data-ent-item-identity-unmerge-source"), btn.getAttribute("data-ent-item-identity-unmerge-target"));
+      });
+    });
+    document.querySelectorAll("[data-ent-memory-bundle-key]").forEach(btn => {
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const key = btn.getAttribute("data-ent-memory-bundle-key") || "";
+        if (!key || key === _explorer.entities.selectedMemoryBundleKey) return;
+        _explorer.entities.selectedMemoryBundleKey = key;
+        if (_explorer.entities.forceMergeKeys instanceof Set) _explorer.entities.forceMergeKeys.delete(key);
+        _explorer.entities.memoryItems = [];
+        refreshExplorerUI();
+        await explorerFetchSelectedEntityMemoryItems();
+        refreshExplorerUI();
+      });
+    });
+    document.querySelectorAll("[data-ent-force-merge-toggle]").forEach(btn => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const key = btn.getAttribute("data-ent-force-merge-toggle") || "";
+        const ent = _explorer.entities;
+        if (!key || key === ent.selectedMemoryBundleKey) return;
+        if (!(ent.forceMergeKeys instanceof Set)) ent.forceMergeKeys = new Set();
+        if (ent.forceMergeKeys.has(key)) ent.forceMergeKeys.delete(key);
+        else ent.forceMergeKeys.add(key);
+        ent.forceMergeError = "";
+        ent.forceMergeStatus = "";
+        refreshExplorerUI();
+      });
+    });
+    document.querySelectorAll("[data-ent-force-merge-apply]").forEach(btn => {
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        await explorerRunEntityForceMerge();
+      });
+    });
+    document.querySelectorAll("[data-ent-alias-repair]").forEach(btn => {
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const mode = btn.getAttribute("data-ent-alias-repair") || "dry-run";
+        await explorerRunEntityAliasRepair(mode === "apply");
+      });
+    });
+    document.querySelectorAll("[data-ent-memory-delete-id]").forEach(btn => {
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const id = Number(btn.getAttribute("data-ent-memory-delete-id") || "0");
+        if (!id) return;
+        await explorerDeleteSubjectiveEntityMemory(id);
+      });
+    });
+    // ── Entities: 캐릭터 삭제 ──
+    document.querySelectorAll("[data-ent-del-char]").forEach(btn => {
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const name = btn.dataset.entDelChar;
+        if (!name) return;
+        if (!confirm("캐릭터 [" + formatDisplayEntityLabel(name) + "] 를 삭제하시겠습니까?\n이 작업은 되돌릴 수 없습니다.")) return;
+        await explorerDeleteCharacter(name);
+      });
+    });
+    // ── Entities: 캐릭터 전체 편집 ──
+    document.querySelectorAll("[data-ent-char-edit]").forEach(btn => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const name = btn.dataset.entCharEdit;
+        if (!name) return;
+        const item = _explorer.entities.characters.find(c => String(c.character_name || "") === String(name));
+        explorerStartEdit("char", name, {
+          turn_index: item && item.turn_index != null ? String(item.turn_index) : "",
+          appearance_json: timelinePrettyJson(item && item.appearance_json),
+          personality_json: timelinePrettyJson(item && item.personality_json),
+          status_json: timelinePrettyJson(item && item.status_json),
+          relationships_json: timelinePrettyJson(item && item.relationships_json),
+          speech_style_json: timelinePrettyJson(item && item.speech_style_json),
+        });
+        refreshExplorerUI();
+      });
+    });
+    // ── Entities: 캐릭터 말투 편집 ──
+    document.querySelectorAll("[data-ent-speech-edit]").forEach(btn => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const name = btn.dataset.entSpeechEdit;
+        if (!name) return;
+        const item = _explorer.entities.characters.find(c => String(c.character_name || "") === String(name));
+        let speech = {};
+        try {
+          speech = item && typeof item.speech_style_json === "string"
+            ? JSON.parse(item.speech_style_json)
+            : ((item && item.speech_style_json) || {});
+        } catch (_) { speech = {}; }
+        const editableSpeech = speech && speech.manual_overrides && typeof speech.manual_overrides === "object"
+          ? speech.manual_overrides
+          : speech;
+        explorerStartEdit("char_speech", name, {
+          default_tone: editableSpeech && editableSpeech.default_tone ? String(editableSpeech.default_tone) : "",
+          honorific_style: editableSpeech && editableSpeech.honorific_style ? String(editableSpeech.honorific_style) : "",
+          speech_notes: editableSpeech && editableSpeech.speech_notes ? String(editableSpeech.speech_notes) : "",
+        });
+        refreshExplorerUI();
+      });
+    });
+    // ── Entities: 장소 삭제 ──
+    document.querySelectorAll("[data-ent-del-loc]").forEach(btn => {
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const id = parseInt(btn.dataset.entDelLoc, 10);
+        if (isNaN(id)) return;
+        const loc = _explorer.entities.locations.find(r => r.id === id);
+        const name = loc ? (loc.scope_name || loc.key || String(id)) : String(id);
+        if (!confirm("장소 [" + name + "] 를 삭제하시겠습니까?\n이 작업은 되돌릴 수 없습니다.")) return;
+        await explorerDeleteLocation(id);
+      });
+    });
+    document.querySelectorAll("[data-ent-edit-loc]").forEach(btn => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const id = parseInt(btn.dataset.entEditLoc, 10);
+        const loc = _explorer.entities.locations.find(r => r.id === id);
+        if (!loc) return;
+        explorerStartEdit("wr", id, {
+          key: loc.key || "",
+          value_json: typeof loc.value_json === "string" ? loc.value_json : JSON.stringify(loc.value_json ?? ""),
+          category: loc.category || "",
+          scope: loc.scope || "location",
+          scope_name: loc.scope_name || "",
+        });
+        refreshExplorerUI();
+      });
+    });
+    // ── Entities: 아이템 삭제 ──
+    document.querySelectorAll("[data-ent-del-item]").forEach(btn => {
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const id = parseInt(btn.dataset.entDelItem, 10);
+        if (isNaN(id)) return;
+        const it = _explorer.entities.items.find(i => i.id === id);
+        const name = it ? it.item : String(id);
+        if (!confirm("아이템 [" + name + "] 를 삭제하시겠습니까?\n이 작업은 되돌릴 수 없습니다.")) return;
+        await explorerDeleteKgTriple(id);
+        _explorer.entities.items = _explorer.entities.items.filter(i => i.id !== id);
+        refreshExplorerUI();
+      });
+    });
+    document.querySelectorAll("[data-ent-edit-item]").forEach(btn => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const id = parseInt(btn.dataset.entEditItem, 10);
+        const item = _explorer.entities.items.find(it => it.id === id);
+        if (!item) return;
+        explorerStartEdit("kg", id, {
+          subject: item.owner || "",
+          predicate: item.predicate || "",
+          object: item.item || "",
+        });
+        refreshExplorerUI();
+      });
+    });
+  }
+
+  // The open edit form: typing, cancel, save.
+  function attachExplorerEditFormEvents() {
+    // ── Sprint 2-F: Cancel 버튼 ──
+    document.querySelectorAll(".mo-ed-cancel-btn").forEach(btn => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        explorerCancelEdit();
+        refreshExplorerUI();
+      });
+    });
+    // ── Sprint 2-F: Save 버튼 (확인 단계 포함) ──
+    document.querySelectorAll(".mo-ed-save-btn").forEach(btn => {
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        if (_explorer.editStatus === "saving") return;
+
+        // 편집 폼에서 최신 입력값 수집
+        const form = btn.closest(".mo-ed-form");
+        if (form) {
+          form.querySelectorAll(".mo-ed-input, .mo-ed-textarea, .mo-ed-select").forEach(input => {
+            const field = input.dataset.field;
+            if (field) _explorer.editFields[field] = input.type === "checkbox" ? String(!!input.checked) : input.value;
+          });
+        }
+
+        // 저장 전 확인
+        const confirmed = confirm(t('explorer.edit.confirmSave'));
+        if (!confirmed) return;
+
+        const saveType = btn.dataset.saveType;
+        const saveId = parseInt(btn.dataset.saveId, 10);
+
+        if (saveType === "mem") {
+          // summary_json이 있으면 compact JSON으로 저장
+          if (_explorer.editFields.summary_json != null && typeof _explorer.editFields.summary_json === "string" && _explorer.editFields.summary_json.trim()) {
+            try {
+              const parsed = JSON.parse(_explorer.editFields.summary_json);
+              _explorer.editFields.summary_json = JSON.stringify(parsed);
+            } catch {
+              _explorer.editError = "summary_json이 유효한 JSON이 아닙니다.";
+              _explorer.editStatus = "error";
+              refreshExplorerUI();
+              return;
+            }
+          }
+          await explorerPatchMemory(saveId);
+        } else if (saveType === "kg") {
+          await explorerPatchKgTriple(saveId);
+        } else if (saveType === "de") {
+          await explorerPatchDirectEvidence(saveId);
+        } else if (saveType === "ep") {
+          await explorerPatchEpisode(saveId);
+        } else if (saveType === "sl") {
+          await explorerPatchStorylineItem(saveId);
+        } else if (saveType === "wr") {
+          await explorerPatchWorldRuleItem(saveId);
+        } else if (saveType === "hk") {
+          await explorerPatchHookItem(saveId);
+        } else if (saveType === "char_speech") {
+          await explorerPatchCharacterSpeech(btn.dataset.saveKey || "");
+        } else if (saveType === "char") {
+          await explorerPatchCharacter(btn.dataset.saveKey || "");
+        } else if (saveType === "entity_memory") {
+          await explorerPatchSubjectiveEntityMemory(saveId);
+        }
+        refreshExplorerUI();
+      });
+    });
+    // ── Sprint 2-F: 편집 폼 실시간 입력 추적 ──
+    document.querySelectorAll(".mo-ed-input, .mo-ed-textarea, .mo-ed-select").forEach(input => {
+      const updateEditField = () => {
+        const field = input.dataset.field;
+        if (field) _explorer.editFields[field] = input.type === "checkbox" ? String(!!input.checked) : input.value;
+      };
+      input.addEventListener("input", updateEditField);
+      input.addEventListener("change", updateEditField);
+      // 클릭 시 이벤트 전파 차단 (펼치기/접기 방지)
+      input.addEventListener("click", (e) => e.stopPropagation());
+    });
+  }
+
+  // The maintenance buttons: routing reset, session repair, reindex, rescan, import.
+  function attachExplorerMaintenanceEvents() {
+    // ── Session routing reset 버튼 ──
+    const routingResetBtn = document.getElementById("mo-ex-routing-reset-btn");
+    if (routingResetBtn) {
+      routingResetBtn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const sid = _explorer.selectedSessionId;
+        if (sid) await resetSessionRoutingState(sid);
+      });
+    }
+    const sessionDiagnoseBtn = document.getElementById("mo-session-diagnose-btn");
+    if (sessionDiagnoseBtn) {
+      sessionDiagnoseBtn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const sid = _explorer.selectedSessionId;
+        if (sid) await diagnoseSession(sid);
+      });
+    }
+    const sessionNormalizeBtn = document.getElementById("mo-session-normalize-btn");
+    if (sessionNormalizeBtn) {
+      sessionNormalizeBtn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const sid = _explorer.selectedSessionId;
+        const maxEl = document.getElementById("mo-session-normalize-max");
+        const skipRescanEl = document.getElementById("mo-session-normalize-skip-rescan");
+        const range = forkReadNormalizeRange();
+        if (sid && range) {
+          await normalizeSession(sid, maxEl ? maxEl.value : 0, Object.assign({ skipRescan: !!(skipRescanEl && skipRescanEl.checked) }, range));
+        }
+      });
+    }
+    forkBindNormalizeScope();
+    bindSessionNormalizeRestart();
+    // ── Sprint 3-D: Reindex 버튼 ──
+    const reindexBtn = document.getElementById("mo-reindex-btn");
+    if (reindexBtn) {
+      reindexBtn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const sid = _explorer.selectedSessionId;
+        const force = document.getElementById("mo-reindex-force");
+        const batchEl = document.getElementById("mo-reindex-batch");
+        const maxEl = document.getElementById("mo-reindex-max");
+        if (sid) {
+          await reindexSession(
+            sid,
+            force ? force.checked : false,
+            batchEl ? batchEl.value : 0,
+            maxEl ? maxEl.value : 0
+          );
+        }
+      });
+    }
+    const activeChatRescanDryRunBtn = document.getElementById("mo-active-chat-rescan-dry-run-btn");
+    if (activeChatRescanDryRunBtn) {
+      activeChatRescanDryRunBtn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const sid = _explorer.selectedSessionId;
+        if (sid) {
+          await runActiveChatRescanDryRun(sid);
+        }
+      });
+    }
+    const activeChatRecentRebuildBtn = document.getElementById("mo-active-chat-recent-rebuild-btn");
+    if (activeChatRecentRebuildBtn) {
+      activeChatRecentRebuildBtn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const sid = _explorer.selectedSessionId;
+        const limitEl = document.getElementById("mo-active-chat-recent-rebuild-limit");
+        const orderEl = document.getElementById("mo-active-chat-rebuild-order");
+        if (sid) {
+          await runActiveChatRecentRebuild(
+            sid,
+            limitEl ? limitEl.value : ACTIVE_CHAT_RECENT_REBUILD_DEFAULT_TURNS,
+            orderEl ? orderEl.value : ACTIVE_CHAT_REBUILD_DEFAULT_ORDER
+          );
+        }
+      });
+    }
+    // ── Sprint 3-D-2: Rescan 버튼 ──
+    const rescanBtn = document.getElementById("mo-rescan-btn");
+    if (rescanBtn) {
+      rescanBtn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const sid = _explorer.selectedSessionId;
+        const maxEl = document.getElementById("mo-rescan-max");
+        if (sid) {
+          await rescanSession(sid, maxEl ? maxEl.value : 200);
+        }
+      });
+    }
+    const chatLogRepairBtn = document.getElementById("mo-chatlog-repair-btn");
+    if (chatLogRepairBtn) {
+      chatLogRepairBtn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        await explorerRepairChatLogs();
+      });
+    }
+    // ── 4th-step #3: HypaMemory Import 버튼 ──
+    const hypaImportBtn = document.getElementById("mo-hypa-import-btn");
+    if (hypaImportBtn) {
+      hypaImportBtn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const sid = _explorer.selectedSessionId;
+        if (sid) {
+          await importHypaMemory(sid);
+        }
+      });
+    }
+  }
+
+  // Regenerating, editing, deleting and merging the summaries of the hierarchy tab.
+  function attachExplorerEpisodeEvents() {
+    document.querySelectorAll(".mo-hier-regen-btn").forEach(btn => {
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const layer = String(btn.dataset.hierLayer || "");
+        const fromTurn = parseInt(btn.dataset.hierFrom, 10);
+        const toTurn = parseInt(btn.dataset.hierTo, 10);
+        if (!layer || isNaN(fromTurn) || isNaN(toTurn)) return;
+        const confirmed = confirm(tf("explorer.hierarchy.regenConfirm", {
+          target: t("explorer.hierarchy.layer." + layer) + " " + fromTurn + "-" + toTurn,
+        }));
+        if (!confirmed) return;
+        await explorerRegenerateHierarchy(layer, fromTurn, toTurn);
+      });
+    });
+    // ── Phase 3-4: Episode 재생성 버튼 ──
+    document.querySelectorAll(".mo-ep-regen-btn").forEach(btn => {
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const fromTurn = parseInt(btn.dataset.epFrom, 10);
+        const toTurn = parseInt(btn.dataset.epTo, 10);
+        if (isNaN(fromTurn) || isNaN(toTurn)) return;
+        const confirmed = confirm(t('explorer.episodes.regenConfirm').replace('{from}', fromTurn).replace('{to}', toTurn));
+        if (!confirmed) return;
+        await explorerRegenerateEpisode(fromTurn, toTurn);
+      });
+    });
+    // ── Phase 3-4: Episode 수정 버튼 ──
+    document.querySelectorAll(".mo-ep-edit-btn").forEach(btn => {
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const episodeId = parseInt(btn.dataset.epEditId, 10);
+        if (isNaN(episodeId)) return;
+        const item = _explorer.episodes.items.find(ep => ep.id === episodeId);
+        if (!item) return;
+        if (_explorer.editingItem) explorerCancelEdit();
+
+        let keyEntities = item.key_entities || "";
+        let keyEvents = item.key_events || "";
+        let openLoopsJson = item.open_loops_json || "";
+        let relationshipChangesJson = item.relationship_changes_json || "";
+        if (keyEntities && typeof keyEntities !== "string") {
+          try { keyEntities = JSON.stringify(keyEntities, null, 2); } catch { keyEntities = String(keyEntities); }
+        }
+        if (keyEvents && typeof keyEvents !== "string") {
+          try { keyEvents = JSON.stringify(keyEvents, null, 2); } catch { keyEvents = String(keyEvents); }
+        }
+        if (openLoopsJson && typeof openLoopsJson !== "string") {
+          try { openLoopsJson = JSON.stringify(openLoopsJson, null, 2); } catch { openLoopsJson = String(openLoopsJson); }
+        }
+        if (relationshipChangesJson && typeof relationshipChangesJson !== "string") {
+          try { relationshipChangesJson = JSON.stringify(relationshipChangesJson, null, 2); } catch { relationshipChangesJson = String(relationshipChangesJson); }
+        }
+
+        explorerStartEdit("ep", episodeId, {
+          summary_text: item.summary_text || "",
+          from_turn: item.from_turn,
+          to_turn: item.to_turn,
+          key_entities: keyEntities || "",
+          key_events: keyEvents || "",
+          open_loops_json: openLoopsJson || "",
+          relationship_changes_json: relationshipChangesJson || "",
+        });
+        await refreshExplorerUI();
+      });
+    });
+    // ── Phase 3-4: Episode 삭제 버튼 ──
+    document.querySelectorAll(".mo-ep-del-btn").forEach(btn => {
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const episodeId = parseInt(btn.dataset.epDelId, 10);
+        if (isNaN(episodeId)) return;
+        await explorerDeleteEpisode(episodeId);
+      });
+    });
+    // ── Phase 3-4: Episode 병합 체크박스 ──
+    document.querySelectorAll(".mo-ep-merge-check").forEach(cb => {
+      cb.addEventListener("click", (e) => {
+        e.stopPropagation();
+        const epId = parseInt(cb.dataset.epMergeId, 10);
+        if (isNaN(epId)) return;
+        if (cb.checked) {
+          _explorer.episodeMergeSelection.add(epId);
+        } else {
+          _explorer.episodeMergeSelection.delete(epId);
+        }
+        refreshExplorerUI();
+      });
+    });
+    // ── Phase 3-4: Episode 병합 실행 버튼 ──
+    document.querySelectorAll(".mo-ep-merge-btn").forEach(btn => {
+      btn.addEventListener("click", async (e) => {
+        e.stopPropagation();
+        const ids = Array.from(_explorer.episodeMergeSelection);
+        if (ids.length < 2) return;
+        const confirmed = confirm(t('explorer.episodes.mergeConfirm').replace('{n}', ids.length));
+        if (!confirmed) return;
+        await explorerMergeEpisodes();
+      });
+    });
+    // ── Phase 3-4: Episode 병합 선택 해제 ──
+    document.querySelectorAll(".mo-ep-merge-clear").forEach(btn => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        _explorer.episodeMergeSelection.clear();
+        refreshExplorerUI();
+      });
+    });
+  }
+
   function attachExplorerEvents() {
     document.querySelectorAll("#mo-explorer-root [data-fr-reflect]").forEach(function(button) {
       button.addEventListener("click", function(event) {
@@ -46015,1206 +47186,16 @@
       });
     });
     try {
-      document.querySelectorAll("[data-memory-admin-session-id]").forEach((sessionButton) => {
-        sessionButton.addEventListener("click", (event) => {
-          event.preventDefault();
-          selectWorkspaceSession(String(sessionButton.getAttribute("data-memory-admin-session-id") || ""), "memory_admin");
-        });
-      });
-      const runMemorySessionAction = async function(action) {
-        try {
-          await action();
-        } finally {
-          if (_settingsActiveTab === "memory_admin") {
-            await explorerFetchSessions();
-            await refreshExplorerUI();
-          }
-        }
-      };
-      document.querySelectorAll("[data-timeline-session-delete-id]").forEach((button) => {
-        button.addEventListener("click", (event) => {
-          event.preventDefault();
-          const sid = button.getAttribute("data-timeline-session-delete-id") || "";
-          runMemorySessionAction(() => deleteTimelineSessionFromBackend(sid));
-        });
-      });
-      const stitchOpen = document.getElementById("mo-session-stitch-open");
-      if (stitchOpen) stitchOpen.addEventListener("click", () => openSessionStitchDialog().catch(error => {
-        setSessionMigrationUiStatus("fail", "이어붙이기 창을 열지 못했습니다. " + String(error && error.message || error));
-        refreshExplorerUI();
-      }));
-      document.querySelectorAll("[data-timeline-session-attach-id]").forEach((button) => {
-        button.addEventListener("click", (event) => {
-          event.preventDefault();
-          const sid = button.getAttribute("data-timeline-session-attach-id") || "";
-          runMemorySessionAction(() => attachTimelineSessionToCurrentChat(sid));
-        });
-      });
-      document.querySelectorAll("[data-timeline-session-copy-id]").forEach((button) => {
-        button.addEventListener("click", (event) => {
-          event.preventDefault();
-          const sid = button.getAttribute("data-timeline-session-copy-id") || "";
-          runMemorySessionAction(() => runTimelineSessionCopy(sid));
-        });
-      });
-      document.querySelectorAll("[data-timeline-session-migrate-id]").forEach((button) => {
-        button.addEventListener("click", (event) => {
-          event.preventDefault();
-          const sid = button.getAttribute("data-timeline-session-migrate-id") || "";
-          runMemorySessionAction(() => runTimelineSessionMigration(sid));
-        });
-      });
-      document.querySelectorAll("[data-timeline-session-route-retry-id]").forEach((button) => {
-        button.addEventListener("click", (event) => {
-          event.preventDefault();
-          runMemorySessionAction(() => retryTimelineSessionMigrationRoute());
-        });
-      });
-      document.querySelectorAll("[data-timeline-session-rollback-id]").forEach((button) => {
-        button.addEventListener("click", (event) => {
-          event.preventDefault();
-          runMemorySessionAction(() => runTimelineSessionMigrationRollback());
-        });
-      });
-      document.querySelectorAll("[data-timeline-session-cleanup-id]").forEach((button) => {
-        button.addEventListener("click", (event) => {
-          event.preventDefault();
-          runMemorySessionAction(() => runTimelineSessionMigrationCleanup());
-        });
-      });
-      bindKeptOpenDetails(document.getElementById("mo-explorer-root"));
-      const queuePanel = sessionQueuePanel();
-      if (queuePanel) {
-        const queueSessionId = String(queuePanel.getAttribute("data-session-queue-panel") || "");
-        ensureSessionQueueStream(queueSessionId);
-        queuePanel.addEventListener("click", function(event) {
-          const target = event.target && event.target.closest ? event.target : null;
-          if (!target) return;
-          if (target.closest("[data-session-queue-cancel]")) {
-            cancelSessionQueues(queueSessionId);
-          } else if (target.closest("[data-session-queue-reconnect]")) {
-            ensureSessionQueueStream(queueSessionId);
-            paintSessionQueuePanel();
-          }
-        });
-      } else {
-        stopSessionQueueStream();
-      }
-      const sessionNormalizePanel = document.querySelector("[data-session-normalize-panel]");
-      if (sessionNormalizePanel) {
-        sessionNormalizePanel.addEventListener("toggle", () => {
-          _sessionNormalizeState.panelOpen = !!sessionNormalizePanel.open;
-        });
-      }
-      document.querySelectorAll("[data-session-normalize-dismiss]").forEach((button) => {
-        button.addEventListener("click", () => {
-          const jobId = String(_sessionNormalizeState.job && _sessionNormalizeState.job.job_id || "").trim();
-          if (jobId) cancelAdminBackgroundJobStream("session_normalize", jobId);
-          _sessionNormalizeState.loading = false;
-          _sessionNormalizeState.error = null;
-          _sessionNormalizeState.result = null;
-          _sessionNormalizeState.job = null;
-          _sessionNormalizeState.planWarning = "";
-          _sessionNormalizeState.panelOpen = false;
-          refreshExplorerUI({ preserveScroll: true });
-        });
-      });
-      bindSessionNormalizeReviewActions();
-      document.querySelectorAll("[data-admin-job-refresh]").forEach((button) => {
-        button.addEventListener("click", async () => {
-          const kind = String(button.getAttribute("data-admin-job-refresh") || "");
-          const stateByKind = {
-            reindex: _reindexState,
-            rescan: _rescanState,
-            session_normalize: _sessionNormalizeState,
-          };
-          const state = stateByKind[kind];
-          const jobId = String(state && state.job && state.job.job_id || "").trim();
-          if (state && jobId) await pollAdminBackgroundJob(kind, state, jobId);
-        });
-      });
-      document.querySelectorAll("[data-admin-job-cancel]").forEach((button) => {
-        button.addEventListener("click", async () => {
-          const kind = String(button.getAttribute("data-admin-job-cancel") || "");
-          const stateByKind = {
-            reindex: _reindexState,
-            rescan: _rescanState,
-            session_normalize: _sessionNormalizeState,
-          };
-          const state = stateByKind[kind];
-          const jobId = String(state && state.job && state.job.job_id || "").trim();
-          if (state && jobId) await cancelAdminBackgroundJob(kind, state, jobId);
-        });
-      });
-
-      // Sprint 2-G: "현재 채팅 보기" — 활성 세션으로 필터 전환
-      document.querySelectorAll(".mo-ex-goto-live").forEach(el => {
-        el.addEventListener("click", async () => {
-          if (_explorer.activeChatSessionId) {
-            explorerResetAllBatchDelete();
-            await loadTimelineData(true, {
-              sessionId: _explorer.activeChatSessionId,
-              skipRuntimeSessionResolve: true,
-              skipSessionListRefresh: true,
-            });
-            await explorerLoadTab(_explorer.activeTab, true);
-            await refreshExplorerUI();
-          }
-        });
-      });
-
-      // Tab switching
-      document.querySelectorAll(".mo-ex-tab").forEach(btn => {
-        btn.addEventListener("click", async () => {
-          const tab = btn.dataset.tab;
-          if (tab && tab !== _explorer.activeTab) {
-            explorerResetAllBatchDelete();
-            _explorer.activeTab = tab;
-            explorerShowTabLoading(tab);
-            explorerRenderActiveTabShell();
-            const state = explorerPagedStateForTab(tab);
-            if (state) state.loading = false;
-            await explorerLoadTab(tab, true);
-            await refreshExplorerUI({ preserveScroll: true });
-          }
-        });
-      });
-
-      document.querySelectorAll(".mo-hierarchy-subtab[data-hierarchy-subtab]").forEach(btn => {
-        btn.addEventListener("click", async () => {
-          const subTab = btn.dataset.hierarchySubtab;
-          if (!subTab || subTab === _explorer.hierarchySubTab) return;
-          _explorer.hierarchySubTab = subTab;
-          if (subTab === "chapters" || subTab === "arcs" || subTab === "sagas") {
-            const state = explorerPagedStateForTab(subTab);
-            if (state && state.items.length === 0 && !state.loading) {
-              await explorerFetchHierarchyList(subTab, true);
-            }
-          } else if (subTab === "episodes" && _explorer.episodes.items.length === 0 && !_explorer.episodes.loading) {
-            await explorerFetchEpisodes(true);
-          }
-          await refreshExplorerUI({ preserveScroll: true });
-        });
-      });
-
-      document.querySelectorAll(".mo-ex-batch-mode-btn[data-batch-tab]").forEach(btn => {
-        btn.addEventListener("click", (e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          if (_explorer.batchDelete.busy) return;
-          const tab = btn.dataset.batchTab;
-          if (!tab) return;
-          explorerSetBatchDeleteMode(tab, !explorerIsBatchDeleteMode(tab));
-          explorerSyncBatchDeleteSelection(tab);
-          refreshExplorerUI({ preserveScroll: true });
-        });
-      });
-
-      document.querySelectorAll(".mo-ex-batch-select-all[data-batch-tab]").forEach(cb => {
-        cb.addEventListener("click", (e) => e.stopPropagation());
-        cb.addEventListener("change", (e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          if (_explorer.batchDelete.busy) return;
-          const tab = cb.dataset.batchTab;
-          if (!tab) return;
-          explorerSelectAllVisibleBatchDeleteTargets(tab, !!cb.checked);
-          refreshExplorerUI({ preserveScroll: true });
-        });
-      });
-
-      document.querySelectorAll(".mo-ex-batch-delete-btn[data-batch-tab]").forEach(btn => {
-        btn.addEventListener("click", async (e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          const tab = btn.dataset.batchTab;
-          if (!tab) return;
-          await explorerRunBatchDelete(tab);
-        });
-      });
-
-      document.querySelectorAll(".mo-ex-batch-check[data-batch-tab][data-batch-key]").forEach(cb => {
-        cb.addEventListener("click", (e) => e.stopPropagation());
-        cb.addEventListener("change", (e) => {
-          e.preventDefault();
-          e.stopPropagation();
-          if (_explorer.batchDelete.busy) return;
-          const tab = cb.dataset.batchTab;
-          const key = cb.dataset.batchKey;
-          if (!tab || !key) return;
-          explorerToggleBatchDeleteSelection(tab, key, !!cb.checked);
-          refreshExplorerUI({ preserveScroll: true });
-        });
-      });
-
-      // Expand/collapse items
-      document.querySelectorAll(".mo-ex-item").forEach(el => {
-        const expandBtn = el.querySelector(".mo-ex-expand-btn");
-        if (expandBtn) {
-          expandBtn.addEventListener("click", (e) => {
-            e.stopPropagation();
-            const type = el.dataset.expandType;
-            const id = parseInt(el.dataset.expandId, 10);
-            if (type && !isNaN(id)) {
-              explorerToggleExpand(type, id);
-              refreshExplorerUI({ preserveScroll: true });
-            }
-          });
-        }
-      });
-
-      // "더 보기" buttons
-      document.querySelectorAll(".mo-ex-more-btn").forEach(btn => {
-        btn.addEventListener("click", async () => {
-          const type = btn.dataset.moreType;
-          if (type === "chat_logs") await explorerFetchChatLogs(false);
-          else if (type === "memories") await explorerFetchMemories(false);
-          else if (type === "direct_evidence") await explorerFetchDirectEvidence(false);
-          else if (type === "kg_triples") await explorerFetchKgTriples(false);
-          else if (type === "lorebook") await explorerFetchLorebook(false);
-          else if (type === "episodes") await explorerFetchEpisodes(false);
-          else if (type === "chapters" || type === "arcs" || type === "sagas") await explorerFetchHierarchyList(type, false);
-          await refreshExplorerUI();
-        });
-      });
-
-      // ── EA-1c: Direct Evidence review/revalidate 액션 버튼 ──
-      document.querySelectorAll(".mo-de-action-btn[data-de-action]").forEach(btn => {
-        btn.addEventListener("click", async (e) => {
-          e.stopPropagation();
-          const action = btn.dataset.deAction;
-          const recordId = parseInt(btn.dataset.deId, 10);
-          if (!action || isNaN(recordId)) return;
-
-          let confirmMsg = t('common.confirmContinue');
-          if (action === "review_verified") {
-            confirmMsg = t('explorer.directEvidence.reviewConfirmVerified').replace('{id}', String(recordId));
-          } else if (action === "review_needs_review") {
-            confirmMsg = t('explorer.directEvidence.reviewConfirmNeedsReview').replace('{id}', String(recordId));
-          } else if (action === "revalidate") {
-            confirmMsg = t('explorer.directEvidence.revalidateConfirm').replace('{id}', String(recordId));
-          }
-
-          const confirmed = confirm(confirmMsg);
-          if (!confirmed) return;
-
-          if (action === "review_verified") {
-            await explorerReviewDirectEvidence(recordId, "verified");
-          } else if (action === "review_needs_review") {
-            await explorerReviewDirectEvidence(recordId, "needs_review");
-          } else if (action === "revalidate") {
-            await explorerRevalidateDirectEvidence(recordId);
-          }
-        });
-      });
-
-      // I-3c: Trust tab — pin/suppress/correct 버튼
-      document.querySelectorAll(".mo-trust-btn[data-trust-model]").forEach(btn => {
-        btn.addEventListener("click", async () => {
-          const model = btn.dataset.trustModel;
-          const id    = Number(btn.dataset.trustId);
-          const field = btn.dataset.trustField;
-          const value = btn.dataset.trustVal === "true";
-          await explorerPatchTrust(model, id, field, value);
-        });
-      });
-
-      // Trust tab — 항목 수정 버튼
-      document.querySelectorAll(".mo-trust-edit-btn[data-trust-edit-model]").forEach(btn => {
-        btn.addEventListener("click", async () => {
-          const model = btn.dataset.trustEditModel;
-          const id = Number(btn.dataset.trustEditId);
-          if (!model || Number.isNaN(id)) return;
-          if (_explorer.editingItem) explorerCancelEdit();
-
-          if (model === "storyline") {
-            const item = _explorer.trust.storylines.find(s => s.id === id);
-            if (!item) return;
-            explorerStartEdit("sl", id, {
-              name: item.name || "",
-              status: item.status || "active",
-              current_context: item.current_context || "",
-            });
-          } else if (model === "worldRule") {
-            const item = _explorer.trust.worldRules.find(r => r.id === id);
-            if (!item) return;
-            explorerStartEdit("wr", id, {
-              key: item.key || "",
-              value_json: item.value_json == null ? "" : String(item.value_json),
-              category: item.category || "",
-              scope: item.scope || "root",
-              scope_name: item.scope_name || "",
-            });
-          } else if (model === "hook") {
-            const item = _explorer.trust.hooks.find(h => h.id === id);
-            if (!item) return;
-            explorerStartEdit("hk", id, {
-              title: item.title || "",
-              status: item.status || "open",
-              resolution_note: item.resolution_note || "",
-            });
-          }
-          await refreshExplorerUI();
-        });
-      });
-
-      // Trust tab — 항목 삭제 버튼
-      document.querySelectorAll(".mo-trust-del-btn[data-trust-del-model]").forEach(btn => {
-        btn.addEventListener("click", async () => {
-          const model = btn.dataset.trustDelModel;
-          const id = Number(btn.dataset.trustDelId);
-          if (!model || Number.isNaN(id)) return;
-          if (model === "storyline") await explorerDeleteStorylineItem(id);
-          else if (model === "worldRule") await explorerDeleteWorldRuleItem(id);
-          else if (model === "hook") await explorerDeleteHookItem(id);
-        });
-      });
-
-      // I-3c: Trust tab — 새로고침 버튼
-      document.querySelectorAll(".mo-trust-reload").forEach(btn => {
-        btn.addEventListener("click", async () => {
-          await explorerFetchTrust();
-          await refreshExplorerUI();
-        });
-      });
-
-      // I-4d: World tab — scope 선택 버튼 (pendingScope만 변경; activeScope는 저장 후 변경)
-      document.querySelectorAll(".mo-world-scope-btn[data-world-scope]").forEach(btn => {
-        btn.addEventListener("click", () => {
-          const wg = _explorer.worldGraph;
-          wg.pendingScope = btn.dataset.worldScope;
-          // scope 전환 시 _scopeNames에서 해당 scope의 name 자동 로드
-          // (각 scope별 독립 저장이므로 다른 scope name이 섞이지 않음)
-          refreshExplorerUI();
-        });
-      });
-
-      document.querySelectorAll(".mo-world-scope-view-btn[data-world-scope-view]").forEach(btn => {
-        btn.addEventListener("click", () => {
-          const wg = _explorer.worldGraph;
-          wg.scopeView = btn.dataset.worldScopeView || "all";
-          refreshExplorerUI();
-        });
-      });
-
-      // I-4d: World tab — scope_name 입력 필드 값 추적 (현재 pendingScope 기준으로 저장)
-      const scopeNameInputEl = document.querySelector("[data-world-scope-name-input]");
-      if (scopeNameInputEl) {
-        scopeNameInputEl.addEventListener("input", () => {
-          const wg = _explorer.worldGraph;
-          const sc = wg.pendingScope || wg.activeScope;
-          wg._scopeNames[sc] = scopeNameInputEl.value.trim() || null;
-        });
-      }
-
-      // I-4d: World tab — scope 저장 버튼 (pendingScope + _scopeNames 기준)
-      document.querySelectorAll("[data-world-scope-apply]").forEach(btn => {
-        btn.addEventListener("click", async () => {
-          const wg = _explorer.worldGraph;
-          const scope = wg.pendingScope || wg.activeScope;
-          const name  = scope === "root" ? null : (wg._scopeNames[scope] || null);
-          await explorerSetWorldScope(scope, name);
-        });
-      });
-
-      // I-4d: World tab — 새로고침 버튼
-      document.querySelectorAll(".mo-world-reload").forEach(btn => {
-        btn.addEventListener("click", async () => {
-          await explorerFetchWorldGraph();
-        });
-      });
-
-      // World tab — rule 수정 버튼
-      document.querySelectorAll(".mo-world-rule-edit[data-world-rule-edit-id]").forEach(btn => {
-        btn.addEventListener("click", async () => {
-          const id = Number(btn.dataset.worldRuleEditId);
-          if (Number.isNaN(id)) return;
-          const item = explorerFindWorldRuleById(id);
-          if (!item) return;
-          if (_explorer.editingItem) explorerCancelEdit();
-          explorerStartEdit("wr", id, {
-            key: item.key || "",
-            value_json: item.value_json == null ? "" : String(item.value_json),
-            category: item.category || "",
-            scope: item.scope || "root",
-            scope_name: item.scope_name || "",
-          });
-          await refreshExplorerUI();
-        });
-      });
-
-      // World tab — rule 삭제 버튼
-      document.querySelectorAll(".mo-world-rule-del[data-world-rule-del-id]").forEach(btn => {
-        btn.addEventListener("click", async () => {
-          const id = Number(btn.dataset.worldRuleDelId);
-          if (Number.isNaN(id)) return;
-          await explorerDeleteWorldRuleItem(id);
-        });
-      });
-
-      // ── 메모리 재생성 버튼 (chat_logs 탭) ──
-      document.querySelectorAll(".mo-regen-btn[data-regen-turn]").forEach(btn => {
-        btn.addEventListener("click", async (e) => {
-          e.stopPropagation();
-          const turnIndex = parseInt(btn.dataset.regenTurn, 10);
-          if (isNaN(turnIndex)) return;
-          await explorerRegenerateMemory(turnIndex);
-        });
-      });
-
-      // ── Sprint 2-F: Edit 버튼 ──
-      document.querySelectorAll(".mo-ed-edit-btn").forEach(btn => {
-        btn.addEventListener("click", (e) => {
-          e.stopPropagation();
-          const type = btn.dataset.editType;
-          const id = parseInt(btn.dataset.editId, 10);
-          if (!type || isNaN(id)) return;
-
-          // 기존 편집 취소
-          if (_explorer.editingItem) explorerCancelEdit();
-
-          // 편집할 항목의 현재 값을 가져온다
-          if (type === "mem") {
-            const item = _explorer.memories.items.find(i => i.id === id);
-            if (item) {
-              let prettyJson = item.summary_json || "";
-              try {
-                if (typeof prettyJson === "string" && prettyJson.trim().startsWith("{")) {
-                  prettyJson = JSON.stringify(JSON.parse(prettyJson), null, 2);
-                }
-              } catch { /* 원문 그대로 */ }
-              explorerStartEdit("mem", id, {
-                summary_json: prettyJson,
-                importance: item.importance,
-                archive_wing: item.archive_wing || "",
-                archive_room: item.archive_room || "",
-              });
-            }
-          } else if (type === "kg") {
-            const item = _explorer.kgTriples.items.find(i => i.id === id);
-            if (item) {
-              explorerStartEdit("kg", id, {
-                subject: item.subject || "",
-                predicate: item.predicate || "",
-                object: item.object || "",
-                valid_from: item.valid_from,
-                valid_to: item.valid_to,
-              });
-            }
-          } else if (type === "de") {
-            const item = _explorer.directEvidence.items.find(i => i.id === id);
-            if (item) {
-              explorerStartEdit("de", id, {
-                evidence_text: item.evidence_text || "",
-                archive_state: item.archive_state || item.normalized_archive_state || "",
-                capture_verification: item.capture_verification || item.normalized_capture_verification || "",
-                committed_gate: item.committed_gate || item.normalized_committed_gate || "",
-                repair_needed: String(!!item.repair_needed),
-                tombstoned: String(!!item.tombstoned),
-                superseded_by_id: item.superseded_by_id || "",
-              });
-            }
-          } else if (type === "entity_memory") {
-            const item = (_explorer.entities.memoryItems || []).find(i => Number(i.id) === id);
-            if (item) {
-              explorerStartEdit("entity_memory", id, {
-                persona_entity_key: item.persona_entity_key || item.owner_entity_key || "",
-                persona_entity_name: item.persona_entity_name || item.owner_entity_name || "",
-                owner_entity_key: item.owner_entity_key || item.persona_entity_key || "",
-                owner_entity_name: item.owner_entity_name || item.persona_entity_name || "",
-                owner_entity_role: item.owner_entity_role || "protagonist",
-                owner_visibility: item.owner_visibility || "player_known",
-                source_character_name: item.source_character_name || "",
-                memory_text: item.memory_text || "",
-                evidence_excerpt: item.evidence_excerpt || "",
-                secret_guard: String(!!item.secret_guard),
-                portability: item.portability || "portable_persona_recollection",
-                target_reveal_policy: item.target_reveal_policy || "requires_explicit_attachment",
-                tags_json: item.tags_json || "[]",
-                importance_10: item.importance_10 ?? "",
-                emotional_weight: item.emotional_weight ?? "",
-              });
-            }
-          }
-          refreshExplorerUI();
-        });
-      });
-
-      // ── Sprint 3-A-1: Delete 버튼 (확인 절차 포함) ──
-      document.querySelectorAll(".mo-del-btn").forEach(btn => {
-        btn.addEventListener("click", async (e) => {
-          e.stopPropagation();
-          const type = btn.dataset.delType;
-          const id = parseInt(btn.dataset.delId, 10);
-          const turnIndex = parseInt(btn.dataset.delTurn, 10);
-          if (!type || isNaN(id)) return;
-
-          // 삭제 대상 정보 수집
-          let confirmMsg = "";
-          if (type === "mem") {
-            const item = _explorer.memories.items.find(i => i.id === id);
-            const preview = item ? (item.summary_preview || t('common.empty')).slice(0, 80) : "?";
-            const session = item ? item.chat_session_id : explorerSessionId();
-            confirmMsg = "[" + t('explorer.delete.memTitle') + "]\n\n" +
-              "ID: #" + id + "\n" +
-              "Session: " + (session || "?") + "\n" +
-              t('explorer.delete.preview') + ": " + preview + "\n\n" +
-              t('explorer.delete.confirmWarn');
-          } else if (type === "kg") {
-            const item = _explorer.kgTriples.items.find(i => i.id === id);
-            const triple = item ? formatDisplayKgTripleLine(item, true) : "?";
-            const session = item ? item.chat_session_id : explorerSessionId();
-            confirmMsg = "[" + t('explorer.delete.kgTitle') + "]\n\n" +
-              "ID: #" + id + "\n" +
-              "Session: " + (session || "?") + "\n" +
-              "Triple: " + triple + "\n\n" +
-              t('explorer.delete.confirmWarn');
-          } else if (type === "log") {
-            const item = _explorer.chatLogs.items.find(i => i.id === id);
-            const userPreview = item && item.user ? (item.user.preview || item.user.content || "").slice(0, 60) : t('explorer.chatLogs.missing');
-            const assistantPreview = item && item.assistant ? (item.assistant.preview || item.assistant.content || "").slice(0, 60) : t('explorer.chatLogs.missing');
-            const preview = t('explorer.chatLogs.userInput') + ": " + userPreview + " / " +
-              t('explorer.chatLogs.assistantOutput') + ": " + assistantPreview;
-            const session = item ? item.chat_session_id : explorerSessionId();
-            if (isNaN(turnIndex)) return;
-            confirmMsg = "[" + t('explorer.delete.chatLogTitle') + "]\n\n" +
-              "ID: #" + id + "\n" +
-              "Session: " + (session || "?") + "\n" +
-              t('explorer.delete.turnLabel') + ": " + turnIndex + "\n" +
-              t('explorer.delete.preview') + ": " + preview + "\n\n" +
-              t('explorer.delete.rollbackWarn');
-          } else if (type === "de") {
-            const item = _explorer.directEvidence.items.find(i => i.id === id);
-            const preview = item ? (item.evidence_preview || item.evidence_text || t('common.empty')).slice(0, 80) : "?";
-            const session = item ? item.chat_session_id : explorerSessionId();
-            confirmMsg = t('explorer.directEvidence.deleteConfirm').replace('{id}', String(id)) + "\n\n" +
-              "Session: " + (session || "?") + "\n" +
-              t('explorer.delete.preview') + ": " + preview;
-          } else {
-            return;
-          }
-
-          const confirmed = confirm(confirmMsg);
-          if (!confirmed) return;
-
-          if (type === "mem") {
-            await explorerDeleteMemory(id);
-          } else if (type === "kg") {
-            await explorerDeleteKgTriple(id);
-          } else if (type === "de") {
-            await explorerDeleteDirectEvidence(id, { skipConfirm: true });
-          } else if (type === "log") {
-            await explorerDeleteChatLogTurn(turnIndex);
-          }
-        });
-      });
-
-      // ── Entities: 서브탭 전환 ──
-      document.querySelectorAll("[data-ent-subtab]").forEach(btn => {
-        btn.addEventListener("click", async (e) => {
-          e.stopPropagation();
-          const sub = btn.dataset.entSubtab;
-          if (sub) {
-            if (sub !== _explorer.entities.activeSubTab) explorerResetBatchDeleteTab("entities");
-            _explorer.entities.activeSubTab = sub;
-            if (sub === "memories") {
-              await explorerFetchSelectedEntityMemoryItems();
-            }
-            refreshExplorerUI();
-          }
-        });
-      });
-
-      document.querySelectorAll("[data-ent-identity-target]").forEach(select => {
-        select.addEventListener("change", (e) => {
-          const state = _explorer.entities.identityMerge;
-          state.targetId = String(e.target && e.target.value || "");
-          state.sourceIds.delete(state.targetId);
-          state.preview = null; state.error = ""; state.status = "";
-          refreshExplorerUI();
-        });
-      });
-
-      document.querySelectorAll("[data-ent-identity-source]").forEach(btn => {
-        btn.addEventListener("click", (e) => {
-          e.stopPropagation();
-          const id = String(btn.getAttribute("data-ent-identity-source") || "");
-          const state = _explorer.entities.identityMerge;
-          if (!id || id === state.targetId) return;
-          if (state.sourceIds.has(id)) state.sourceIds.delete(id); else state.sourceIds.add(id);
-          state.preview = null; state.error = ""; state.status = "";
-          refreshExplorerUI();
-        });
-      });
-
-      document.querySelectorAll("[data-ent-identity-manage]").forEach(btn => {
-        btn.addEventListener("click", (e) => {
-          e.stopPropagation();
-          const id = String(btn.getAttribute("data-ent-identity-manage") || "");
-          const state = _explorer.entities.identityMerge;
-          if (!id || !state) return;
-          state.targetId = id;
-          state.sourceIds.delete(id);
-          state.preview = null; state.error = ""; state.status = "";
-          refreshExplorerUI();
-        });
-      });
-
-      document.querySelectorAll("[data-ent-identity-preview]").forEach(btn => {
-        btn.addEventListener("click", async (e) => { e.stopPropagation(); await explorerRunCharacterIdentityMerge("preview"); });
-      });
-
-      document.querySelectorAll("[data-ent-identity-apply]").forEach(btn => {
-        btn.addEventListener("click", async (e) => {
-          e.stopPropagation();
-          if (!confirm(t('explorer.entities.identityMergeConfirm'))) return;
-          await explorerRunCharacterIdentityMerge("apply");
-        });
-      });
-
-      document.querySelectorAll("[data-ent-identity-unmerge-source]").forEach(btn => {
-        btn.addEventListener("click", async (e) => {
-          e.stopPropagation();
-          if (!confirm(t('explorer.entities.identityUnmergeConfirm'))) return;
-          await explorerRunCharacterIdentityMerge("unmerge", btn.getAttribute("data-ent-identity-unmerge-source"), btn.getAttribute("data-ent-identity-unmerge-target"));
-        });
-      });
-
-      document.querySelectorAll("[data-ent-item-identity-target]").forEach(select => {
-        select.addEventListener("change", (e) => {
-          const state = _explorer.entities.itemIdentityMerge;
-          state.targetId = String(e.target && e.target.value || "");
-          state.sourceIds.delete(state.targetId);
-          state.preview = null; state.error = ""; state.status = "";
-          refreshExplorerUI();
-        });
-      });
-
-      document.querySelectorAll("[data-ent-item-identity-source]").forEach(btn => {
-        btn.addEventListener("click", (e) => {
-          e.stopPropagation();
-          const id = String(btn.getAttribute("data-ent-item-identity-source") || "");
-          const state = _explorer.entities.itemIdentityMerge;
-          if (!id || id === state.targetId) return;
-          if (state.sourceIds.has(id)) state.sourceIds.delete(id); else state.sourceIds.add(id);
-          state.preview = null; state.error = ""; state.status = "";
-          refreshExplorerUI();
-        });
-      });
-
-      document.querySelectorAll("[data-ent-item-identity-preview]").forEach(btn => {
-        btn.addEventListener("click", async (e) => { e.stopPropagation(); await explorerRunItemIdentityMerge("preview"); });
-      });
-
-      document.querySelectorAll("[data-ent-item-identity-apply]").forEach(btn => {
-        btn.addEventListener("click", async (e) => {
-          e.stopPropagation();
-          if (!confirm(t('explorer.entities.itemIdentityMergeConfirm'))) return;
-          await explorerRunItemIdentityMerge("apply");
-        });
-      });
-
-      document.querySelectorAll("[data-ent-item-identity-unmerge-source]").forEach(btn => {
-        btn.addEventListener("click", async (e) => {
-          e.stopPropagation();
-          if (!confirm(t('explorer.entities.identityUnmergeConfirm'))) return;
-          await explorerRunItemIdentityMerge("unmerge", btn.getAttribute("data-ent-item-identity-unmerge-source"), btn.getAttribute("data-ent-item-identity-unmerge-target"));
-        });
-      });
-
-      document.querySelectorAll("[data-ent-memory-bundle-key]").forEach(btn => {
-        btn.addEventListener("click", async (e) => {
-          e.stopPropagation();
-          const key = btn.getAttribute("data-ent-memory-bundle-key") || "";
-          if (!key || key === _explorer.entities.selectedMemoryBundleKey) return;
-          _explorer.entities.selectedMemoryBundleKey = key;
-          if (_explorer.entities.forceMergeKeys instanceof Set) _explorer.entities.forceMergeKeys.delete(key);
-          _explorer.entities.memoryItems = [];
-          refreshExplorerUI();
-          await explorerFetchSelectedEntityMemoryItems();
-          refreshExplorerUI();
-        });
-      });
-
-      document.querySelectorAll("[data-ent-force-merge-toggle]").forEach(btn => {
-        btn.addEventListener("click", (e) => {
-          e.stopPropagation();
-          const key = btn.getAttribute("data-ent-force-merge-toggle") || "";
-          const ent = _explorer.entities;
-          if (!key || key === ent.selectedMemoryBundleKey) return;
-          if (!(ent.forceMergeKeys instanceof Set)) ent.forceMergeKeys = new Set();
-          if (ent.forceMergeKeys.has(key)) ent.forceMergeKeys.delete(key);
-          else ent.forceMergeKeys.add(key);
-          ent.forceMergeError = "";
-          ent.forceMergeStatus = "";
-          refreshExplorerUI();
-        });
-      });
-
-      document.querySelectorAll("[data-ent-force-merge-apply]").forEach(btn => {
-        btn.addEventListener("click", async (e) => {
-          e.stopPropagation();
-          await explorerRunEntityForceMerge();
-        });
-      });
-
-      document.querySelectorAll("[data-ent-alias-repair]").forEach(btn => {
-        btn.addEventListener("click", async (e) => {
-          e.stopPropagation();
-          const mode = btn.getAttribute("data-ent-alias-repair") || "dry-run";
-          await explorerRunEntityAliasRepair(mode === "apply");
-        });
-      });
-
-      document.querySelectorAll("[data-ent-memory-delete-id]").forEach(btn => {
-        btn.addEventListener("click", async (e) => {
-          e.stopPropagation();
-          const id = Number(btn.getAttribute("data-ent-memory-delete-id") || "0");
-          if (!id) return;
-          await explorerDeleteSubjectiveEntityMemory(id);
-        });
-      });
-
-      // ── Entities: 캐릭터 삭제 ──
-      document.querySelectorAll("[data-ent-del-char]").forEach(btn => {
-        btn.addEventListener("click", async (e) => {
-          e.stopPropagation();
-          const name = btn.dataset.entDelChar;
-          if (!name) return;
-          if (!confirm("캐릭터 [" + formatDisplayEntityLabel(name) + "] 를 삭제하시겠습니까?\n이 작업은 되돌릴 수 없습니다.")) return;
-          await explorerDeleteCharacter(name);
-        });
-      });
-
-      // ── Entities: 캐릭터 전체 편집 ──
-      document.querySelectorAll("[data-ent-char-edit]").forEach(btn => {
-        btn.addEventListener("click", (e) => {
-          e.stopPropagation();
-          const name = btn.dataset.entCharEdit;
-          if (!name) return;
-          const item = _explorer.entities.characters.find(c => String(c.character_name || "") === String(name));
-          explorerStartEdit("char", name, {
-            turn_index: item && item.turn_index != null ? String(item.turn_index) : "",
-            appearance_json: timelinePrettyJson(item && item.appearance_json),
-            personality_json: timelinePrettyJson(item && item.personality_json),
-            status_json: timelinePrettyJson(item && item.status_json),
-            relationships_json: timelinePrettyJson(item && item.relationships_json),
-            speech_style_json: timelinePrettyJson(item && item.speech_style_json),
-          });
-          refreshExplorerUI();
-        });
-      });
-
-      // ── Entities: 캐릭터 말투 편집 ──
-      document.querySelectorAll("[data-ent-speech-edit]").forEach(btn => {
-        btn.addEventListener("click", (e) => {
-          e.stopPropagation();
-          const name = btn.dataset.entSpeechEdit;
-          if (!name) return;
-          const item = _explorer.entities.characters.find(c => String(c.character_name || "") === String(name));
-          let speech = {};
-          try {
-            speech = item && typeof item.speech_style_json === "string"
-              ? JSON.parse(item.speech_style_json)
-              : ((item && item.speech_style_json) || {});
-          } catch (_) { speech = {}; }
-          const editableSpeech = speech && speech.manual_overrides && typeof speech.manual_overrides === "object"
-            ? speech.manual_overrides
-            : speech;
-          explorerStartEdit("char_speech", name, {
-            default_tone: editableSpeech && editableSpeech.default_tone ? String(editableSpeech.default_tone) : "",
-            honorific_style: editableSpeech && editableSpeech.honorific_style ? String(editableSpeech.honorific_style) : "",
-            speech_notes: editableSpeech && editableSpeech.speech_notes ? String(editableSpeech.speech_notes) : "",
-          });
-          refreshExplorerUI();
-        });
-      });
-
-      // ── Entities: 장소 삭제 ──
-      document.querySelectorAll("[data-ent-del-loc]").forEach(btn => {
-        btn.addEventListener("click", async (e) => {
-          e.stopPropagation();
-          const id = parseInt(btn.dataset.entDelLoc, 10);
-          if (isNaN(id)) return;
-          const loc = _explorer.entities.locations.find(r => r.id === id);
-          const name = loc ? (loc.scope_name || loc.key || String(id)) : String(id);
-          if (!confirm("장소 [" + name + "] 를 삭제하시겠습니까?\n이 작업은 되돌릴 수 없습니다.")) return;
-          await explorerDeleteLocation(id);
-        });
-      });
-
-      document.querySelectorAll("[data-ent-edit-loc]").forEach(btn => {
-        btn.addEventListener("click", (e) => {
-          e.stopPropagation();
-          const id = parseInt(btn.dataset.entEditLoc, 10);
-          const loc = _explorer.entities.locations.find(r => r.id === id);
-          if (!loc) return;
-          explorerStartEdit("wr", id, {
-            key: loc.key || "",
-            value_json: typeof loc.value_json === "string" ? loc.value_json : JSON.stringify(loc.value_json ?? ""),
-            category: loc.category || "",
-            scope: loc.scope || "location",
-            scope_name: loc.scope_name || "",
-          });
-          refreshExplorerUI();
-        });
-      });
-
-      // ── Entities: 아이템 삭제 ──
-      document.querySelectorAll("[data-ent-del-item]").forEach(btn => {
-        btn.addEventListener("click", async (e) => {
-          e.stopPropagation();
-          const id = parseInt(btn.dataset.entDelItem, 10);
-          if (isNaN(id)) return;
-          const it = _explorer.entities.items.find(i => i.id === id);
-          const name = it ? it.item : String(id);
-          if (!confirm("아이템 [" + name + "] 를 삭제하시겠습니까?\n이 작업은 되돌릴 수 없습니다.")) return;
-          await explorerDeleteKgTriple(id);
-          _explorer.entities.items = _explorer.entities.items.filter(i => i.id !== id);
-          refreshExplorerUI();
-        });
-      });
-
-      document.querySelectorAll("[data-ent-edit-item]").forEach(btn => {
-        btn.addEventListener("click", (e) => {
-          e.stopPropagation();
-          const id = parseInt(btn.dataset.entEditItem, 10);
-          const item = _explorer.entities.items.find(it => it.id === id);
-          if (!item) return;
-          explorerStartEdit("kg", id, {
-            subject: item.owner || "",
-            predicate: item.predicate || "",
-            object: item.item || "",
-          });
-          refreshExplorerUI();
-        });
-      });
-
-      // ── Sprint 2-F: Cancel 버튼 ──
-      document.querySelectorAll(".mo-ed-cancel-btn").forEach(btn => {
-        btn.addEventListener("click", (e) => {
-          e.stopPropagation();
-          explorerCancelEdit();
-          refreshExplorerUI();
-        });
-      });
-
-      // ── Sprint 2-F: Save 버튼 (확인 단계 포함) ──
-      document.querySelectorAll(".mo-ed-save-btn").forEach(btn => {
-        btn.addEventListener("click", async (e) => {
-          e.stopPropagation();
-          if (_explorer.editStatus === "saving") return;
-
-          // 편집 폼에서 최신 입력값 수집
-          const form = btn.closest(".mo-ed-form");
-          if (form) {
-            form.querySelectorAll(".mo-ed-input, .mo-ed-textarea, .mo-ed-select").forEach(input => {
-              const field = input.dataset.field;
-              if (field) _explorer.editFields[field] = input.type === "checkbox" ? String(!!input.checked) : input.value;
-            });
-          }
-
-          // 저장 전 확인
-          const confirmed = confirm(t('explorer.edit.confirmSave'));
-          if (!confirmed) return;
-
-          const saveType = btn.dataset.saveType;
-          const saveId = parseInt(btn.dataset.saveId, 10);
-
-          if (saveType === "mem") {
-            // summary_json이 있으면 compact JSON으로 저장
-            if (_explorer.editFields.summary_json != null && typeof _explorer.editFields.summary_json === "string" && _explorer.editFields.summary_json.trim()) {
-              try {
-                const parsed = JSON.parse(_explorer.editFields.summary_json);
-                _explorer.editFields.summary_json = JSON.stringify(parsed);
-              } catch {
-                _explorer.editError = "summary_json이 유효한 JSON이 아닙니다.";
-                _explorer.editStatus = "error";
-                refreshExplorerUI();
-                return;
-              }
-            }
-            await explorerPatchMemory(saveId);
-          } else if (saveType === "kg") {
-            await explorerPatchKgTriple(saveId);
-          } else if (saveType === "de") {
-            await explorerPatchDirectEvidence(saveId);
-          } else if (saveType === "ep") {
-            await explorerPatchEpisode(saveId);
-          } else if (saveType === "sl") {
-            await explorerPatchStorylineItem(saveId);
-          } else if (saveType === "wr") {
-            await explorerPatchWorldRuleItem(saveId);
-          } else if (saveType === "hk") {
-            await explorerPatchHookItem(saveId);
-          } else if (saveType === "char_speech") {
-            await explorerPatchCharacterSpeech(btn.dataset.saveKey || "");
-          } else if (saveType === "char") {
-            await explorerPatchCharacter(btn.dataset.saveKey || "");
-          } else if (saveType === "entity_memory") {
-            await explorerPatchSubjectiveEntityMemory(saveId);
-          }
-          refreshExplorerUI();
-        });
-      });
-
-      // ── Session routing reset 버튼 ──
-      const routingResetBtn = document.getElementById("mo-ex-routing-reset-btn");
-      if (routingResetBtn) {
-        routingResetBtn.addEventListener("click", async (e) => {
-          e.stopPropagation();
-          const sid = _explorer.selectedSessionId;
-          if (sid) await resetSessionRoutingState(sid);
-        });
-      }
-
-      const sessionDiagnoseBtn = document.getElementById("mo-session-diagnose-btn");
-      if (sessionDiagnoseBtn) {
-        sessionDiagnoseBtn.addEventListener("click", async (e) => {
-          e.stopPropagation();
-          const sid = _explorer.selectedSessionId;
-          if (sid) await diagnoseSession(sid);
-        });
-      }
-
-      const sessionNormalizeBtn = document.getElementById("mo-session-normalize-btn");
-      if (sessionNormalizeBtn) {
-        sessionNormalizeBtn.addEventListener("click", async (e) => {
-          e.stopPropagation();
-          const sid = _explorer.selectedSessionId;
-          const maxEl = document.getElementById("mo-session-normalize-max");
-          const skipRescanEl = document.getElementById("mo-session-normalize-skip-rescan");
-          const range = forkReadNormalizeRange();
-          if (sid && range) {
-            await normalizeSession(sid, maxEl ? maxEl.value : 0, Object.assign({ skipRescan: !!(skipRescanEl && skipRescanEl.checked) }, range));
-          }
-        });
-      }
-      forkBindNormalizeScope();
-      bindSessionNormalizeRestart();
-
-      // ── Sprint 3-D: Reindex 버튼 ──
-      const reindexBtn = document.getElementById("mo-reindex-btn");
-      if (reindexBtn) {
-        reindexBtn.addEventListener("click", async (e) => {
-          e.stopPropagation();
-          const sid = _explorer.selectedSessionId;
-          const force = document.getElementById("mo-reindex-force");
-          const batchEl = document.getElementById("mo-reindex-batch");
-          const maxEl = document.getElementById("mo-reindex-max");
-          if (sid) {
-            await reindexSession(
-              sid,
-              force ? force.checked : false,
-              batchEl ? batchEl.value : 0,
-              maxEl ? maxEl.value : 0
-            );
-          }
-        });
-      }
-
-      const activeChatRescanDryRunBtn = document.getElementById("mo-active-chat-rescan-dry-run-btn");
-      if (activeChatRescanDryRunBtn) {
-        activeChatRescanDryRunBtn.addEventListener("click", async (e) => {
-          e.stopPropagation();
-          const sid = _explorer.selectedSessionId;
-          if (sid) {
-            await runActiveChatRescanDryRun(sid);
-          }
-        });
-      }
-
-      const activeChatRecentRebuildBtn = document.getElementById("mo-active-chat-recent-rebuild-btn");
-      if (activeChatRecentRebuildBtn) {
-        activeChatRecentRebuildBtn.addEventListener("click", async (e) => {
-          e.stopPropagation();
-          const sid = _explorer.selectedSessionId;
-          const limitEl = document.getElementById("mo-active-chat-recent-rebuild-limit");
-          const orderEl = document.getElementById("mo-active-chat-rebuild-order");
-          if (sid) {
-            await runActiveChatRecentRebuild(
-              sid,
-              limitEl ? limitEl.value : ACTIVE_CHAT_RECENT_REBUILD_DEFAULT_TURNS,
-              orderEl ? orderEl.value : ACTIVE_CHAT_REBUILD_DEFAULT_ORDER
-            );
-          }
-        });
-      }
-
-      // ── Sprint 3-D-2: Rescan 버튼 ──
-      const rescanBtn = document.getElementById("mo-rescan-btn");
-      if (rescanBtn) {
-        rescanBtn.addEventListener("click", async (e) => {
-          e.stopPropagation();
-          const sid = _explorer.selectedSessionId;
-          const maxEl = document.getElementById("mo-rescan-max");
-          if (sid) {
-            await rescanSession(sid, maxEl ? maxEl.value : 200);
-          }
-        });
-      }
-
-      const chatLogRepairBtn = document.getElementById("mo-chatlog-repair-btn");
-      if (chatLogRepairBtn) {
-        chatLogRepairBtn.addEventListener("click", async (e) => {
-          e.stopPropagation();
-          await explorerRepairChatLogs();
-        });
-      }
-
-      // ── 4th-step #3: HypaMemory Import 버튼 ──
-      const hypaImportBtn = document.getElementById("mo-hypa-import-btn");
-      if (hypaImportBtn) {
-        hypaImportBtn.addEventListener("click", async (e) => {
-          e.stopPropagation();
-          const sid = _explorer.selectedSessionId;
-          if (sid) {
-            await importHypaMemory(sid);
-          }
-        });
-      }
-
-      // ── Sprint 2-F: 편집 폼 실시간 입력 추적 ──
-      document.querySelectorAll(".mo-ed-input, .mo-ed-textarea, .mo-ed-select").forEach(input => {
-        const updateEditField = () => {
-          const field = input.dataset.field;
-          if (field) _explorer.editFields[field] = input.type === "checkbox" ? String(!!input.checked) : input.value;
-        };
-        input.addEventListener("input", updateEditField);
-        input.addEventListener("change", updateEditField);
-        // 클릭 시 이벤트 전파 차단 (펼치기/접기 방지)
-        input.addEventListener("click", (e) => e.stopPropagation());
-      });
-
-      // ── Sprint 3-E-4: Feedback 버튼 ──
-      document.querySelectorAll(".mo-fb-btn").forEach(btn => {
-        btn.addEventListener("click", (e) => {
-          e.stopPropagation();
-          const fbType = btn.dataset.fbType;
-          const fbId = parseInt(btn.dataset.fbId, 10);
-          const fbVal = btn.dataset.fbVal;
-          if (!fbType || !fbId || !fbVal) return;
-          // 같은 값 재클릭 시 무시
-          const key = feedbackKey(fbType, fbId);
-          const cur = _feedback.latest[key];
-          if (cur && cur.feedback_value === fbVal) return;
-          feedbackSubmit(fbType, fbId, fbVal, null);
-        });
-      });
-
-      document.querySelectorAll(".mo-hier-regen-btn").forEach(btn => {
-        btn.addEventListener("click", async (e) => {
-          e.stopPropagation();
-          const layer = String(btn.dataset.hierLayer || "");
-          const fromTurn = parseInt(btn.dataset.hierFrom, 10);
-          const toTurn = parseInt(btn.dataset.hierTo, 10);
-          if (!layer || isNaN(fromTurn) || isNaN(toTurn)) return;
-          const confirmed = confirm(tf("explorer.hierarchy.regenConfirm", {
-            target: t("explorer.hierarchy.layer." + layer) + " " + fromTurn + "-" + toTurn,
-          }));
-          if (!confirmed) return;
-          await explorerRegenerateHierarchy(layer, fromTurn, toTurn);
-        });
-      });
-
-      // ── Phase 3-4: Episode 재생성 버튼 ──
-      document.querySelectorAll(".mo-ep-regen-btn").forEach(btn => {
-        btn.addEventListener("click", async (e) => {
-          e.stopPropagation();
-          const fromTurn = parseInt(btn.dataset.epFrom, 10);
-          const toTurn = parseInt(btn.dataset.epTo, 10);
-          if (isNaN(fromTurn) || isNaN(toTurn)) return;
-          const confirmed = confirm(t('explorer.episodes.regenConfirm').replace('{from}', fromTurn).replace('{to}', toTurn));
-          if (!confirmed) return;
-          await explorerRegenerateEpisode(fromTurn, toTurn);
-        });
-      });
-
-      // ── Phase 3-4: Episode 수정 버튼 ──
-      document.querySelectorAll(".mo-ep-edit-btn").forEach(btn => {
-        btn.addEventListener("click", async (e) => {
-          e.stopPropagation();
-          const episodeId = parseInt(btn.dataset.epEditId, 10);
-          if (isNaN(episodeId)) return;
-          const item = _explorer.episodes.items.find(ep => ep.id === episodeId);
-          if (!item) return;
-          if (_explorer.editingItem) explorerCancelEdit();
-
-          let keyEntities = item.key_entities || "";
-          let keyEvents = item.key_events || "";
-          let openLoopsJson = item.open_loops_json || "";
-          let relationshipChangesJson = item.relationship_changes_json || "";
-          if (keyEntities && typeof keyEntities !== "string") {
-            try { keyEntities = JSON.stringify(keyEntities, null, 2); } catch { keyEntities = String(keyEntities); }
-          }
-          if (keyEvents && typeof keyEvents !== "string") {
-            try { keyEvents = JSON.stringify(keyEvents, null, 2); } catch { keyEvents = String(keyEvents); }
-          }
-          if (openLoopsJson && typeof openLoopsJson !== "string") {
-            try { openLoopsJson = JSON.stringify(openLoopsJson, null, 2); } catch { openLoopsJson = String(openLoopsJson); }
-          }
-          if (relationshipChangesJson && typeof relationshipChangesJson !== "string") {
-            try { relationshipChangesJson = JSON.stringify(relationshipChangesJson, null, 2); } catch { relationshipChangesJson = String(relationshipChangesJson); }
-          }
-
-          explorerStartEdit("ep", episodeId, {
-            summary_text: item.summary_text || "",
-            from_turn: item.from_turn,
-            to_turn: item.to_turn,
-            key_entities: keyEntities || "",
-            key_events: keyEvents || "",
-            open_loops_json: openLoopsJson || "",
-            relationship_changes_json: relationshipChangesJson || "",
-          });
-          await refreshExplorerUI();
-        });
-      });
-
-      // ── Phase 3-4: Episode 삭제 버튼 ──
-      document.querySelectorAll(".mo-ep-del-btn").forEach(btn => {
-        btn.addEventListener("click", async (e) => {
-          e.stopPropagation();
-          const episodeId = parseInt(btn.dataset.epDelId, 10);
-          if (isNaN(episodeId)) return;
-          await explorerDeleteEpisode(episodeId);
-        });
-      });
-
-      // ── Phase 3-4: Episode 병합 체크박스 ──
-      document.querySelectorAll(".mo-ep-merge-check").forEach(cb => {
-        cb.addEventListener("click", (e) => {
-          e.stopPropagation();
-          const epId = parseInt(cb.dataset.epMergeId, 10);
-          if (isNaN(epId)) return;
-          if (cb.checked) {
-            _explorer.episodeMergeSelection.add(epId);
-          } else {
-            _explorer.episodeMergeSelection.delete(epId);
-          }
-          refreshExplorerUI();
-        });
-      });
-
-      // ── Phase 3-4: Episode 병합 실행 버튼 ──
-      document.querySelectorAll(".mo-ep-merge-btn").forEach(btn => {
-        btn.addEventListener("click", async (e) => {
-          e.stopPropagation();
-          const ids = Array.from(_explorer.episodeMergeSelection);
-          if (ids.length < 2) return;
-          const confirmed = confirm(t('explorer.episodes.mergeConfirm').replace('{n}', ids.length));
-          if (!confirmed) return;
-          await explorerMergeEpisodes();
-        });
-      });
-
-      // ── Phase 3-4: Episode 병합 선택 해제 ──
-      document.querySelectorAll(".mo-ep-merge-clear").forEach(btn => {
-        btn.addEventListener("click", (e) => {
-          e.stopPropagation();
-          _explorer.episodeMergeSelection.clear();
-          refreshExplorerUI();
-        });
-      });
+      attachMemorySessionEvents();
+      attachSessionWorkEvents();
+      attachExplorerListEvents();
+      attachExplorerTrustEvents();
+      attachExplorerWorldEvents();
+      attachExplorerRecordEvents();
+      attachExplorerEntityEvents();
+      attachExplorerEditFormEvents();
+      attachExplorerMaintenanceEvents();
+      attachExplorerEpisodeEvents();
 
     } catch { /* silent */ }
   }
