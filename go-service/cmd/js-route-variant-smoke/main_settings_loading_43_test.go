@@ -11,6 +11,16 @@ func TestSettings43OpensBeforeBackendStatusAndPreservesEdits(t *testing.T) {
 	src := readArchiveCenterJS(t)
 	functions := strings.Join([]string{
 		extractArchiveCenterJSAsyncFunction(t, src, "renderSettingsPanel"),
+		extractArchiveCenterJSFunction(t, src, "renderSettingsStatusSection"),
+		extractArchiveCenterJSFunction(t, src, "renderLlmPanel"),
+		extractArchiveCenterJSFunction(t, src, "renderPublisherLlmPanel"),
+		extractArchiveCenterJSFunction(t, src, "renderCriticLlmPanel"),
+		extractArchiveCenterJSFunction(t, src, "renderBackupLlmSection"),
+		extractArchiveCenterJSFunction(t, src, "renderEmbeddingLlmSection"),
+		extractArchiveCenterJSFunction(t, src, "renderPublisherSettingsSection"),
+		extractArchiveCenterJSFunction(t, src, "renderCommonSettingsSection"),
+		extractArchiveCenterJSFunction(t, src, "renderAdvancedSettingsSection"),
+		extractArchiveCenterJSFunction(t, src, "renderDebugTabPanel"),
 		extractArchiveCenterJSFunction(t, src, "renderLlmProviderOptions"),
 		extractArchiveCenterJSFunction(t, src, "diagnosticText"),
 		extractArchiveCenterJSFunction(t, src, "endpointSummary"),

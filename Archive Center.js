@@ -52872,6 +52872,708 @@ button:disabled,input:disabled,select:disabled,textarea:disabled{opacity:.45;cur
     });
   }
 
+  function renderSettingsStatusSection(s, effectiveCritic, settingsStorageDot, settingsStorageDetail, settingsStorageLabel) {
+    return `    <!-- ▸ 설정 상태 요약 -->
+    <div class="mo-section">${t('settings.section.status')}</div>
+    <div class="mo-dash">
+      <div class="mo-dash-row"><span class="mo-dot ${s.pluginMainEndpoint || (s.pluginMainProvider && s.pluginMainProvider !== "custom") ? "mo-dot-ok" : "mo-dot-unknown"}"></span><span class="mo-dash-label">${t('settings.model.directorLlm')}</span><span class="mo-dash-value">${escapeAttr(endpointSummary(s.pluginMainEndpoint, s.pluginMainModel, s.pluginMainProvider && s.pluginMainProvider !== "custom"))}</span></div>
+      <div class="mo-dash-row"><span class="mo-dot ${effectiveCritic.endpoint || (effectiveCritic.provider && effectiveCritic.provider !== "custom") ? "mo-dot-ok" : "mo-dot-unknown"}"></span><span class="mo-dash-label">${t('settings.model.criticLlm')}</span><span class="mo-dash-value">${escapeAttr(endpointSummary(effectiveCritic.endpoint, effectiveCritic.model, effectiveCritic.provider && effectiveCritic.provider !== "custom"))}</span></div>
+      <div class="mo-dash-row"><span class="mo-dot ${s.embeddingEndpoint || s.embeddingProvider === "voyageai" ? "mo-dot-ok" : "mo-dot-unknown"}"></span><span class="mo-dash-label">${t('settings.model.embeddingLlm')}</span><span class="mo-dash-value">${escapeAttr(endpointSummary(s.embeddingEndpoint, s.embeddingModel, s.embeddingProvider === "voyageai"))}</span></div>
+      <div class="mo-dash-row"><span class="mo-dot ${settingsStorageDot}"></span><span class="mo-dash-label">Storage</span><span class="mo-dash-value" title="${escapeAttr(settingsStorageDetail)}">${escapeAttr(settingsStorageLabel)}</span></div>
+    </div>
+
+    <!-- ▸ 연결/호출 테스트 -->
+    <div class="mo-test-strip">
+      <div>
+        <div class="mo-section">${t('settings.section.connectionTest')}</div>
+        <div class="mo-inline-actions">
+          <button class="mo-btn mo-btn-info" id="mo-test-health">🔌 Bridge Health</button>
+          <button class="mo-btn mo-btn-info" id="mo-test-wakeup">${t('settings.btn.testPublisherLlm')}</button>
+          <button class="mo-btn mo-btn-success" id="mo-test-stats">📊 DB Stats</button>
+        </div>
+      </div>
+      <div>
+        <div class="mo-section">${t('settings.section.callTest')}</div>
+        <div class="mo-inline-actions">
+          <button class="mo-btn mo-btn-info" id="mo-test-call-publisher">${t('settings.btn.testPublisherCall')}</button>
+          <button class="mo-btn mo-btn-warn" id="mo-test-call-critic">${t('settings.btn.testCriticCall')}</button>
+          <button class="mo-btn mo-btn-info" id="mo-test-call-embedding">${t('settings.btn.testEmbeddingCall')}</button>
+        </div>
+      </div>
+      <div>
+        <div class="mo-section">${t('settings.section.update')}</div>
+        <div class="mo-inline-actions">
+          <button class="mo-btn mo-btn-info" id="mo-update-check" disabled>${t('settings.btn.updateCheck')}</button>
+          <button class="mo-btn mo-btn-success" id="mo-update-download" disabled>${t('settings.btn.updateDownload')}</button>
+        </div>
+        <div class="mo-note">${escapeAttr(t('settings.update.webhookNote'))}</div>
+        <div id="mo-update-status" style="margin-top:6px"></div>
+      </div>
+    </div>
+    <div id="mo-test-result"></div>`;
+  }
+
+  // The connection fields of one model role. role holds what differs: the
+  // prefix of its settings and ids, its label keys and its hints.
+  function renderLlmPanel(s, role) {
+    const value = (field) => s[role.key + field];
+    const fallback = (field) => DEFAULT_SETTINGS[role.key + field];
+    // choices are values, or [value, label]; unset is the one shown for an empty field
+    const options = (field, unset, choices) => choices.map((choice) => {
+      const [id, label] = Array.isArray(choice) ? choice : [choice, choice];
+      return `<option value="${id}"${(value(field) || unset) === id ? " selected" : ""}>${label}</option>`;
+    }).join("\n          ");
+    return `      <div class="mo-llm-panel">
+      <div class="mo-llm-section">
+      <div class="mo-row">
+        <label id="mo-${role.key}ApiKeyLabel">API Key</label>
+        <input type="password" id="mo-${role.key}ApiKey" value="${escapeAttr(value("ApiKey"))}" placeholder="${role.apiKeyPlaceholder}" autocomplete="off">
+        <button type="button" class="mo-btn-toggle" data-target="mo-${role.key}ApiKey">👁</button>
+      </div>
+      <div class="mo-row">
+        <label>${t(role.label + 'Provider')}</label>
+        <select id="mo-${role.key}Provider">
+          ${renderLlmProviderOptions(value("Provider"))}
+        </select>
+      </div>
+      <div class="mo-row">
+        <label id="mo-${role.key}EndpointLabel">Endpoint (비워두면 자동)</label>
+        <input type="text" id="mo-${role.key}Endpoint" value="${escapeAttr(value("Endpoint"))}" placeholder="${role.endpointPlaceholder}">
+        <small id="mo-${role.key}VertexHint" style="color:#9aa8c7;font-size:11px;"></small>
+      </div>
+      <div class="mo-row">
+        <label>Model</label>
+        <input type="text" id="mo-${role.key}Model" value="${escapeAttr(value("Model"))}" placeholder="${role.modelPlaceholder}">
+      </div>
+      <div class="mo-row" id="mo-${role.key}VertexFlexRow">
+        <label>Vertex Flex PayGo</label>
+        <select id="mo-${role.key}VertexFlexMode">
+          ${options("VertexFlexMode", "off", ["off", "provisioned_then_flex", "flex_only"])}
+        </select>
+      </div>
+      <div class="mo-row" id="mo-${role.key}LlmGatewayServiceTierRow">
+        <label>OpenAI-Compatible Service Tier</label>
+        <select id="mo-${role.key}LlmGatewayServiceTier">
+          ${options("LlmGatewayServiceTier", "standard", [["standard", "Standard"], ["flex", "Flex"], ["priority", "Priority"]])}
+        </select>
+        <small style="color:#888;font-size:11px;">${role.serviceTierHint}</small>
+      </div>
+      <div class="mo-row" id="mo-${role.key}OpenRouterProviderRouteRow">
+        <label>프로바이더 고정</label>
+        <input id="mo-${role.key}OpenRouterProviderRoute" type="text" spellcheck="false" placeholder="google-vertex" value="${escapeAttr(value("OpenRouterProviderRoute") || "")}">
+        <small style="color:#888;font-size:11px;">쉼표로 구분한 OpenRouter 업스트림 프로바이더(예: google-vertex, deepinfra)를 순서대로 고정합니다. 다른 프로바이더로 넘어가지 않으며, 비우면 OpenRouter가 고릅니다.</small>
+      </div>
+      <div class="mo-row" id="mo-${role.key}ClaudePromptCacheModeRow">
+        <label>Claude Prompt Cache</label>
+        <select id="mo-${role.key}ClaudePromptCacheMode">
+          ${options("ClaudePromptCacheMode", "off", [["off", "Off"], ["ephemeral_5m", "Automatic 5 min"], ["ephemeral_1h", "Automatic 1 hour"]])}
+        </select>
+        <small style="color:#888;font-size:11px;">비용: 5분 캐시 쓰기 1.25배, 1시간 쓰기 2배, 캐시 읽기 0.1배(기본 입력 토큰 대비).</small>
+      </div>
+      <div class="mo-row" id="mo-${role.key}ExtraHeadersJsonRow">
+        <label>Extra Headers JSON</label>
+        <textarea id="mo-${role.key}ExtraHeadersJson" rows="2" spellcheck="false" placeholder="{}">${escapeAttr(value("ExtraHeadersJson") || "")}</textarea>
+      </div>
+      <div class="mo-row" id="mo-${role.key}ExtraBodyJsonRow">
+        <label>Extra Body JSON</label>
+        <textarea id="mo-${role.key}ExtraBodyJson" rows="2" spellcheck="false" placeholder="{}">${escapeAttr(value("ExtraBodyJson") || "")}</textarea>
+        <small style="color:#888;font-size:11px;">공급자 전용 옵션입니다. 예: Vercel 자동 캐싱은 {"providerOptions":{"gateway":{"caching":"auto"}}}.</small>
+      </div>
+      <div class="mo-row mo-range-row">
+        <label>Timeout (ms)</label>
+        <input type="number" id="mo-${role.key}TimeoutMs" value="${value("TimeoutMs") ?? fallback("TimeoutMs")}" min="5000" max="900000" step="5000">
+        <input class="mo-range" type="range" id="mo-${role.key}TimeoutMsRange" data-sync-input="mo-${role.key}TimeoutMs" value="${value("TimeoutMs") ?? fallback("TimeoutMs")}" min="5000" max="900000" step="5000">
+        <small style="color:#888;font-size:11px;">${role.timeoutHint}</small>
+      </div>
+      <div class="mo-row mo-range-row">
+        <label>${t(role.label + 'Temp')}</label>
+        <input type="number" id="mo-${role.key}Temperature" value="${value("Temperature") ?? role.temperature}" min="0" max="2" step="0.1">
+        <input class="mo-range" type="range" id="mo-${role.key}TemperatureRange" data-sync-input="mo-${role.key}Temperature" value="${value("Temperature") ?? role.temperature}" min="0" max="2" step="0.1">
+      </div>
+      <div class="mo-row">
+        <label>${t(role.label + 'ReasoningPreset')}</label>
+        <select id="mo-${role.key}ReasoningPreset">
+          ${options("ReasoningPreset", "auto", ["auto", "gpt", "gemini", "claude", "glm", "custom"])}
+        </select>
+        <small style="color:#888;font-size:11px;">${t('settings.hint.reasoningPreset')}</small>
+      </div>
+      <div class="mo-row">
+        <label>Reasoning Guide</label>
+        <div id="mo-${role.key}ReasoningGuide" style="font-size:12px;color:#9bb2ff;line-height:1.4"></div>
+      </div>
+      <div class="mo-row" id="mo-${role.key}ReasoningEffortRow">
+        <label id="mo-${role.key}ReasoningEffortLabel">${t(role.label + 'ReasoningEffort')}</label>
+        <select id="mo-${role.key}ReasoningEffort">
+          ${options("ReasoningEffort", "none", ["none", "minimal", "low", "medium", "high", "xhigh", "max", "enable", "disable"])}
+        </select>
+        <small id="mo-${role.key}ReasoningEffortHint" style="color:#888;font-size:11px;">${t('settings.hint.reasoningEffort')}</small>
+      </div>
+      <div class="mo-row" id="mo-${role.key}ReasoningBudgetTokensRow">
+        <label id="mo-${role.key}ReasoningBudgetTokensLabel">Reasoning Budget Tokens</label>
+        <input type="number" id="mo-${role.key}ReasoningBudgetTokens" value="${value("ReasoningBudgetTokens") ?? 0}" min="0" max="131072" step="1">
+        <small id="mo-${role.key}ReasoningBudgetTokensHint" style="color:#888;font-size:11px;">Gemini/Claude/Custom에서 토큰 예산으로 사용됩니다.</small>
+      </div>
+      <div class="mo-row mo-range-row">
+        <label>${t(role.label + 'MaxCompletionTokens')}</label>
+        <input type="number" id="mo-${role.key}MaxCompletionTokens" value="${value("MaxCompletionTokens") ?? fallback("MaxCompletionTokens")}" min="1" max="128000" step="1">
+        <input class="mo-range" type="range" id="mo-${role.key}MaxCompletionTokensRange" data-sync-input="mo-${role.key}MaxCompletionTokens" value="${value("MaxCompletionTokens") ?? fallback("MaxCompletionTokens")}" min="1" max="128000" step="1">
+      </div>${role.extraRows || ""}
+      </div>
+      </div>`;
+  }
+
+  function renderPublisherLlmPanel(s) {
+    return renderLlmPanel(s, {
+      key: "pluginMain",
+      label: "settings.label.publisher",
+      apiKeyPlaceholder: "sk-...",
+      endpointPlaceholder: "https://api.openai.com/v1",
+      modelPlaceholder: "예: gpt-4o",
+      temperature: 0.7,
+      serviceTierHint: "지원되는 provider/model 조합에만 적용됩니다. 미지원 조합은 자동 강등 없이 400 오류를 반환합니다.",
+      timeoutHint: "출판사 LLM 타임아웃.<br><br>느린 모델은 60000 이상 권장.",
+    });
+  }
+
+  function renderCriticLlmPanel(s) {
+    return renderLlmPanel(s, {
+      key: "subLlm",
+      label: "settings.label.critic",
+      apiKeyPlaceholder: t('settings.placeholder.sameAsMain'),
+      endpointPlaceholder: t('settings.placeholder.sameAsMain'),
+      modelPlaceholder: "예: gpt-4o-mini",
+      temperature: 0.3,
+      serviceTierHint: "평론가처럼 지연을 감수할 수 있는 호출에 Flex를 선택할 수 있습니다. 지원 여부는 선택 모델에 따라 다릅니다.",
+      timeoutHint: "평론가 LLM 타임아웃.<br><br>느린 모델은 기본 120000ms를 기준으로 조정하세요.",
+      extraRows: `
+      <div class="mo-row">
+        <label>${t('settings.label.criticReferenceMaxChars')}</label>
+        <input type="number" id="mo-criticReferenceMaxChars" value="${s.criticReferenceMaxChars ?? DEFAULT_SETTINGS.criticReferenceMaxChars}" min="0" step="100">
+        <small style="color:#888;font-size:11px;">${t('settings.hint.criticReferenceMaxChars')}</small>
+      </div>`,
+    });
+  }
+
+  function renderBackupLlmSection(s) {
+    return `    <!-- ▸ Backup model (content refusals) -->
+    <div class="mo-section">${t('settings.section.backupLlm')}</div>
+    <div class="mo-llm-split mo-llm-split-single">
+      <div class="mo-llm-panel">
+      <div class="mo-section-desc">${t('settings.section.backupLlm.desc')}</div>
+      <div class="mo-llm-section">
+      <div class="mo-row">
+        <label>${t('settings.label.backupEnabled')}</label>
+        <div class="mo-chk">
+          <input type="checkbox" id="mo-backupLlmEnabled"${s.backupLlmEnabled === true ? " checked" : ""}>
+          <label for="mo-backupLlmEnabled">${t('settings.backupEnabled.on')}</label>
+        </div>
+      </div>
+      <div class="mo-row">
+        <label id="mo-backupApiKeyLabel">API Key</label>
+        <input type="password" id="mo-backupApiKey" value="${escapeAttr(s.backupApiKey)}" placeholder="sk-..." autocomplete="off">
+        <button type="button" class="mo-btn-toggle" data-target="mo-backupApiKey">👁</button>
+      </div>
+      <div class="mo-row">
+        <label>Provider</label>
+        <select id="mo-backupProvider">
+          ${renderLlmProviderOptions(s.backupProvider)}
+        </select>
+      </div>
+      <div class="mo-row">
+        <label id="mo-backupEndpointLabel">Endpoint (비워두면 자동)</label>
+        <input type="text" id="mo-backupEndpoint" value="${escapeAttr(s.backupEndpoint)}" placeholder="https://api.openai.com/v1">
+        <small id="mo-backupVertexHint" style="color:#9aa8c7;font-size:11px;"></small>
+      </div>
+      <div class="mo-row">
+        <label>Model</label>
+        <input type="text" id="mo-backupModel" value="${escapeAttr(s.backupModel)}" placeholder="예: gpt-4o">
+      </div>
+      <div class="mo-row" id="mo-backupOpenRouterProviderRouteRow">
+        <label>프로바이더 고정</label>
+        <input id="mo-backupOpenRouterProviderRoute" type="text" spellcheck="false" placeholder="google-vertex" value="${escapeAttr(s.backupOpenRouterProviderRoute || "")}">
+        <small style="color:#888;font-size:11px;">쉼표로 구분한 OpenRouter 업스트림 프로바이더(예: google-vertex, deepinfra)를 순서대로 고정합니다. 다른 프로바이더로 넘어가지 않으며, 비우면 OpenRouter가 고릅니다.</small>
+      </div>
+      <div class="mo-row mo-range-row">
+        <label>Timeout (ms)</label>
+        <input type="number" id="mo-backupTimeoutMs" value="${s.backupTimeoutMs ?? DEFAULT_SETTINGS.backupTimeoutMs}" min="5000" max="300000" step="5000">
+        <input class="mo-range" type="range" id="mo-backupTimeoutMsRange" data-sync-input="mo-backupTimeoutMs" value="${s.backupTimeoutMs ?? DEFAULT_SETTINGS.backupTimeoutMs}" min="5000" max="300000" step="5000">
+        <div class="mo-chk">
+          <input type="checkbox" id="mo-backupTimeoutFromRole" data-backup-from-role="mo-backupTimeoutMs,mo-backupTimeoutMsRange"${s.backupTimeoutFromRole !== false ? " checked" : ""}>
+          <label for="mo-backupTimeoutFromRole">${t('settings.backupFromRole')}</label>
+        </div>
+      </div>
+      <div class="mo-row mo-range-row">
+        <label>Temperature</label>
+        <input type="number" id="mo-backupTemperature" value="${s.backupTemperature ?? DEFAULT_SETTINGS.backupTemperature}" min="0" max="2" step="0.1">
+        <input class="mo-range" type="range" id="mo-backupTemperatureRange" data-sync-input="mo-backupTemperature" value="${s.backupTemperature ?? DEFAULT_SETTINGS.backupTemperature}" min="0" max="2" step="0.1">
+        <div class="mo-chk">
+          <input type="checkbox" id="mo-backupTemperatureFromRole" data-backup-from-role="mo-backupTemperature,mo-backupTemperatureRange"${s.backupTemperatureFromRole !== false ? " checked" : ""}>
+          <label for="mo-backupTemperatureFromRole">${t('settings.backupFromRole')}</label>
+        </div>
+      </div>
+      <div class="mo-row">
+        <label>Reasoning Preset</label>
+        <select id="mo-backupReasoningPreset">
+          <option value="auto"${(s.backupReasoningPreset || "auto") === "auto" ? " selected" : ""}>auto</option>
+          <option value="gpt"${s.backupReasoningPreset === "gpt" ? " selected" : ""}>gpt</option>
+          <option value="gemini"${s.backupReasoningPreset === "gemini" ? " selected" : ""}>gemini</option>
+          <option value="claude"${s.backupReasoningPreset === "claude" ? " selected" : ""}>claude</option>
+          <option value="glm"${s.backupReasoningPreset === "glm" ? " selected" : ""}>glm</option>
+          <option value="custom"${s.backupReasoningPreset === "custom" ? " selected" : ""}>custom</option>
+        </select>
+      </div>
+      <div class="mo-row">
+        <label>Reasoning Effort</label>
+        <select id="mo-backupReasoningEffort">
+          <option value="none"${(s.backupReasoningEffort || "none") === "none" ? " selected" : ""}>none</option>
+          <option value="minimal"${s.backupReasoningEffort === "minimal" ? " selected" : ""}>minimal</option>
+          <option value="low"${s.backupReasoningEffort === "low" ? " selected" : ""}>low</option>
+          <option value="medium"${s.backupReasoningEffort === "medium" ? " selected" : ""}>medium</option>
+          <option value="high"${s.backupReasoningEffort === "high" ? " selected" : ""}>high</option>
+          <option value="xhigh"${s.backupReasoningEffort === "xhigh" ? " selected" : ""}>xhigh</option>
+          <option value="max"${s.backupReasoningEffort === "max" ? " selected" : ""}>max</option>
+          <option value="enable"${s.backupReasoningEffort === "enable" ? " selected" : ""}>enable</option>
+          <option value="disable"${s.backupReasoningEffort === "disable" ? " selected" : ""}>disable</option>
+        </select>
+      </div>
+      <div class="mo-row">
+        <label>Reasoning Budget Tokens</label>
+        <input type="number" id="mo-backupReasoningBudgetTokens" value="${s.backupReasoningBudgetTokens ?? 0}" min="0" max="131072" step="1">
+      </div>
+      <div class="mo-row">
+        <label>Max Completion Tokens</label>
+        <input type="number" id="mo-backupMaxCompletionTokens" value="${s.backupMaxCompletionTokens ?? 0}" min="0" max="128000" step="1">
+        <small style="color:#888;font-size:11px;">${t('settings.hint.backupMaxTokens')}</small>
+      </div>
+      <div class="mo-row">
+        <label>${t('settings.label.backupRoles')}</label>
+        <div class="mo-backup-roles">${renderBackupLlmRoleChecks(s)}</div>
+      </div>
+      </div>
+      </div>
+    </div>`;
+  }
+
+  function renderEmbeddingLlmSection(s) {
+    return `    <!-- ▸ Script Reading + Retrieval LLM Split -->
+    <div class="mo-section">${t('settings.section.embeddingLlm')}</div>
+    <div class="mo-llm-split mo-llm-split-single">
+      <div class="mo-llm-panel mo-embedding-llm-panel">
+        <div class="mo-section-desc">${t('settings.section.embeddingLlm.desc')}</div>
+        <div class="mo-llm-section">
+          <div class="mo-row">
+            <label>Provider</label>
+            <select id="mo-embeddingProvider">
+              <option value="openai"${(s.embeddingProvider || "openai") === "openai" ? " selected" : ""}>OpenAI</option>
+              <option value="gemini"${s.embeddingProvider === "gemini" ? " selected" : ""}>Gemini</option>
+              <option value="vertex"${s.embeddingProvider === "vertex" ? " selected" : ""}>Vertex</option>
+              <option value="voyageai"${s.embeddingProvider === "voyageai" ? " selected" : ""}>VoyageAI</option>
+              <option value="ollama"${s.embeddingProvider === "ollama" ? " selected" : ""}>Ollama</option>
+              <option value="custom"${s.embeddingProvider === "custom" ? " selected" : ""}>Custom</option>
+            </select>
+          </div>
+          <div class="mo-row">
+            <label id="mo-embeddingApiKeyLabel">API Key</label>
+            <input type="password" id="mo-embeddingApiKey" value="${escapeAttr(s.embeddingApiKey)}" placeholder="${t('settings.placeholder.sameAsMain')}" autocomplete="off">
+            <button type="button" class="mo-btn-toggle" data-target="mo-embeddingApiKey">👁</button>
+          </div>
+          <div class="mo-row">
+            <label id="mo-embeddingEndpointLabel">Endpoint</label>
+            <input type="text" id="mo-embeddingEndpoint" value="${escapeAttr(s.embeddingEndpoint)}" placeholder="${t('settings.placeholder.sameAsMain')}">
+            <small id="mo-embeddingVertexHint" style="color:#9aa8c7;font-size:11px;"></small>
+          </div>
+          <div class="mo-row">
+            <label>Model</label>
+            <input type="text" id="mo-embeddingModel" value="${escapeAttr(s.embeddingModel)}" placeholder="예: text-embedding-3-small">
+          </div>
+        </div>
+      </div>
+
+    </div>`;
+  }
+
+  function renderPublisherSettingsSection(s) {
+    return `    <!-- ▸ 출판사 설정 -->
+    <div class="mo-section">${t('settings.section.publisherSettings')}</div>
+    <div class="mo-settings-card mo-publisher-settings-card">
+      <div class="mo-row">
+        <label>${t('settings.label.narrativeGuideMode')}</label>
+        <select id="mo-narrativeGuideMode">
+          <option value="auto"${s.narrativeGuideMode === "auto" ? " selected" : ""}>${t('settings.narrativeMode.auto')}</option>
+          <option value="off"${s.narrativeGuideMode === "off" ? " selected" : ""}>${t('settings.narrativeMode.off')}</option>
+          <option value="standard"${s.narrativeGuideMode === "standard" ? " selected" : ""}>${t('settings.narrativeMode.standard')}</option>
+          <option value="romantic"${s.narrativeGuideMode === "romantic" ? " selected" : ""}>${t('settings.narrativeMode.romantic')}</option>
+          <option value="action"${s.narrativeGuideMode === "action" ? " selected" : ""}>${t('settings.narrativeMode.action')}</option>
+          <option value="mature_soft"${s.narrativeGuideMode === "mature_soft" ? " selected" : ""}>${t('settings.narrativeMode.matureSoft')}</option>
+          <option value="mature_direct"${s.narrativeGuideMode === "mature_direct" ? " selected" : ""}>${t('settings.narrativeMode.matureDirect')}</option>
+        </select>
+        <small>${t('settings.label.narrativeGuideMode.help')}</small>
+      </div>
+      <div class="mo-row">
+        <label>${t('settings.label.narrativeGuideStrength')}</label>
+        <select id="mo-narrativeGuideStrength">
+          <option value="none"${s.narrativeGuideStrength === "none" ? " selected" : ""}>${t('settings.narrativeStrength.none')}</option>
+          <option value="weak"${s.narrativeGuideStrength === "weak" || !s.narrativeGuideStrength ? " selected" : ""}>${t('settings.narrativeStrength.weak')}</option>
+          <option value="medium"${s.narrativeGuideStrength === "medium" ? " selected" : ""}>${t('settings.narrativeStrength.medium')}</option>
+          <option value="strong"${s.narrativeGuideStrength === "strong" ? " selected" : ""}>${t('settings.narrativeStrength.strong')}</option>
+          <option value="extreme"${s.narrativeGuideStrength === "extreme" ? " selected" : ""}>${t('settings.narrativeStrength.extreme')}</option>
+          <option value="maximum"${s.narrativeGuideStrength === "maximum" ? " selected" : ""}>${t('settings.narrativeStrength.maximum')}</option>
+        </select>
+        <small>${t('settings.label.narrativeGuideStrength.help')}</small>
+      </div>
+      <div class="mo-row">
+        <label>${t('settings.label.publisherGuidanceFormat')}</label>
+        <select id="mo-publisherGuidanceFormat">
+          <option value="compact"${s.publisherGuidanceFormat === "compact" ? " selected" : ""}>${t('settings.publisherGuidanceFormat.compact')}</option>
+          <option value="standard"${s.publisherGuidanceFormat === "standard" || !s.publisherGuidanceFormat ? " selected" : ""}>${t('settings.publisherGuidanceFormat.standard')}</option>
+          <option value="explicit"${s.publisherGuidanceFormat === "explicit" ? " selected" : ""}>${t('settings.publisherGuidanceFormat.explicit')}</option>
+        </select>
+        <small>${t('settings.label.publisherGuidanceFormat.help')}</small>
+      </div>
+      <div class="mo-row mo-range-row">
+        <label>${t('settings.label.narrativeSupportMaxChars')}</label>
+        <input type="number" id="mo-narrativeSupportMaxChars" value="${s.narrativeSupportMaxChars ?? DEFAULT_SETTINGS.narrativeSupportMaxChars}" min="0" max="12000" step="250">
+        <input class="mo-range" type="range" id="mo-narrativeSupportMaxCharsRange" data-sync-input="mo-narrativeSupportMaxChars" value="${s.narrativeSupportMaxChars ?? DEFAULT_SETTINGS.narrativeSupportMaxChars}" min="0" max="12000" step="250">
+        <small>${t('settings.hint.narrativeSupportMaxChars')}</small>
+      </div>
+      <div class="mo-row">
+        <label>${t('settings.label.pluginMainApplyMode')}</label>
+        <select id="mo-pluginMainApplyMode">
+          <option value="off"${s.pluginMainApplyMode === "off" ? " selected" : ""}>${t('settings.applyMode.off')}</option>
+          <option value="shadow"${s.pluginMainApplyMode === "shadow" || !s.pluginMainApplyMode ? " selected" : ""}>${t('settings.applyMode.shadow')}</option>
+          <option value="reviewed_apply"${s.pluginMainApplyMode === "reviewed_apply" ? " selected" : ""}>${t('settings.applyMode.reviewed_apply')}</option>
+        </select>
+        <small>${t('settings.hint.pluginMainApplyMode')}</small>
+      </div>
+    </div>`;
+  }
+
+  function renderCommonSettingsSection(s) {
+    return `    <!-- ▸ 공통 설정 (Common) -->
+    <div class="mo-section">${t('settings.section.common')}</div>
+    <div class="mo-section-desc">${t('settings.section.common.desc')}</div>
+    <div class="mo-common-grid">
+      <div class="mo-settings-card mo-common-card-backend">
+        <div class="mo-row">
+          <label>Backend URL</label>
+          <input type="text" id="mo-bridgeUrl" value="${escapeAttr(s.bridgeUrl)}" placeholder="http://localhost:28080">
+        </div>
+        <div class="mo-row">
+          <label>${t('settings.label.webDirectBridgeEnabled')}</label>
+          <div class="mo-chk">
+            <input type="checkbox" id="mo-webDirectBridgeEnabled"${s.webDirectBridgeEnabled === true ? " checked" : ""}>
+            <label for="mo-webDirectBridgeEnabled">${t('settings.webDirectBridgeEnabled.on')}</label>
+          </div>
+          <small>${t('settings.hint.webDirectBridgeEnabled')}</small>
+        </div>
+        <div class="mo-row">
+          <button type="button" class="mo-btn" id="mo-save-backend-address">${escapeAttr(t('settings.btn.saveBackendAddress'))}</button>
+          <small id="mo-save-backend-address-status" role="status">${escapeAttr(t('settings.hint.saveBackendAddress'))}</small>
+        </div>
+        ${renderBridgeRuntimeNotice(s.bridgeUrl, s.webDirectBridgeEnabled)}
+        <div class="mo-row mo-range-row">
+          <label>Plugin Timeout (ms)</label>
+          <input type="number" id="mo-requestTimeoutMs" value="${s.requestTimeoutMs}" min="1000" max="300000" step="1000">
+          <input class="mo-range" type="range" id="mo-requestTimeoutMsRange" data-sync-input="mo-requestTimeoutMs" value="${s.requestTimeoutMs}" min="1000" max="300000" step="1000">
+        </div>
+        <div class="mo-row mo-range-row">
+          <label>${t('settings.label.embeddingTimeout')}</label>
+          <input type="number" id="mo-embeddingTimeout" value="${s.embeddingTimeout ?? DEFAULT_SETTINGS.embeddingTimeout}" min="5" max="3000" step="5">
+          <input class="mo-range" type="range" id="mo-embeddingTimeoutRange" data-sync-input="mo-embeddingTimeout" value="${s.embeddingTimeout ?? DEFAULT_SETTINGS.embeddingTimeout}" min="5" max="3000" step="5">
+        </div>
+        <div class="mo-row mo-range-row">
+          <label>${t('settings.label.embeddingRetryCount')}</label>
+          <input type="number" id="mo-embeddingRetryCount" value="${s.embeddingRetryCount ?? DEFAULT_SETTINGS.embeddingRetryCount}" min="0" max="10" step="1">
+          <input class="mo-range" type="range" id="mo-embeddingRetryCountRange" data-sync-input="mo-embeddingRetryCount" value="${s.embeddingRetryCount ?? DEFAULT_SETTINGS.embeddingRetryCount}" min="0" max="10" step="1">
+          <small>${t('settings.label.embeddingRetryCount.hint')}</small>
+        </div>
+        <div class="mo-row mo-range-row">
+          <label>${t('settings.label.embeddingConcurrency')}</label>
+          <input type="number" id="mo-embeddingConcurrency" value="${s.embeddingConcurrency ?? DEFAULT_SETTINGS.embeddingConcurrency}" min="1" max="32" step="1">
+          <input class="mo-range" type="range" id="mo-embeddingConcurrencyRange" data-sync-input="mo-embeddingConcurrency" value="${s.embeddingConcurrency ?? DEFAULT_SETTINGS.embeddingConcurrency}" min="1" max="32" step="1">
+          <small>${t('settings.label.embeddingConcurrency.hint')}</small>
+        </div>
+        <div class="mo-row mo-range-row">
+          <label>${t('settings.label.embeddingBatchSize')}</label>
+          <input type="number" id="mo-embeddingBatchSize" value="${s.embeddingBatchSize ?? DEFAULT_SETTINGS.embeddingBatchSize}" min="1" max="128" step="1">
+          <input class="mo-range" type="range" id="mo-embeddingBatchSizeRange" data-sync-input="mo-embeddingBatchSize" value="${s.embeddingBatchSize ?? DEFAULT_SETTINGS.embeddingBatchSize}" min="1" max="128" step="1">
+          <small>${t('settings.label.embeddingBatchSize.hint')}</small>
+        </div>
+        <div class="mo-row">
+          <label>${t('settings.label.memoryTransportMode')}</label>
+          <select id="mo-memoryTransportMode">
+            <option value="text"${s.memoryTransportMode === "text" ? " selected" : ""}>${t('settings.memoryTransportMode.text')}</option>
+            <option value="google_pdf"${s.memoryTransportMode === "google_pdf" ? " selected" : ""}>${t('settings.memoryTransportMode.google_pdf')}</option>
+            <option value="llm_gateway_pdf"${s.memoryTransportMode === "llm_gateway_pdf" ? " selected" : ""}>${t('settings.memoryTransportMode.llm_gateway_pdf')}</option>
+            <option value="provider_manager_pdf"${s.memoryTransportMode === "provider_manager_pdf" ? " selected" : ""}>${t('settings.memoryTransportMode.provider_manager_pdf')}</option>
+          </select>
+          <small>${t('settings.hint.memoryTransportMode')}</small>
+        </div>
+        <div class="mo-row">
+          <label>${t('settings.label.turnFinalizationMode')}</label>
+          <select id="mo-turnFinalizationMode">
+            <option value="immediate_after_response"${s.turnFinalizationMode === "immediate_after_response" ? " selected" : ""}>${t('settings.turnFinalizationMode.immediate_after_response')}</option>
+            <option value="next_user_input"${s.turnFinalizationMode === "next_user_input" ? " selected" : ""}>${t('settings.turnFinalizationMode.next_user_input')}</option>
+          </select>
+        </div>
+        <div class="mo-note">출판사·평론가 타임아웃은 각 LLM 설정의 Timeout (ms)가 백엔드 실제 호출에 그대로 적용됩니다.</div>
+      </div>
+      <div class="mo-settings-card mo-common-card-memory">
+        <div class="mo-row mo-range-row">
+          <label>${t('settings.label.coreObjectiveMemoryMaxItems')}</label>
+          <input type="number" id="mo-coreObjectiveMemoryMaxItems" value="${s.coreObjectiveMemoryMaxItems}" min="1" step="1">
+          <small>${t('settings.label.coreObjectiveMemoryMaxItems.hint')}</small>
+        </div>
+        <div class="mo-row mo-range-row">
+          <label>${t('settings.label.recentConversationReferenceCount')}</label>
+          <input type="number" id="mo-recentConversationReferenceCount" value="${s.recentConversationReferenceCount}" min="1" step="1">
+          <small>${t('settings.label.recentConversationReferenceCount.hint')}</small>
+        </div>
+        <div class="mo-row mo-range-row">
+          <label>${t('settings.label.llmRetryCount')}</label>
+          <input type="number" id="mo-llmRetryCount" value="${s.llmRetryCount ?? 3}" min="0" max="10" step="1">
+          <input class="mo-range" type="range" id="mo-llmRetryCountRange" data-sync-input="mo-llmRetryCount" value="${s.llmRetryCount ?? 3}" min="0" max="10" step="1">
+          <small>${t('settings.label.llmRetryCount.hint')}</small>
+        </div>
+        <div class="mo-row mo-range-row">
+          <label>${t('settings.label.injectionBudgetExtraChars')}</label>
+          <input type="number" id="mo-injectionBudgetExtraChars" value="${s.injectionBudgetExtraChars ?? DEFAULT_SETTINGS.injectionBudgetExtraChars}" min="0" max="15000" step="500">
+          <input class="mo-range" type="range" id="mo-injectionBudgetExtraCharsRange" data-sync-input="mo-injectionBudgetExtraChars" value="${s.injectionBudgetExtraChars ?? DEFAULT_SETTINGS.injectionBudgetExtraChars}" min="0" max="15000" step="500">
+          <small>${t('settings.hint.injectionBudgetExtraChars')}</small>
+        </div>
+        <div class="mo-row">
+          <label>${t('settings.label.auxiliaryInjectionPlacement')}</label>
+          <select id="mo-auxiliaryInjectionPlacement">
+            <option value="auto"${(s.auxiliaryInjectionPlacement || "auto") === "auto" ? " selected" : ""}>${t('settings.option.auxiliaryInjectionPlacement.auto')}</option>
+            <option value="before_latest_user"${s.auxiliaryInjectionPlacement === "before_latest_user" ? " selected" : ""}>${t('settings.option.auxiliaryInjectionPlacement.before_latest_user')}</option>
+            <option value="after_anchor_marker"${s.auxiliaryInjectionPlacement === "after_anchor_marker" ? " selected" : ""}>${t('settings.option.auxiliaryInjectionPlacement.after_anchor_marker')}</option>
+            <option value="after_last_cache_point"${s.auxiliaryInjectionPlacement === "after_last_cache_point" ? " selected" : ""}>${t('settings.option.auxiliaryInjectionPlacement.after_last_cache_point')}</option>
+            <option value="after_first_system"${s.auxiliaryInjectionPlacement === "after_first_system" ? " selected" : ""}>${t('settings.option.auxiliaryInjectionPlacement.after_first_system')}</option>
+            <option value="end"${s.auxiliaryInjectionPlacement === "end" ? " selected" : ""}>${t('settings.option.auxiliaryInjectionPlacement.end')}</option>
+          </select>
+          <small>${t('settings.hint.auxiliaryInjectionPlacement')}</small>
+        </div>
+        <div class="mo-row">
+          <label>${t('settings.label.auxiliaryInjectionAnchorMarker')}</label>
+          <input type="text" id="mo-auxiliaryInjectionAnchorMarker" value="${escapeAttr(s.auxiliaryInjectionAnchorMarker || "")}" placeholder="<ARCHIVE_CENTER_MEMORY_ANCHOR>">
+          <small>${t('settings.hint.auxiliaryInjectionAnchorMarker')}</small>
+        </div>
+        <div class="mo-row">
+          <label>${t('settings.label.uiDetailMode')}</label>
+          <select id="mo-uiDetailMode">
+            <option value="full"${s.uiDetailMode === "full" || !s.uiDetailMode ? " selected" : ""}>${t('settings.uiDetailMode.full')}</option>
+            <option value="reduced_info"${s.uiDetailMode === "reduced_info" ? " selected" : ""}>${t('settings.uiDetailMode.reduced_info')}</option>
+            <option value="status_only"${s.uiDetailMode === "status_only" ? " selected" : ""}>${t('settings.uiDetailMode.status_only')}</option>
+          </select>
+        </div>
+        <div class="mo-row">
+          <label>${t('settings.label.turnWorkflowHUDEnabled')}</label>
+          <div class="mo-chk">
+            <input type="checkbox" id="mo-turnWorkflowHUDEnabled"${s.turnWorkflowHUDEnabled !== false ? " checked" : ""}>
+            <label for="mo-turnWorkflowHUDEnabled">${t('settings.turnWorkflowHUDEnabled.on')}</label>
+          </div>
+          <small>${t('settings.hint.turnWorkflowHUDEnabled')}</small>
+        </div>
+        <div class="mo-row">
+          <label for="mo-turnWorkflowHUDMode">${t('settings.label.turnWorkflowHUDMode')}</label>
+          <select id="mo-turnWorkflowHUDMode">
+            <option value="normal"${s.turnWorkflowHUDMode !== "compact" ? " selected" : ""}>${t('settings.turnWorkflowHUDMode.normal')}</option>
+            <option value="compact"${s.turnWorkflowHUDMode === "compact" ? " selected" : ""}>${t('settings.turnWorkflowHUDMode.compact')}</option>
+          </select>
+          <small>${t('settings.hint.turnWorkflowHUDMode')}</small>
+        </div>
+      </div>
+    </div>`;
+  }
+
+  function renderAdvancedSettingsSection(s, memoryBudgets) {
+    return `    <!-- ▸ 고급 설정 (Phase 4-D-2) -->
+    <details style="margin:12px 0 0 0">
+      <summary class="mo-section" style="cursor:pointer;user-select:none">${t('settings.section.advanced')}</summary>
+      <div style="padding:8px 0">
+        <div class="mo-row">
+          <label>${t('settings.label.episodeIntervalTurns')}</label>
+          <input type="number" id="mo-episodeIntervalTurns" value="${s.episodeIntervalTurns}" min="1" step="1">
+        </div>
+        <div class="mo-row">
+          <label>${t('settings.label.chapterIntervalEpisodes')}</label>
+          <input type="number" id="mo-chapterIntervalEpisodes" value="${s.chapterIntervalEpisodes}" min="1" step="1">
+        </div>
+        <div class="mo-row">
+          <label>${t('settings.label.arcIntervalChapters')}</label>
+          <input type="number" id="mo-arcIntervalChapters" value="${s.arcIntervalChapters}" min="1" step="1">
+        </div>
+        <div class="mo-row">
+          <label>${t('settings.label.sagaIntervalArcs')}</label>
+          <input type="number" id="mo-sagaIntervalArcs" value="${s.sagaIntervalArcs}" min="1" step="1">
+        </div>
+        <div class="mo-row">
+          <label>${t('settings.label.maxInjectionChars')}</label>
+          <input type="number" id="mo-maxInjectionChars" value="${s.maxInjectionChars}" min="0" step="500">
+          <small style="color:#888;font-size:11px;">${t('settings.hint.maxInjectionChars')}</small>
+        </div>
+        <div class="mo-row">
+          <label>${t('settings.label.memoryOverflowMinRelevance')}</label>
+          <input type="number" id="mo-memoryOverflowMinRelevance" value="${sanitizeMemoryOverflowMinRelevance(s.memoryOverflowMinRelevance)}" min="0" max="1" step="0.05">
+          <small style="color:#888;font-size:11px;">${t('settings.hint.memoryOverflowMinRelevance')}</small>
+        </div>
+        <div class="mo-row">
+          <label>${t('settings.label.maxInputContextChars')}</label>
+          <input type="number" id="mo-maxInputContextChars" value="${s.maxInputContextChars}" min="1" step="100">
+          <small style="color:#888;font-size:11px;">${t('settings.hint.maxInputContextChars')}</small>
+        </div>
+        <div class="mo-row">
+          <label>자료별 주입 예산</label>
+          <select id="mo-memoryDeliveryBudgetMode">
+            <option value="auto"${s.memoryDeliveryBudgetMode !== "custom" ? " selected" : ""}>자동</option>
+            <option value="custom"${s.memoryDeliveryBudgetMode === "custom" ? " selected" : ""}>직접 설정</option>
+          </select>
+          <small>직접 설정은 각 자료가 사용할 문자 상한입니다. 완성 턴 요약과 사건 기억은 ‘사건·최근 기억’ 예산을 함께 씁니다. 0은 해당 자료를 끄는 값이 아니라 자동 배분 요청이며, 최종 선택과 순서는 Go 백엔드가 확정합니다.</small>
+        </div>
+        <div class="mo-row mo-range-row"><label>사건·최근 기억</label><input type="number" id="mo-memoryBudgetEventRecent" data-memory-budget-control value="${memoryBudgets.event_recent}" min="0" max="50000" step="100"><input class="mo-range" type="range" id="mo-memoryBudgetEventRecentRange" data-sync-input="mo-memoryBudgetEventRecent" data-memory-budget-control value="${memoryBudgets.event_recent}" min="0" max="50000" step="100"></div>
+        <div class="mo-row mo-range-row"><label>인물의 객관 상태</label><input type="number" id="mo-memoryBudgetCharacterObjective" data-memory-budget-control value="${memoryBudgets.character_objective}" min="0" max="50000" step="100"><input class="mo-range" type="range" id="mo-memoryBudgetCharacterObjectiveRange" data-sync-input="mo-memoryBudgetCharacterObjective" data-memory-budget-control value="${memoryBudgets.character_objective}" min="0" max="50000" step="100"></div>
+        <div class="mo-row mo-range-row"><label>인물별 주관 기억·관계</label><input type="number" id="mo-memoryBudgetSubjectiveRelationship" data-memory-budget-control value="${memoryBudgets.subjective_relationship}" min="0" max="50000" step="100"><input class="mo-range" type="range" id="mo-memoryBudgetSubjectiveRelationshipRange" data-sync-input="mo-memoryBudgetSubjectiveRelationship" data-memory-budget-control value="${memoryBudgets.subjective_relationship}" min="0" max="50000" step="100"></div>
+        <div class="mo-row mo-range-row"><label>물건·장소·세계 상태</label><input type="number" id="mo-memoryBudgetWorldState" data-memory-budget-control value="${memoryBudgets.world_state}" min="0" max="50000" step="100"><input class="mo-range" type="range" id="mo-memoryBudgetWorldStateRange" data-sync-input="mo-memoryBudgetWorldState" data-memory-budget-control value="${memoryBudgets.world_state}" min="0" max="50000" step="100"></div>
+        <div class="mo-row">
+          <label>${t('settings.label.protectedSecretBudgetChars')}</label>
+          <input type="number" id="mo-protectedSecretBudgetChars" value="${s.protectedSecretBudgetChars ?? DEFAULT_SETTINGS.protectedSecretBudgetChars}" min="0" step="100">
+          <small>${t('settings.hint.protectedSecretBudgetChars')}</small>
+        </div>
+        <div class="mo-row mo-range-row"><label>미해결 목표</label><input type="number" id="mo-memoryBudgetUnresolvedGoal" data-memory-budget-control value="${memoryBudgets.unresolved_goal}" min="0" max="50000" step="100"><input class="mo-range" type="range" id="mo-memoryBudgetUnresolvedGoalRange" data-sync-input="mo-memoryBudgetUnresolvedGoal" data-memory-budget-control value="${memoryBudgets.unresolved_goal}" min="0" max="50000" step="100"></div>
+        <div class="mo-row mo-range-row"><label>직접 근거</label><input type="number" id="mo-memoryBudgetDirectEvidence" data-memory-budget-control value="${memoryBudgets.direct_evidence}" min="0" max="50000" step="100"><input class="mo-range" type="range" id="mo-memoryBudgetDirectEvidenceRange" data-sync-input="mo-memoryBudgetDirectEvidence" data-memory-budget-control value="${memoryBudgets.direct_evidence}" min="0" max="50000" step="100"></div>
+        <div class="mo-row">
+          <label>${t('settings.label.failedQueueMaxSize')}</label>
+          <input type="number" id="mo-failedQueueMaxSize" value="${s.failedQueueMaxSize}" min="10" max="200" step="10">
+        </div>
+        <div class="mo-row">
+          <label>${t('settings.label.failedQueueMaxAgeDays')}</label>
+          <input type="number" id="mo-failedQueueMaxAgeDays" value="${s.failedQueueMaxAgeDays}" min="1" max="30" step="1">
+        </div>
+        <div class="mo-row">
+          <label>${t('settings.label.failedQueueMaxAttempts')}</label>
+          <input type="number" id="mo-failedQueueMaxAttempts" value="${s.failedQueueMaxAttempts}" min="1" max="11" step="1">
+        </div>
+        <div class="mo-row">
+          <label>${t('settings.label.criticReprocessingIntervalSec')}</label>
+          <input type="number" id="mo-criticReprocessingIntervalSec" value="${s.criticReprocessingIntervalSec}" min="1" max="3600" step="1">
+          <small>${t('settings.hint.criticReprocessingIntervalSec')}</small>
+        </div>
+      </div>
+    </details>`;
+  }
+
+  function renderDebugTabPanel(s, settingsDatabaseResetButtonHtml, rs) {
+    return `    <div class="mo-tab-panel${_settingsActiveTab === "debug" ? " is-active" : ""}" role="tabpanel" aria-hidden="${_settingsActiveTab === "debug" ? "false" : "true"}" id="mo-tab-panel-debug" data-tab-panel="debug" style="${s.debug ? "" : "display:none"}">
+      <div class="mo-inline-actions">${settingsDatabaseResetButtonHtml}</div>
+      <div id="mo-debug-disabled-note" class="mo-note" style="${s.debug ? "display:none" : "display:block"}">${t('settings.debug.tab.disabled')}</div>
+      <div id="mo-debug-enabled-group" style="flex-direction:column;gap:14px;${s.debug ? "display:flex" : "display:none"}">
+        <div class="mo-section">${t('settings.label.debug')}</div>
+        <div class="mo-dash">
+          <div class="mo-dash-row"><span class="mo-dot mo-dot-ok"></span><span class="mo-dash-label">Plugin Build</span><span class="mo-dash-value">${escapeAttr(BUILD_LABEL)}</span></div>
+          <div class="mo-dash-row"><span class="mo-dot mo-dot-unknown"></span><span class="mo-dash-label">Build Channel</span><span class="mo-dash-value">${escapeAttr(BUILD_CHANNEL)}</span></div>
+          <div class="mo-dash-row"><span class="mo-dot mo-dot-unknown"></span><span class="mo-dash-label">Build Time</span><span class="mo-dash-value">${escapeAttr(BUILD_TIME)}</span></div>
+          <div class="mo-dash-row"><span class="mo-dot mo-dot-unknown"></span><span class="mo-dash-label">Patch Notes</span><span class="mo-dash-value">${escapeAttr(BUILD_NOTES)}</span></div>
+          ${formatStateRow("Continuity Debug", rs.lastContinuityDebug)}
+        </div>
+
+        <div class="mo-section">Inspection Surface Roles</div>
+        <div class="mo-section-desc">Step 17 inspection keeps explain, preview, audit, and dashboard lanes readable without changing runtime authority.</div>
+        <div class="mo-dash">
+          ${renderStep17InspectionRolesSection()}
+        </div>
+
+        <div class="mo-section">Step 17 Visibility Lanes</div>
+        <div class="mo-section-desc">Reads current-session freshness lag and visibility incidents from backend Step 17 inspection surfaces.</div>
+        <div class="mo-dash" id="mo-step17-visibility-root">
+          ${renderStep17VisibilitySection()}
+        </div>
+
+        <div class="mo-section">Step 17 Adoption &amp; Release Gates</div>
+        <div class="mo-section-desc">Reads regression corpus, adoption gate, and release hygiene state without changing runtime defaults.</div>
+        <div class="mo-dash" id="mo-step17-release-root">
+          ${renderStep17ReleaseGateSection()}
+        </div>
+
+        <div class="mo-section"><span class="mo-dash-card-icon">\uD83D\uDCCB</span> Critic Ledger</div>
+        <div class="mo-section-desc">Reads the current session ledger debug surface without saving, vector writes, or LLM calls.</div>
+        <div class="mo-dash" id="mo-critic-ledger-probe-root">
+          ${renderCriticLedgerProbeDebugSection()}
+        </div>
+
+        <div class="mo-section">Lorebook Selection</div>
+        <div class="mo-section-desc">Backend-observed activation keys, Always Active counts, native-request duplicate suppression, and final delivery dispositions.</div>
+        <div class="mo-dash">
+          ${renderLorebookSelectionDiagnostics()}
+        </div>
+
+        <div class="mo-section">Publisher / Critic Call Budgets</div>
+        <div class="mo-section-desc">Per-call prompt chars and provider-reported token usage. Unreported tokens are not estimated.</div>
+        <div class="mo-dash">
+          ${renderProviderCallBudgetLedgers()}
+        </div>
+
+        <!-- ▸ Last Turn Trace (E2E) -->
+        <div class="mo-section">${t('dash.section.turnTrace')}</div>
+        <div class="mo-dash">
+          ${renderTurnTraceRows()}
+        </div>
+
+        <!-- ▸ Activity Snapshot (E-6) -->
+        <div class="mo-section">${t('dash.section.activitySnapshot')}</div>
+        <div class="mo-dash">
+          ${renderActivitySection()}
+        </div>
+
+        <!-- ▸ 최근 턴 이력 (Recent N Turns) -->
+        <div class="mo-section">${t('dash.section.turnHistory')}</div>
+        <div class="mo-dash">
+          ${renderTurnHistorySection()}
+        </div>
+
+        <!-- ▸ 상세 미리보기 (Previews) -->
+        <div class="mo-section">${t('dash.section.previews')}</div>
+        <div class="mo-dash">
+          ${renderPreviewSection()}
+        </div>
+
+        <!-- ▸ 입력 조립 투명성 (Input Transparency) — Sprint 2-D -->
+        <div class="mo-section">${t('dash.section.inputTransparency')}</div>
+        <div class="mo-section-desc">${t('dash.section.inputTransparency.desc')}</div>
+        <div class="mo-dash">
+          ${renderInputTransparencySection()}
+        </div>
+
+        <!-- ▸ Failed Queue Detail (debug only) — Sprint 3-C-1 -->
+        <div class="mo-section">${t('dash.section.failedQueueDebug')}</div>
+        <div class="mo-section-desc">${t('dash.section.failedQueueDebug.desc')}</div>
+        <div class="mo-dash">
+          ${_failedQueue.length === 0 ? '<div class="mo-note">' + t('dash.queue.empty') + '</div>' : _failedQueue.slice(0, 10).map((item, i) => {
+            const p = item.payload || {};
+            const queueTerminal = String(item.state || "") === "terminal" || Number(item.attempts || 0) >= failedQueueMaxAttempts();
+            return '<div class="mo-dash-row" style="font-size:11px"><span class="mo-dot ' + (queueTerminal ? 'mo-dot-fail' : 'mo-dot-notice') + '"></span><span class="mo-dash-label">#' + (i+1) + ' ' + escapeAttr(item.type) + '</span><span class="mo-dash-value">turn=' + (p.turn_index ?? '?') + ' sid=' + escapeAttr(truncPreview(p.chat_session_id || '?', 30)) + ' att=' + item.attempts + '/' + failedQueueMaxAttempts() + ' age=' + escapeAttr(formatDashboardTimestampLocal(item.addedAt, { includeDate: true }) || '?') + '</span></div>';
+          }).join("")}
+          ${_failedQueue.length > 10 ? '<div class="mo-note">' + t('dash.queue.moreItems').replace('{n}', _failedQueue.length - 10) + '</div>' : ''}
+          <div class="mo-dash-row" style="font-size:10px"><span class="mo-dash-label">Persistence</span><span class="mo-dash-value">load: ${runtimeState.queuePersistence.lastLoad ? escapeAttr(runtimeState.queuePersistence.lastLoad.detail || runtimeState.queuePersistence.lastLoad.status) : 'N/A'} / save: ${runtimeState.queuePersistence.lastSave ? escapeAttr(runtimeState.queuePersistence.lastSave.status) : 'N/A'}</span></div>
+          <div class="mo-dash-row" style="font-size:10px;margin-top:4px"><button class="mo-btn" id="mo-queue-corrupt-test-btn" style="font-size:10px;padding:2px 8px">${t('dash.queue.corruptTestBtn')}</button></div>
+        </div>
+
+        <!-- ▸ Audit Trail — Sprint 3-E-3 -->
+        <div class="mo-section">${t('settings.section.audit')}</div>
+        <div class="mo-section-desc">${t('settings.section.audit.desc')}</div>
+        <div class="mo-dash" id="mo-audit-root">
+          ${renderAuditSection()}
+        </div>
+
+        <!-- ▸ Session Compare — Sprint 3-E-5 -->
+        <div class="mo-section">${t('settings.section.compare')}</div>
+        <div class="mo-section-desc">${t('settings.section.compare.desc')}</div>
+        <div class="mo-dash" id="mo-compare-root">
+          ${renderCompareSection()}
+        </div>
+      </div>
+    </div>`;
+  }
+
   async function renderSettingsPanel(options) {
     try {
       options = options || {};
@@ -53102,798 +53804,30 @@ button:disabled,input:disabled,select:disabled,textarea:disabled{opacity:.45;cur
 
     <div class="mo-tab-panel${_settingsActiveTab === "settings" ? " is-active" : ""}" role="tabpanel" aria-hidden="${_settingsActiveTab === "settings" ? "false" : "true"}" data-tab-panel="settings">
 
-    <!-- ▸ 설정 상태 요약 -->
-    <div class="mo-section">${t('settings.section.status')}</div>
-    <div class="mo-dash">
-      <div class="mo-dash-row"><span class="mo-dot ${s.pluginMainEndpoint || (s.pluginMainProvider && s.pluginMainProvider !== "custom") ? "mo-dot-ok" : "mo-dot-unknown"}"></span><span class="mo-dash-label">${t('settings.model.directorLlm')}</span><span class="mo-dash-value">${escapeAttr(endpointSummary(s.pluginMainEndpoint, s.pluginMainModel, s.pluginMainProvider && s.pluginMainProvider !== "custom"))}</span></div>
-      <div class="mo-dash-row"><span class="mo-dot ${effectiveCritic.endpoint || (effectiveCritic.provider && effectiveCritic.provider !== "custom") ? "mo-dot-ok" : "mo-dot-unknown"}"></span><span class="mo-dash-label">${t('settings.model.criticLlm')}</span><span class="mo-dash-value">${escapeAttr(endpointSummary(effectiveCritic.endpoint, effectiveCritic.model, effectiveCritic.provider && effectiveCritic.provider !== "custom"))}</span></div>
-      <div class="mo-dash-row"><span class="mo-dot ${s.embeddingEndpoint || s.embeddingProvider === "voyageai" ? "mo-dot-ok" : "mo-dot-unknown"}"></span><span class="mo-dash-label">${t('settings.model.embeddingLlm')}</span><span class="mo-dash-value">${escapeAttr(endpointSummary(s.embeddingEndpoint, s.embeddingModel, s.embeddingProvider === "voyageai"))}</span></div>
-      <div class="mo-dash-row"><span class="mo-dot ${settingsStorageDot}"></span><span class="mo-dash-label">Storage</span><span class="mo-dash-value" title="${escapeAttr(settingsStorageDetail)}">${escapeAttr(settingsStorageLabel)}</span></div>
-    </div>
-
-    <!-- ▸ 연결/호출 테스트 -->
-    <div class="mo-test-strip">
-      <div>
-        <div class="mo-section">${t('settings.section.connectionTest')}</div>
-        <div class="mo-inline-actions">
-          <button class="mo-btn mo-btn-info" id="mo-test-health">🔌 Bridge Health</button>
-          <button class="mo-btn mo-btn-info" id="mo-test-wakeup">${t('settings.btn.testPublisherLlm')}</button>
-          <button class="mo-btn mo-btn-success" id="mo-test-stats">📊 DB Stats</button>
-        </div>
-      </div>
-      <div>
-        <div class="mo-section">${t('settings.section.callTest')}</div>
-        <div class="mo-inline-actions">
-          <button class="mo-btn mo-btn-info" id="mo-test-call-publisher">${t('settings.btn.testPublisherCall')}</button>
-          <button class="mo-btn mo-btn-warn" id="mo-test-call-critic">${t('settings.btn.testCriticCall')}</button>
-          <button class="mo-btn mo-btn-info" id="mo-test-call-embedding">${t('settings.btn.testEmbeddingCall')}</button>
-        </div>
-      </div>
-      <div>
-        <div class="mo-section">${t('settings.section.update')}</div>
-        <div class="mo-inline-actions">
-          <button class="mo-btn mo-btn-info" id="mo-update-check" disabled>${t('settings.btn.updateCheck')}</button>
-          <button class="mo-btn mo-btn-success" id="mo-update-download" disabled>${t('settings.btn.updateDownload')}</button>
-        </div>
-        <div class="mo-note">${escapeAttr(t('settings.update.webhookNote'))}</div>
-        <div id="mo-update-status" style="margin-top:6px"></div>
-      </div>
-    </div>
-    <div id="mo-test-result"></div>
+${renderSettingsStatusSection(s, effectiveCritic, settingsStorageDot, settingsStorageDetail, settingsStorageLabel)}
 
     <!-- ▸ Publisher + Critic LLM Split -->
     <div class="mo-section">${t('settings.section.pluginMainLlm')} | ${t('settings.section.subLlm')}</div>
     <div class="mo-llm-split">
-      <div class="mo-llm-panel">
-      <div class="mo-llm-section">
-      <div class="mo-row">
-        <label id="mo-pluginMainApiKeyLabel">API Key</label>
-        <input type="password" id="mo-pluginMainApiKey" value="${escapeAttr(s.pluginMainApiKey)}" placeholder="sk-..." autocomplete="off">
-        <button type="button" class="mo-btn-toggle" data-target="mo-pluginMainApiKey">👁</button>
-      </div>
-      <div class="mo-row">
-        <label>${t('settings.label.publisherProvider')}</label>
-        <select id="mo-pluginMainProvider">
-          ${renderLlmProviderOptions(s.pluginMainProvider)}
-        </select>
-      </div>
-      <div class="mo-row">
-        <label id="mo-pluginMainEndpointLabel">Endpoint (비워두면 자동)</label>
-        <input type="text" id="mo-pluginMainEndpoint" value="${escapeAttr(s.pluginMainEndpoint)}" placeholder="https://api.openai.com/v1">
-        <small id="mo-pluginMainVertexHint" style="color:#9aa8c7;font-size:11px;"></small>
-      </div>
-      <div class="mo-row">
-        <label>Model</label>
-        <input type="text" id="mo-pluginMainModel" value="${escapeAttr(s.pluginMainModel)}" placeholder="예: gpt-4o">
-      </div>
-      <div class="mo-row" id="mo-pluginMainVertexFlexRow">
-        <label>Vertex Flex PayGo</label>
-        <select id="mo-pluginMainVertexFlexMode">
-          <option value="off"${(s.pluginMainVertexFlexMode || "off") === "off" ? " selected" : ""}>off</option>
-          <option value="provisioned_then_flex"${s.pluginMainVertexFlexMode === "provisioned_then_flex" ? " selected" : ""}>provisioned_then_flex</option>
-          <option value="flex_only"${s.pluginMainVertexFlexMode === "flex_only" ? " selected" : ""}>flex_only</option>
-        </select>
-      </div>
-      <div class="mo-row" id="mo-pluginMainLlmGatewayServiceTierRow">
-        <label>OpenAI-Compatible Service Tier</label>
-        <select id="mo-pluginMainLlmGatewayServiceTier">
-          <option value="standard"${(s.pluginMainLlmGatewayServiceTier || "standard") === "standard" ? " selected" : ""}>Standard</option>
-          <option value="flex"${s.pluginMainLlmGatewayServiceTier === "flex" ? " selected" : ""}>Flex</option>
-          <option value="priority"${s.pluginMainLlmGatewayServiceTier === "priority" ? " selected" : ""}>Priority</option>
-        </select>
-        <small style="color:#888;font-size:11px;">지원되는 provider/model 조합에만 적용됩니다. 미지원 조합은 자동 강등 없이 400 오류를 반환합니다.</small>
-      </div>
-      <div class="mo-row" id="mo-pluginMainOpenRouterProviderRouteRow">
-        <label>프로바이더 고정</label>
-        <input id="mo-pluginMainOpenRouterProviderRoute" type="text" spellcheck="false" placeholder="google-vertex" value="${escapeAttr(s.pluginMainOpenRouterProviderRoute || "")}">
-        <small style="color:#888;font-size:11px;">쉼표로 구분한 OpenRouter 업스트림 프로바이더(예: google-vertex, deepinfra)를 순서대로 고정합니다. 다른 프로바이더로 넘어가지 않으며, 비우면 OpenRouter가 고릅니다.</small>
-      </div>
-      <div class="mo-row" id="mo-pluginMainClaudePromptCacheModeRow">
-        <label>Claude Prompt Cache</label>
-        <select id="mo-pluginMainClaudePromptCacheMode">
-          <option value="off"${(s.pluginMainClaudePromptCacheMode || "off") === "off" ? " selected" : ""}>Off</option>
-          <option value="ephemeral_5m"${s.pluginMainClaudePromptCacheMode === "ephemeral_5m" ? " selected" : ""}>Automatic 5 min</option>
-          <option value="ephemeral_1h"${s.pluginMainClaudePromptCacheMode === "ephemeral_1h" ? " selected" : ""}>Automatic 1 hour</option>
-        </select>
-        <small style="color:#888;font-size:11px;">비용: 5분 캐시 쓰기 1.25배, 1시간 쓰기 2배, 캐시 읽기 0.1배(기본 입력 토큰 대비).</small>
-      </div>
-      <div class="mo-row" id="mo-pluginMainExtraHeadersJsonRow">
-        <label>Extra Headers JSON</label>
-        <textarea id="mo-pluginMainExtraHeadersJson" rows="2" spellcheck="false" placeholder="{}">${escapeAttr(s.pluginMainExtraHeadersJson || "")}</textarea>
-      </div>
-      <div class="mo-row" id="mo-pluginMainExtraBodyJsonRow">
-        <label>Extra Body JSON</label>
-        <textarea id="mo-pluginMainExtraBodyJson" rows="2" spellcheck="false" placeholder="{}">${escapeAttr(s.pluginMainExtraBodyJson || "")}</textarea>
-        <small style="color:#888;font-size:11px;">공급자 전용 옵션입니다. 예: Vercel 자동 캐싱은 {"providerOptions":{"gateway":{"caching":"auto"}}}.</small>
-      </div>
-      <div class="mo-row mo-range-row">
-        <label>Timeout (ms)</label>
-        <input type="number" id="mo-pluginMainTimeoutMs" value="${s.pluginMainTimeoutMs ?? DEFAULT_SETTINGS.pluginMainTimeoutMs}" min="5000" max="900000" step="5000">
-        <input class="mo-range" type="range" id="mo-pluginMainTimeoutMsRange" data-sync-input="mo-pluginMainTimeoutMs" value="${s.pluginMainTimeoutMs ?? DEFAULT_SETTINGS.pluginMainTimeoutMs}" min="5000" max="900000" step="5000">
-        <small style="color:#888;font-size:11px;">출판사 LLM 타임아웃.<br><br>느린 모델은 60000 이상 권장.</small>
-      </div>
-      <div class="mo-row mo-range-row">
-        <label>${t('settings.label.publisherTemp')}</label>
-        <input type="number" id="mo-pluginMainTemperature" value="${s.pluginMainTemperature ?? 0.7}" min="0" max="2" step="0.1">
-        <input class="mo-range" type="range" id="mo-pluginMainTemperatureRange" data-sync-input="mo-pluginMainTemperature" value="${s.pluginMainTemperature ?? 0.7}" min="0" max="2" step="0.1">
-      </div>
-      <div class="mo-row">
-        <label>${t('settings.label.publisherReasoningPreset')}</label>
-        <select id="mo-pluginMainReasoningPreset">
-          <option value="auto"${(s.pluginMainReasoningPreset || "auto") === "auto" ? " selected" : ""}>auto</option>
-          <option value="gpt"${s.pluginMainReasoningPreset === "gpt" ? " selected" : ""}>gpt</option>
-          <option value="gemini"${s.pluginMainReasoningPreset === "gemini" ? " selected" : ""}>gemini</option>
-          <option value="claude"${s.pluginMainReasoningPreset === "claude" ? " selected" : ""}>claude</option>
-          <option value="glm"${s.pluginMainReasoningPreset === "glm" ? " selected" : ""}>glm</option>
-          <option value="custom"${s.pluginMainReasoningPreset === "custom" ? " selected" : ""}>custom</option>
-        </select>
-        <small style="color:#888;font-size:11px;">${t('settings.hint.reasoningPreset')}</small>
-      </div>
-      <div class="mo-row">
-        <label>Reasoning Guide</label>
-        <div id="mo-pluginMainReasoningGuide" style="font-size:12px;color:#9bb2ff;line-height:1.4"></div>
-      </div>
-      <div class="mo-row" id="mo-pluginMainReasoningEffortRow">
-        <label id="mo-pluginMainReasoningEffortLabel">${t('settings.label.publisherReasoningEffort')}</label>
-        <select id="mo-pluginMainReasoningEffort">
-          <option value="none"${(s.pluginMainReasoningEffort || "none") === "none" ? " selected" : ""}>none</option>
-          <option value="minimal"${s.pluginMainReasoningEffort === "minimal" ? " selected" : ""}>minimal</option>
-          <option value="low"${s.pluginMainReasoningEffort === "low" ? " selected" : ""}>low</option>
-          <option value="medium"${s.pluginMainReasoningEffort === "medium" ? " selected" : ""}>medium</option>
-          <option value="high"${s.pluginMainReasoningEffort === "high" ? " selected" : ""}>high</option>
-          <option value="xhigh"${s.pluginMainReasoningEffort === "xhigh" ? " selected" : ""}>xhigh</option>
-          <option value="max"${s.pluginMainReasoningEffort === "max" ? " selected" : ""}>max</option>
-          <option value="enable"${s.pluginMainReasoningEffort === "enable" ? " selected" : ""}>enable</option>
-          <option value="disable"${s.pluginMainReasoningEffort === "disable" ? " selected" : ""}>disable</option>
-        </select>
-        <small id="mo-pluginMainReasoningEffortHint" style="color:#888;font-size:11px;">${t('settings.hint.reasoningEffort')}</small>
-      </div>
-      <div class="mo-row" id="mo-pluginMainReasoningBudgetTokensRow">
-        <label id="mo-pluginMainReasoningBudgetTokensLabel">Reasoning Budget Tokens</label>
-        <input type="number" id="mo-pluginMainReasoningBudgetTokens" value="${s.pluginMainReasoningBudgetTokens ?? 0}" min="0" max="131072" step="1">
-        <small id="mo-pluginMainReasoningBudgetTokensHint" style="color:#888;font-size:11px;">Gemini/Claude/Custom에서 토큰 예산으로 사용됩니다.</small>
-      </div>
-      <div class="mo-row mo-range-row">
-        <label>${t('settings.label.publisherMaxCompletionTokens')}</label>
-        <input type="number" id="mo-pluginMainMaxCompletionTokens" value="${s.pluginMainMaxCompletionTokens ?? DEFAULT_SETTINGS.pluginMainMaxCompletionTokens}" min="1" max="128000" step="1">
-        <input class="mo-range" type="range" id="mo-pluginMainMaxCompletionTokensRange" data-sync-input="mo-pluginMainMaxCompletionTokens" value="${s.pluginMainMaxCompletionTokens ?? DEFAULT_SETTINGS.pluginMainMaxCompletionTokens}" min="1" max="128000" step="1">
-      </div>
-      </div>
-      </div>
+${renderPublisherLlmPanel(s)}
 
-      <div class="mo-llm-panel">
-      <div class="mo-llm-section">
-      <div class="mo-row">
-        <label id="mo-subLlmApiKeyLabel">API Key</label>
-        <input type="password" id="mo-subLlmApiKey" value="${escapeAttr(s.subLlmApiKey)}" placeholder="${t('settings.placeholder.sameAsMain')}" autocomplete="off">
-        <button type="button" class="mo-btn-toggle" data-target="mo-subLlmApiKey">👁</button>
-      </div>
-      <div class="mo-row">
-        <label>${t('settings.label.criticProvider')}</label>
-        <select id="mo-subLlmProvider">
-          ${renderLlmProviderOptions(s.subLlmProvider)}
-        </select>
-      </div>
-      <div class="mo-row">
-        <label id="mo-subLlmEndpointLabel">Endpoint (비워두면 자동)</label>
-        <input type="text" id="mo-subLlmEndpoint" value="${escapeAttr(s.subLlmEndpoint)}" placeholder="${t('settings.placeholder.sameAsMain')}">
-        <small id="mo-subLlmVertexHint" style="color:#9aa8c7;font-size:11px;"></small>
-      </div>
-      <div class="mo-row">
-        <label>Model</label>
-        <input type="text" id="mo-subLlmModel" value="${escapeAttr(s.subLlmModel)}" placeholder="예: gpt-4o-mini">
-      </div>
-      <div class="mo-row" id="mo-subLlmVertexFlexRow">
-        <label>Vertex Flex PayGo</label>
-        <select id="mo-subLlmVertexFlexMode">
-          <option value="off"${(s.subLlmVertexFlexMode || "off") === "off" ? " selected" : ""}>off</option>
-          <option value="provisioned_then_flex"${s.subLlmVertexFlexMode === "provisioned_then_flex" ? " selected" : ""}>provisioned_then_flex</option>
-          <option value="flex_only"${s.subLlmVertexFlexMode === "flex_only" ? " selected" : ""}>flex_only</option>
-        </select>
-      </div>
-      <div class="mo-row" id="mo-subLlmLlmGatewayServiceTierRow">
-        <label>OpenAI-Compatible Service Tier</label>
-        <select id="mo-subLlmLlmGatewayServiceTier">
-          <option value="standard"${(s.subLlmLlmGatewayServiceTier || "standard") === "standard" ? " selected" : ""}>Standard</option>
-          <option value="flex"${s.subLlmLlmGatewayServiceTier === "flex" ? " selected" : ""}>Flex</option>
-          <option value="priority"${s.subLlmLlmGatewayServiceTier === "priority" ? " selected" : ""}>Priority</option>
-        </select>
-        <small style="color:#888;font-size:11px;">평론가처럼 지연을 감수할 수 있는 호출에 Flex를 선택할 수 있습니다. 지원 여부는 선택 모델에 따라 다릅니다.</small>
-      </div>
-      <div class="mo-row" id="mo-subLlmOpenRouterProviderRouteRow">
-        <label>프로바이더 고정</label>
-        <input id="mo-subLlmOpenRouterProviderRoute" type="text" spellcheck="false" placeholder="google-vertex" value="${escapeAttr(s.subLlmOpenRouterProviderRoute || "")}">
-        <small style="color:#888;font-size:11px;">쉼표로 구분한 OpenRouter 업스트림 프로바이더(예: google-vertex, deepinfra)를 순서대로 고정합니다. 다른 프로바이더로 넘어가지 않으며, 비우면 OpenRouter가 고릅니다.</small>
-      </div>
-      <div class="mo-row" id="mo-subLlmClaudePromptCacheModeRow">
-        <label>Claude Prompt Cache</label>
-        <select id="mo-subLlmClaudePromptCacheMode">
-          <option value="off"${(s.subLlmClaudePromptCacheMode || "off") === "off" ? " selected" : ""}>Off</option>
-          <option value="ephemeral_5m"${s.subLlmClaudePromptCacheMode === "ephemeral_5m" ? " selected" : ""}>Automatic 5 min</option>
-          <option value="ephemeral_1h"${s.subLlmClaudePromptCacheMode === "ephemeral_1h" ? " selected" : ""}>Automatic 1 hour</option>
-        </select>
-        <small style="color:#888;font-size:11px;">비용: 5분 캐시 쓰기 1.25배, 1시간 쓰기 2배, 캐시 읽기 0.1배(기본 입력 토큰 대비).</small>
-      </div>
-      <div class="mo-row" id="mo-subLlmExtraHeadersJsonRow">
-        <label>Extra Headers JSON</label>
-        <textarea id="mo-subLlmExtraHeadersJson" rows="2" spellcheck="false" placeholder="{}">${escapeAttr(s.subLlmExtraHeadersJson || "")}</textarea>
-      </div>
-      <div class="mo-row" id="mo-subLlmExtraBodyJsonRow">
-        <label>Extra Body JSON</label>
-        <textarea id="mo-subLlmExtraBodyJson" rows="2" spellcheck="false" placeholder="{}">${escapeAttr(s.subLlmExtraBodyJson || "")}</textarea>
-        <small style="color:#888;font-size:11px;">공급자 전용 옵션입니다. 예: Vercel 자동 캐싱은 {"providerOptions":{"gateway":{"caching":"auto"}}}.</small>
-      </div>
-      <div class="mo-row mo-range-row">
-        <label>Timeout (ms)</label>
-        <input type="number" id="mo-subLlmTimeoutMs" value="${s.subLlmTimeoutMs ?? DEFAULT_SETTINGS.subLlmTimeoutMs}" min="5000" max="900000" step="5000">
-        <input class="mo-range" type="range" id="mo-subLlmTimeoutMsRange" data-sync-input="mo-subLlmTimeoutMs" value="${s.subLlmTimeoutMs ?? DEFAULT_SETTINGS.subLlmTimeoutMs}" min="5000" max="900000" step="5000">
-        <small style="color:#888;font-size:11px;">평론가 LLM 타임아웃.<br><br>느린 모델은 기본 120000ms를 기준으로 조정하세요.</small>
-      </div>
-      <div class="mo-row mo-range-row">
-        <label>${t('settings.label.criticTemp')}</label>
-        <input type="number" id="mo-subLlmTemperature" value="${s.subLlmTemperature ?? 0.3}" min="0" max="2" step="0.1">
-        <input class="mo-range" type="range" id="mo-subLlmTemperatureRange" data-sync-input="mo-subLlmTemperature" value="${s.subLlmTemperature ?? 0.3}" min="0" max="2" step="0.1">
-      </div>
-      <div class="mo-row">
-        <label>${t('settings.label.criticReasoningPreset')}</label>
-        <select id="mo-subLlmReasoningPreset">
-          <option value="auto"${(s.subLlmReasoningPreset || "auto") === "auto" ? " selected" : ""}>auto</option>
-          <option value="gpt"${s.subLlmReasoningPreset === "gpt" ? " selected" : ""}>gpt</option>
-          <option value="gemini"${s.subLlmReasoningPreset === "gemini" ? " selected" : ""}>gemini</option>
-          <option value="claude"${s.subLlmReasoningPreset === "claude" ? " selected" : ""}>claude</option>
-          <option value="glm"${s.subLlmReasoningPreset === "glm" ? " selected" : ""}>glm</option>
-          <option value="custom"${s.subLlmReasoningPreset === "custom" ? " selected" : ""}>custom</option>
-        </select>
-        <small style="color:#888;font-size:11px;">${t('settings.hint.reasoningPreset')}</small>
-      </div>
-      <div class="mo-row">
-        <label>Reasoning Guide</label>
-        <div id="mo-subLlmReasoningGuide" style="font-size:12px;color:#9bb2ff;line-height:1.4"></div>
-      </div>
-      <div class="mo-row" id="mo-subLlmReasoningEffortRow">
-        <label id="mo-subLlmReasoningEffortLabel">${t('settings.label.criticReasoningEffort')}</label>
-        <select id="mo-subLlmReasoningEffort">
-          <option value="none"${(s.subLlmReasoningEffort || "none") === "none" ? " selected" : ""}>none</option>
-          <option value="minimal"${s.subLlmReasoningEffort === "minimal" ? " selected" : ""}>minimal</option>
-          <option value="low"${s.subLlmReasoningEffort === "low" ? " selected" : ""}>low</option>
-          <option value="medium"${s.subLlmReasoningEffort === "medium" ? " selected" : ""}>medium</option>
-          <option value="high"${s.subLlmReasoningEffort === "high" ? " selected" : ""}>high</option>
-          <option value="xhigh"${s.subLlmReasoningEffort === "xhigh" ? " selected" : ""}>xhigh</option>
-          <option value="max"${s.subLlmReasoningEffort === "max" ? " selected" : ""}>max</option>
-          <option value="enable"${s.subLlmReasoningEffort === "enable" ? " selected" : ""}>enable</option>
-          <option value="disable"${s.subLlmReasoningEffort === "disable" ? " selected" : ""}>disable</option>
-        </select>
-        <small id="mo-subLlmReasoningEffortHint" style="color:#888;font-size:11px;">${t('settings.hint.reasoningEffort')}</small>
-      </div>
-      <div class="mo-row" id="mo-subLlmReasoningBudgetTokensRow">
-        <label id="mo-subLlmReasoningBudgetTokensLabel">Reasoning Budget Tokens</label>
-        <input type="number" id="mo-subLlmReasoningBudgetTokens" value="${s.subLlmReasoningBudgetTokens ?? 0}" min="0" max="131072" step="1">
-        <small id="mo-subLlmReasoningBudgetTokensHint" style="color:#888;font-size:11px;">Gemini/Claude/Custom에서 토큰 예산으로 사용됩니다.</small>
-      </div>
-      <div class="mo-row mo-range-row">
-        <label>${t('settings.label.criticMaxCompletionTokens')}</label>
-        <input type="number" id="mo-subLlmMaxCompletionTokens" value="${s.subLlmMaxCompletionTokens ?? DEFAULT_SETTINGS.subLlmMaxCompletionTokens}" min="1" max="128000" step="1">
-        <input class="mo-range" type="range" id="mo-subLlmMaxCompletionTokensRange" data-sync-input="mo-subLlmMaxCompletionTokens" value="${s.subLlmMaxCompletionTokens ?? DEFAULT_SETTINGS.subLlmMaxCompletionTokens}" min="1" max="128000" step="1">
-      </div>
-      <div class="mo-row">
-        <label>${t('settings.label.criticReferenceMaxChars')}</label>
-        <input type="number" id="mo-criticReferenceMaxChars" value="${s.criticReferenceMaxChars ?? DEFAULT_SETTINGS.criticReferenceMaxChars}" min="0" step="100">
-        <small style="color:#888;font-size:11px;">${t('settings.hint.criticReferenceMaxChars')}</small>
-      </div>
-      </div>
-      </div>
+${renderCriticLlmPanel(s)}
     </div>
 
-    <!-- ▸ Backup model (content refusals) -->
-    <div class="mo-section">${t('settings.section.backupLlm')}</div>
-    <div class="mo-llm-split mo-llm-split-single">
-      <div class="mo-llm-panel">
-      <div class="mo-section-desc">${t('settings.section.backupLlm.desc')}</div>
-      <div class="mo-llm-section">
-      <div class="mo-row">
-        <label>${t('settings.label.backupEnabled')}</label>
-        <div class="mo-chk">
-          <input type="checkbox" id="mo-backupLlmEnabled"${s.backupLlmEnabled === true ? " checked" : ""}>
-          <label for="mo-backupLlmEnabled">${t('settings.backupEnabled.on')}</label>
-        </div>
-      </div>
-      <div class="mo-row">
-        <label id="mo-backupApiKeyLabel">API Key</label>
-        <input type="password" id="mo-backupApiKey" value="${escapeAttr(s.backupApiKey)}" placeholder="sk-..." autocomplete="off">
-        <button type="button" class="mo-btn-toggle" data-target="mo-backupApiKey">👁</button>
-      </div>
-      <div class="mo-row">
-        <label>Provider</label>
-        <select id="mo-backupProvider">
-          ${renderLlmProviderOptions(s.backupProvider)}
-        </select>
-      </div>
-      <div class="mo-row">
-        <label id="mo-backupEndpointLabel">Endpoint (비워두면 자동)</label>
-        <input type="text" id="mo-backupEndpoint" value="${escapeAttr(s.backupEndpoint)}" placeholder="https://api.openai.com/v1">
-        <small id="mo-backupVertexHint" style="color:#9aa8c7;font-size:11px;"></small>
-      </div>
-      <div class="mo-row">
-        <label>Model</label>
-        <input type="text" id="mo-backupModel" value="${escapeAttr(s.backupModel)}" placeholder="예: gpt-4o">
-      </div>
-      <div class="mo-row" id="mo-backupOpenRouterProviderRouteRow">
-        <label>프로바이더 고정</label>
-        <input id="mo-backupOpenRouterProviderRoute" type="text" spellcheck="false" placeholder="google-vertex" value="${escapeAttr(s.backupOpenRouterProviderRoute || "")}">
-        <small style="color:#888;font-size:11px;">쉼표로 구분한 OpenRouter 업스트림 프로바이더(예: google-vertex, deepinfra)를 순서대로 고정합니다. 다른 프로바이더로 넘어가지 않으며, 비우면 OpenRouter가 고릅니다.</small>
-      </div>
-      <div class="mo-row mo-range-row">
-        <label>Timeout (ms)</label>
-        <input type="number" id="mo-backupTimeoutMs" value="${s.backupTimeoutMs ?? DEFAULT_SETTINGS.backupTimeoutMs}" min="5000" max="300000" step="5000">
-        <input class="mo-range" type="range" id="mo-backupTimeoutMsRange" data-sync-input="mo-backupTimeoutMs" value="${s.backupTimeoutMs ?? DEFAULT_SETTINGS.backupTimeoutMs}" min="5000" max="300000" step="5000">
-        <div class="mo-chk">
-          <input type="checkbox" id="mo-backupTimeoutFromRole" data-backup-from-role="mo-backupTimeoutMs,mo-backupTimeoutMsRange"${s.backupTimeoutFromRole !== false ? " checked" : ""}>
-          <label for="mo-backupTimeoutFromRole">${t('settings.backupFromRole')}</label>
-        </div>
-      </div>
-      <div class="mo-row mo-range-row">
-        <label>Temperature</label>
-        <input type="number" id="mo-backupTemperature" value="${s.backupTemperature ?? DEFAULT_SETTINGS.backupTemperature}" min="0" max="2" step="0.1">
-        <input class="mo-range" type="range" id="mo-backupTemperatureRange" data-sync-input="mo-backupTemperature" value="${s.backupTemperature ?? DEFAULT_SETTINGS.backupTemperature}" min="0" max="2" step="0.1">
-        <div class="mo-chk">
-          <input type="checkbox" id="mo-backupTemperatureFromRole" data-backup-from-role="mo-backupTemperature,mo-backupTemperatureRange"${s.backupTemperatureFromRole !== false ? " checked" : ""}>
-          <label for="mo-backupTemperatureFromRole">${t('settings.backupFromRole')}</label>
-        </div>
-      </div>
-      <div class="mo-row">
-        <label>Reasoning Preset</label>
-        <select id="mo-backupReasoningPreset">
-          <option value="auto"${(s.backupReasoningPreset || "auto") === "auto" ? " selected" : ""}>auto</option>
-          <option value="gpt"${s.backupReasoningPreset === "gpt" ? " selected" : ""}>gpt</option>
-          <option value="gemini"${s.backupReasoningPreset === "gemini" ? " selected" : ""}>gemini</option>
-          <option value="claude"${s.backupReasoningPreset === "claude" ? " selected" : ""}>claude</option>
-          <option value="glm"${s.backupReasoningPreset === "glm" ? " selected" : ""}>glm</option>
-          <option value="custom"${s.backupReasoningPreset === "custom" ? " selected" : ""}>custom</option>
-        </select>
-      </div>
-      <div class="mo-row">
-        <label>Reasoning Effort</label>
-        <select id="mo-backupReasoningEffort">
-          <option value="none"${(s.backupReasoningEffort || "none") === "none" ? " selected" : ""}>none</option>
-          <option value="minimal"${s.backupReasoningEffort === "minimal" ? " selected" : ""}>minimal</option>
-          <option value="low"${s.backupReasoningEffort === "low" ? " selected" : ""}>low</option>
-          <option value="medium"${s.backupReasoningEffort === "medium" ? " selected" : ""}>medium</option>
-          <option value="high"${s.backupReasoningEffort === "high" ? " selected" : ""}>high</option>
-          <option value="xhigh"${s.backupReasoningEffort === "xhigh" ? " selected" : ""}>xhigh</option>
-          <option value="max"${s.backupReasoningEffort === "max" ? " selected" : ""}>max</option>
-          <option value="enable"${s.backupReasoningEffort === "enable" ? " selected" : ""}>enable</option>
-          <option value="disable"${s.backupReasoningEffort === "disable" ? " selected" : ""}>disable</option>
-        </select>
-      </div>
-      <div class="mo-row">
-        <label>Reasoning Budget Tokens</label>
-        <input type="number" id="mo-backupReasoningBudgetTokens" value="${s.backupReasoningBudgetTokens ?? 0}" min="0" max="131072" step="1">
-      </div>
-      <div class="mo-row">
-        <label>Max Completion Tokens</label>
-        <input type="number" id="mo-backupMaxCompletionTokens" value="${s.backupMaxCompletionTokens ?? 0}" min="0" max="128000" step="1">
-        <small style="color:#888;font-size:11px;">${t('settings.hint.backupMaxTokens')}</small>
-      </div>
-      <div class="mo-row">
-        <label>${t('settings.label.backupRoles')}</label>
-        <div class="mo-backup-roles">${renderBackupLlmRoleChecks(s)}</div>
-      </div>
-      </div>
-      </div>
-    </div>
+${renderBackupLlmSection(s)}
 
-    <!-- ▸ Script Reading + Retrieval LLM Split -->
-    <div class="mo-section">${t('settings.section.embeddingLlm')}</div>
-    <div class="mo-llm-split mo-llm-split-single">
-      <div class="mo-llm-panel mo-embedding-llm-panel">
-        <div class="mo-section-desc">${t('settings.section.embeddingLlm.desc')}</div>
-        <div class="mo-llm-section">
-          <div class="mo-row">
-            <label>Provider</label>
-            <select id="mo-embeddingProvider">
-              <option value="openai"${(s.embeddingProvider || "openai") === "openai" ? " selected" : ""}>OpenAI</option>
-              <option value="gemini"${s.embeddingProvider === "gemini" ? " selected" : ""}>Gemini</option>
-              <option value="vertex"${s.embeddingProvider === "vertex" ? " selected" : ""}>Vertex</option>
-              <option value="voyageai"${s.embeddingProvider === "voyageai" ? " selected" : ""}>VoyageAI</option>
-              <option value="ollama"${s.embeddingProvider === "ollama" ? " selected" : ""}>Ollama</option>
-              <option value="custom"${s.embeddingProvider === "custom" ? " selected" : ""}>Custom</option>
-            </select>
-          </div>
-          <div class="mo-row">
-            <label id="mo-embeddingApiKeyLabel">API Key</label>
-            <input type="password" id="mo-embeddingApiKey" value="${escapeAttr(s.embeddingApiKey)}" placeholder="${t('settings.placeholder.sameAsMain')}" autocomplete="off">
-            <button type="button" class="mo-btn-toggle" data-target="mo-embeddingApiKey">👁</button>
-          </div>
-          <div class="mo-row">
-            <label id="mo-embeddingEndpointLabel">Endpoint</label>
-            <input type="text" id="mo-embeddingEndpoint" value="${escapeAttr(s.embeddingEndpoint)}" placeholder="${t('settings.placeholder.sameAsMain')}">
-            <small id="mo-embeddingVertexHint" style="color:#9aa8c7;font-size:11px;"></small>
-          </div>
-          <div class="mo-row">
-            <label>Model</label>
-            <input type="text" id="mo-embeddingModel" value="${escapeAttr(s.embeddingModel)}" placeholder="예: text-embedding-3-small">
-          </div>
-        </div>
-      </div>
+${renderEmbeddingLlmSection(s)}
 
-    </div>
+${renderPublisherSettingsSection(s)}
 
-    <!-- ▸ 출판사 설정 -->
-    <div class="mo-section">${t('settings.section.publisherSettings')}</div>
-    <div class="mo-settings-card mo-publisher-settings-card">
-      <div class="mo-row">
-        <label>${t('settings.label.narrativeGuideMode')}</label>
-        <select id="mo-narrativeGuideMode">
-          <option value="auto"${s.narrativeGuideMode === "auto" ? " selected" : ""}>${t('settings.narrativeMode.auto')}</option>
-          <option value="off"${s.narrativeGuideMode === "off" ? " selected" : ""}>${t('settings.narrativeMode.off')}</option>
-          <option value="standard"${s.narrativeGuideMode === "standard" ? " selected" : ""}>${t('settings.narrativeMode.standard')}</option>
-          <option value="romantic"${s.narrativeGuideMode === "romantic" ? " selected" : ""}>${t('settings.narrativeMode.romantic')}</option>
-          <option value="action"${s.narrativeGuideMode === "action" ? " selected" : ""}>${t('settings.narrativeMode.action')}</option>
-          <option value="mature_soft"${s.narrativeGuideMode === "mature_soft" ? " selected" : ""}>${t('settings.narrativeMode.matureSoft')}</option>
-          <option value="mature_direct"${s.narrativeGuideMode === "mature_direct" ? " selected" : ""}>${t('settings.narrativeMode.matureDirect')}</option>
-        </select>
-        <small>${t('settings.label.narrativeGuideMode.help')}</small>
-      </div>
-      <div class="mo-row">
-        <label>${t('settings.label.narrativeGuideStrength')}</label>
-        <select id="mo-narrativeGuideStrength">
-          <option value="none"${s.narrativeGuideStrength === "none" ? " selected" : ""}>${t('settings.narrativeStrength.none')}</option>
-          <option value="weak"${s.narrativeGuideStrength === "weak" || !s.narrativeGuideStrength ? " selected" : ""}>${t('settings.narrativeStrength.weak')}</option>
-          <option value="medium"${s.narrativeGuideStrength === "medium" ? " selected" : ""}>${t('settings.narrativeStrength.medium')}</option>
-          <option value="strong"${s.narrativeGuideStrength === "strong" ? " selected" : ""}>${t('settings.narrativeStrength.strong')}</option>
-          <option value="extreme"${s.narrativeGuideStrength === "extreme" ? " selected" : ""}>${t('settings.narrativeStrength.extreme')}</option>
-          <option value="maximum"${s.narrativeGuideStrength === "maximum" ? " selected" : ""}>${t('settings.narrativeStrength.maximum')}</option>
-        </select>
-        <small>${t('settings.label.narrativeGuideStrength.help')}</small>
-      </div>
-      <div class="mo-row">
-        <label>${t('settings.label.publisherGuidanceFormat')}</label>
-        <select id="mo-publisherGuidanceFormat">
-          <option value="compact"${s.publisherGuidanceFormat === "compact" ? " selected" : ""}>${t('settings.publisherGuidanceFormat.compact')}</option>
-          <option value="standard"${s.publisherGuidanceFormat === "standard" || !s.publisherGuidanceFormat ? " selected" : ""}>${t('settings.publisherGuidanceFormat.standard')}</option>
-          <option value="explicit"${s.publisherGuidanceFormat === "explicit" ? " selected" : ""}>${t('settings.publisherGuidanceFormat.explicit')}</option>
-        </select>
-        <small>${t('settings.label.publisherGuidanceFormat.help')}</small>
-      </div>
-      <div class="mo-row mo-range-row">
-        <label>${t('settings.label.narrativeSupportMaxChars')}</label>
-        <input type="number" id="mo-narrativeSupportMaxChars" value="${s.narrativeSupportMaxChars ?? DEFAULT_SETTINGS.narrativeSupportMaxChars}" min="0" max="12000" step="250">
-        <input class="mo-range" type="range" id="mo-narrativeSupportMaxCharsRange" data-sync-input="mo-narrativeSupportMaxChars" value="${s.narrativeSupportMaxChars ?? DEFAULT_SETTINGS.narrativeSupportMaxChars}" min="0" max="12000" step="250">
-        <small>${t('settings.hint.narrativeSupportMaxChars')}</small>
-      </div>
-      <div class="mo-row">
-        <label>${t('settings.label.pluginMainApplyMode')}</label>
-        <select id="mo-pluginMainApplyMode">
-          <option value="off"${s.pluginMainApplyMode === "off" ? " selected" : ""}>${t('settings.applyMode.off')}</option>
-          <option value="shadow"${s.pluginMainApplyMode === "shadow" || !s.pluginMainApplyMode ? " selected" : ""}>${t('settings.applyMode.shadow')}</option>
-          <option value="reviewed_apply"${s.pluginMainApplyMode === "reviewed_apply" ? " selected" : ""}>${t('settings.applyMode.reviewed_apply')}</option>
-        </select>
-        <small>${t('settings.hint.pluginMainApplyMode')}</small>
-      </div>
-    </div>
-
-    <!-- ▸ 공통 설정 (Common) -->
-    <div class="mo-section">${t('settings.section.common')}</div>
-    <div class="mo-section-desc">${t('settings.section.common.desc')}</div>
-    <div class="mo-common-grid">
-      <div class="mo-settings-card mo-common-card-backend">
-        <div class="mo-row">
-          <label>Backend URL</label>
-          <input type="text" id="mo-bridgeUrl" value="${escapeAttr(s.bridgeUrl)}" placeholder="http://localhost:28080">
-        </div>
-        <div class="mo-row">
-          <label>${t('settings.label.webDirectBridgeEnabled')}</label>
-          <div class="mo-chk">
-            <input type="checkbox" id="mo-webDirectBridgeEnabled"${s.webDirectBridgeEnabled === true ? " checked" : ""}>
-            <label for="mo-webDirectBridgeEnabled">${t('settings.webDirectBridgeEnabled.on')}</label>
-          </div>
-          <small>${t('settings.hint.webDirectBridgeEnabled')}</small>
-        </div>
-        <div class="mo-row">
-          <button type="button" class="mo-btn" id="mo-save-backend-address">${escapeAttr(t('settings.btn.saveBackendAddress'))}</button>
-          <small id="mo-save-backend-address-status" role="status">${escapeAttr(t('settings.hint.saveBackendAddress'))}</small>
-        </div>
-        ${renderBridgeRuntimeNotice(s.bridgeUrl, s.webDirectBridgeEnabled)}
-        <div class="mo-row mo-range-row">
-          <label>Plugin Timeout (ms)</label>
-          <input type="number" id="mo-requestTimeoutMs" value="${s.requestTimeoutMs}" min="1000" max="300000" step="1000">
-          <input class="mo-range" type="range" id="mo-requestTimeoutMsRange" data-sync-input="mo-requestTimeoutMs" value="${s.requestTimeoutMs}" min="1000" max="300000" step="1000">
-        </div>
-        <div class="mo-row mo-range-row">
-          <label>${t('settings.label.embeddingTimeout')}</label>
-          <input type="number" id="mo-embeddingTimeout" value="${s.embeddingTimeout ?? DEFAULT_SETTINGS.embeddingTimeout}" min="5" max="3000" step="5">
-          <input class="mo-range" type="range" id="mo-embeddingTimeoutRange" data-sync-input="mo-embeddingTimeout" value="${s.embeddingTimeout ?? DEFAULT_SETTINGS.embeddingTimeout}" min="5" max="3000" step="5">
-        </div>
-        <div class="mo-row mo-range-row">
-          <label>${t('settings.label.embeddingRetryCount')}</label>
-          <input type="number" id="mo-embeddingRetryCount" value="${s.embeddingRetryCount ?? DEFAULT_SETTINGS.embeddingRetryCount}" min="0" max="10" step="1">
-          <input class="mo-range" type="range" id="mo-embeddingRetryCountRange" data-sync-input="mo-embeddingRetryCount" value="${s.embeddingRetryCount ?? DEFAULT_SETTINGS.embeddingRetryCount}" min="0" max="10" step="1">
-          <small>${t('settings.label.embeddingRetryCount.hint')}</small>
-        </div>
-        <div class="mo-row mo-range-row">
-          <label>${t('settings.label.embeddingConcurrency')}</label>
-          <input type="number" id="mo-embeddingConcurrency" value="${s.embeddingConcurrency ?? DEFAULT_SETTINGS.embeddingConcurrency}" min="1" max="32" step="1">
-          <input class="mo-range" type="range" id="mo-embeddingConcurrencyRange" data-sync-input="mo-embeddingConcurrency" value="${s.embeddingConcurrency ?? DEFAULT_SETTINGS.embeddingConcurrency}" min="1" max="32" step="1">
-          <small>${t('settings.label.embeddingConcurrency.hint')}</small>
-        </div>
-        <div class="mo-row mo-range-row">
-          <label>${t('settings.label.embeddingBatchSize')}</label>
-          <input type="number" id="mo-embeddingBatchSize" value="${s.embeddingBatchSize ?? DEFAULT_SETTINGS.embeddingBatchSize}" min="1" max="128" step="1">
-          <input class="mo-range" type="range" id="mo-embeddingBatchSizeRange" data-sync-input="mo-embeddingBatchSize" value="${s.embeddingBatchSize ?? DEFAULT_SETTINGS.embeddingBatchSize}" min="1" max="128" step="1">
-          <small>${t('settings.label.embeddingBatchSize.hint')}</small>
-        </div>
-        <div class="mo-row">
-          <label>${t('settings.label.memoryTransportMode')}</label>
-          <select id="mo-memoryTransportMode">
-            <option value="text"${s.memoryTransportMode === "text" ? " selected" : ""}>${t('settings.memoryTransportMode.text')}</option>
-            <option value="google_pdf"${s.memoryTransportMode === "google_pdf" ? " selected" : ""}>${t('settings.memoryTransportMode.google_pdf')}</option>
-            <option value="llm_gateway_pdf"${s.memoryTransportMode === "llm_gateway_pdf" ? " selected" : ""}>${t('settings.memoryTransportMode.llm_gateway_pdf')}</option>
-            <option value="provider_manager_pdf"${s.memoryTransportMode === "provider_manager_pdf" ? " selected" : ""}>${t('settings.memoryTransportMode.provider_manager_pdf')}</option>
-          </select>
-          <small>${t('settings.hint.memoryTransportMode')}</small>
-        </div>
-        <div class="mo-row">
-          <label>${t('settings.label.turnFinalizationMode')}</label>
-          <select id="mo-turnFinalizationMode">
-            <option value="immediate_after_response"${s.turnFinalizationMode === "immediate_after_response" ? " selected" : ""}>${t('settings.turnFinalizationMode.immediate_after_response')}</option>
-            <option value="next_user_input"${s.turnFinalizationMode === "next_user_input" ? " selected" : ""}>${t('settings.turnFinalizationMode.next_user_input')}</option>
-          </select>
-        </div>
-        <div class="mo-note">출판사·평론가 타임아웃은 각 LLM 설정의 Timeout (ms)가 백엔드 실제 호출에 그대로 적용됩니다.</div>
-      </div>
-      <div class="mo-settings-card mo-common-card-memory">
-        <div class="mo-row mo-range-row">
-          <label>${t('settings.label.coreObjectiveMemoryMaxItems')}</label>
-          <input type="number" id="mo-coreObjectiveMemoryMaxItems" value="${s.coreObjectiveMemoryMaxItems}" min="1" step="1">
-          <small>${t('settings.label.coreObjectiveMemoryMaxItems.hint')}</small>
-        </div>
-        <div class="mo-row mo-range-row">
-          <label>${t('settings.label.recentConversationReferenceCount')}</label>
-          <input type="number" id="mo-recentConversationReferenceCount" value="${s.recentConversationReferenceCount}" min="1" step="1">
-          <small>${t('settings.label.recentConversationReferenceCount.hint')}</small>
-        </div>
-        <div class="mo-row mo-range-row">
-          <label>${t('settings.label.llmRetryCount')}</label>
-          <input type="number" id="mo-llmRetryCount" value="${s.llmRetryCount ?? 3}" min="0" max="10" step="1">
-          <input class="mo-range" type="range" id="mo-llmRetryCountRange" data-sync-input="mo-llmRetryCount" value="${s.llmRetryCount ?? 3}" min="0" max="10" step="1">
-          <small>${t('settings.label.llmRetryCount.hint')}</small>
-        </div>
-        <div class="mo-row mo-range-row">
-          <label>${t('settings.label.injectionBudgetExtraChars')}</label>
-          <input type="number" id="mo-injectionBudgetExtraChars" value="${s.injectionBudgetExtraChars ?? DEFAULT_SETTINGS.injectionBudgetExtraChars}" min="0" max="15000" step="500">
-          <input class="mo-range" type="range" id="mo-injectionBudgetExtraCharsRange" data-sync-input="mo-injectionBudgetExtraChars" value="${s.injectionBudgetExtraChars ?? DEFAULT_SETTINGS.injectionBudgetExtraChars}" min="0" max="15000" step="500">
-          <small>${t('settings.hint.injectionBudgetExtraChars')}</small>
-        </div>
-        <div class="mo-row">
-          <label>${t('settings.label.auxiliaryInjectionPlacement')}</label>
-          <select id="mo-auxiliaryInjectionPlacement">
-            <option value="auto"${(s.auxiliaryInjectionPlacement || "auto") === "auto" ? " selected" : ""}>${t('settings.option.auxiliaryInjectionPlacement.auto')}</option>
-            <option value="before_latest_user"${s.auxiliaryInjectionPlacement === "before_latest_user" ? " selected" : ""}>${t('settings.option.auxiliaryInjectionPlacement.before_latest_user')}</option>
-            <option value="after_anchor_marker"${s.auxiliaryInjectionPlacement === "after_anchor_marker" ? " selected" : ""}>${t('settings.option.auxiliaryInjectionPlacement.after_anchor_marker')}</option>
-            <option value="after_last_cache_point"${s.auxiliaryInjectionPlacement === "after_last_cache_point" ? " selected" : ""}>${t('settings.option.auxiliaryInjectionPlacement.after_last_cache_point')}</option>
-            <option value="after_first_system"${s.auxiliaryInjectionPlacement === "after_first_system" ? " selected" : ""}>${t('settings.option.auxiliaryInjectionPlacement.after_first_system')}</option>
-            <option value="end"${s.auxiliaryInjectionPlacement === "end" ? " selected" : ""}>${t('settings.option.auxiliaryInjectionPlacement.end')}</option>
-          </select>
-          <small>${t('settings.hint.auxiliaryInjectionPlacement')}</small>
-        </div>
-        <div class="mo-row">
-          <label>${t('settings.label.auxiliaryInjectionAnchorMarker')}</label>
-          <input type="text" id="mo-auxiliaryInjectionAnchorMarker" value="${escapeAttr(s.auxiliaryInjectionAnchorMarker || "")}" placeholder="<ARCHIVE_CENTER_MEMORY_ANCHOR>">
-          <small>${t('settings.hint.auxiliaryInjectionAnchorMarker')}</small>
-        </div>
-        <div class="mo-row">
-          <label>${t('settings.label.uiDetailMode')}</label>
-          <select id="mo-uiDetailMode">
-            <option value="full"${s.uiDetailMode === "full" || !s.uiDetailMode ? " selected" : ""}>${t('settings.uiDetailMode.full')}</option>
-            <option value="reduced_info"${s.uiDetailMode === "reduced_info" ? " selected" : ""}>${t('settings.uiDetailMode.reduced_info')}</option>
-            <option value="status_only"${s.uiDetailMode === "status_only" ? " selected" : ""}>${t('settings.uiDetailMode.status_only')}</option>
-          </select>
-        </div>
-        <div class="mo-row">
-          <label>${t('settings.label.turnWorkflowHUDEnabled')}</label>
-          <div class="mo-chk">
-            <input type="checkbox" id="mo-turnWorkflowHUDEnabled"${s.turnWorkflowHUDEnabled !== false ? " checked" : ""}>
-            <label for="mo-turnWorkflowHUDEnabled">${t('settings.turnWorkflowHUDEnabled.on')}</label>
-          </div>
-          <small>${t('settings.hint.turnWorkflowHUDEnabled')}</small>
-        </div>
-        <div class="mo-row">
-          <label for="mo-turnWorkflowHUDMode">${t('settings.label.turnWorkflowHUDMode')}</label>
-          <select id="mo-turnWorkflowHUDMode">
-            <option value="normal"${s.turnWorkflowHUDMode !== "compact" ? " selected" : ""}>${t('settings.turnWorkflowHUDMode.normal')}</option>
-            <option value="compact"${s.turnWorkflowHUDMode === "compact" ? " selected" : ""}>${t('settings.turnWorkflowHUDMode.compact')}</option>
-          </select>
-          <small>${t('settings.hint.turnWorkflowHUDMode')}</small>
-        </div>
-      </div>
-    </div>
+${renderCommonSettingsSection(s)}
     <!-- takeoverMode는 사용자 혼선을 줄이기 위해 UI에서 숨김 (항상 off 자동 운용) -->
 
-    <!-- ▸ 고급 설정 (Phase 4-D-2) -->
-    <details style="margin:12px 0 0 0">
-      <summary class="mo-section" style="cursor:pointer;user-select:none">${t('settings.section.advanced')}</summary>
-      <div style="padding:8px 0">
-        <div class="mo-row">
-          <label>${t('settings.label.episodeIntervalTurns')}</label>
-          <input type="number" id="mo-episodeIntervalTurns" value="${s.episodeIntervalTurns}" min="1" step="1">
-        </div>
-        <div class="mo-row">
-          <label>${t('settings.label.chapterIntervalEpisodes')}</label>
-          <input type="number" id="mo-chapterIntervalEpisodes" value="${s.chapterIntervalEpisodes}" min="1" step="1">
-        </div>
-        <div class="mo-row">
-          <label>${t('settings.label.arcIntervalChapters')}</label>
-          <input type="number" id="mo-arcIntervalChapters" value="${s.arcIntervalChapters}" min="1" step="1">
-        </div>
-        <div class="mo-row">
-          <label>${t('settings.label.sagaIntervalArcs')}</label>
-          <input type="number" id="mo-sagaIntervalArcs" value="${s.sagaIntervalArcs}" min="1" step="1">
-        </div>
-        <div class="mo-row">
-          <label>${t('settings.label.maxInjectionChars')}</label>
-          <input type="number" id="mo-maxInjectionChars" value="${s.maxInjectionChars}" min="0" step="500">
-          <small style="color:#888;font-size:11px;">${t('settings.hint.maxInjectionChars')}</small>
-        </div>
-        <div class="mo-row">
-          <label>${t('settings.label.memoryOverflowMinRelevance')}</label>
-          <input type="number" id="mo-memoryOverflowMinRelevance" value="${sanitizeMemoryOverflowMinRelevance(s.memoryOverflowMinRelevance)}" min="0" max="1" step="0.05">
-          <small style="color:#888;font-size:11px;">${t('settings.hint.memoryOverflowMinRelevance')}</small>
-        </div>
-        <div class="mo-row">
-          <label>${t('settings.label.maxInputContextChars')}</label>
-          <input type="number" id="mo-maxInputContextChars" value="${s.maxInputContextChars}" min="1" step="100">
-          <small style="color:#888;font-size:11px;">${t('settings.hint.maxInputContextChars')}</small>
-        </div>
-        <div class="mo-row">
-          <label>자료별 주입 예산</label>
-          <select id="mo-memoryDeliveryBudgetMode">
-            <option value="auto"${s.memoryDeliveryBudgetMode !== "custom" ? " selected" : ""}>자동</option>
-            <option value="custom"${s.memoryDeliveryBudgetMode === "custom" ? " selected" : ""}>직접 설정</option>
-          </select>
-          <small>직접 설정은 각 자료가 사용할 문자 상한입니다. 완성 턴 요약과 사건 기억은 ‘사건·최근 기억’ 예산을 함께 씁니다. 0은 해당 자료를 끄는 값이 아니라 자동 배분 요청이며, 최종 선택과 순서는 Go 백엔드가 확정합니다.</small>
-        </div>
-        <div class="mo-row mo-range-row"><label>사건·최근 기억</label><input type="number" id="mo-memoryBudgetEventRecent" data-memory-budget-control value="${memoryBudgets.event_recent}" min="0" max="50000" step="100"><input class="mo-range" type="range" id="mo-memoryBudgetEventRecentRange" data-sync-input="mo-memoryBudgetEventRecent" data-memory-budget-control value="${memoryBudgets.event_recent}" min="0" max="50000" step="100"></div>
-        <div class="mo-row mo-range-row"><label>인물의 객관 상태</label><input type="number" id="mo-memoryBudgetCharacterObjective" data-memory-budget-control value="${memoryBudgets.character_objective}" min="0" max="50000" step="100"><input class="mo-range" type="range" id="mo-memoryBudgetCharacterObjectiveRange" data-sync-input="mo-memoryBudgetCharacterObjective" data-memory-budget-control value="${memoryBudgets.character_objective}" min="0" max="50000" step="100"></div>
-        <div class="mo-row mo-range-row"><label>인물별 주관 기억·관계</label><input type="number" id="mo-memoryBudgetSubjectiveRelationship" data-memory-budget-control value="${memoryBudgets.subjective_relationship}" min="0" max="50000" step="100"><input class="mo-range" type="range" id="mo-memoryBudgetSubjectiveRelationshipRange" data-sync-input="mo-memoryBudgetSubjectiveRelationship" data-memory-budget-control value="${memoryBudgets.subjective_relationship}" min="0" max="50000" step="100"></div>
-        <div class="mo-row mo-range-row"><label>물건·장소·세계 상태</label><input type="number" id="mo-memoryBudgetWorldState" data-memory-budget-control value="${memoryBudgets.world_state}" min="0" max="50000" step="100"><input class="mo-range" type="range" id="mo-memoryBudgetWorldStateRange" data-sync-input="mo-memoryBudgetWorldState" data-memory-budget-control value="${memoryBudgets.world_state}" min="0" max="50000" step="100"></div>
-        <div class="mo-row">
-          <label>${t('settings.label.protectedSecretBudgetChars')}</label>
-          <input type="number" id="mo-protectedSecretBudgetChars" value="${s.protectedSecretBudgetChars ?? DEFAULT_SETTINGS.protectedSecretBudgetChars}" min="0" step="100">
-          <small>${t('settings.hint.protectedSecretBudgetChars')}</small>
-        </div>
-        <div class="mo-row mo-range-row"><label>미해결 목표</label><input type="number" id="mo-memoryBudgetUnresolvedGoal" data-memory-budget-control value="${memoryBudgets.unresolved_goal}" min="0" max="50000" step="100"><input class="mo-range" type="range" id="mo-memoryBudgetUnresolvedGoalRange" data-sync-input="mo-memoryBudgetUnresolvedGoal" data-memory-budget-control value="${memoryBudgets.unresolved_goal}" min="0" max="50000" step="100"></div>
-        <div class="mo-row mo-range-row"><label>직접 근거</label><input type="number" id="mo-memoryBudgetDirectEvidence" data-memory-budget-control value="${memoryBudgets.direct_evidence}" min="0" max="50000" step="100"><input class="mo-range" type="range" id="mo-memoryBudgetDirectEvidenceRange" data-sync-input="mo-memoryBudgetDirectEvidence" data-memory-budget-control value="${memoryBudgets.direct_evidence}" min="0" max="50000" step="100"></div>
-        <div class="mo-row">
-          <label>${t('settings.label.failedQueueMaxSize')}</label>
-          <input type="number" id="mo-failedQueueMaxSize" value="${s.failedQueueMaxSize}" min="10" max="200" step="10">
-        </div>
-        <div class="mo-row">
-          <label>${t('settings.label.failedQueueMaxAgeDays')}</label>
-          <input type="number" id="mo-failedQueueMaxAgeDays" value="${s.failedQueueMaxAgeDays}" min="1" max="30" step="1">
-        </div>
-        <div class="mo-row">
-          <label>${t('settings.label.failedQueueMaxAttempts')}</label>
-          <input type="number" id="mo-failedQueueMaxAttempts" value="${s.failedQueueMaxAttempts}" min="1" max="11" step="1">
-        </div>
-        <div class="mo-row">
-          <label>${t('settings.label.criticReprocessingIntervalSec')}</label>
-          <input type="number" id="mo-criticReprocessingIntervalSec" value="${s.criticReprocessingIntervalSec}" min="1" max="3600" step="1">
-          <small>${t('settings.hint.criticReprocessingIntervalSec')}</small>
-        </div>
-      </div>
-    </details>
+${renderAdvancedSettingsSection(s, memoryBudgets)}
 
     </div>
 
-    <div class="mo-tab-panel${_settingsActiveTab === "debug" ? " is-active" : ""}" role="tabpanel" aria-hidden="${_settingsActiveTab === "debug" ? "false" : "true"}" id="mo-tab-panel-debug" data-tab-panel="debug" style="${s.debug ? "" : "display:none"}">
-      <div class="mo-inline-actions">${settingsDatabaseResetButtonHtml}</div>
-      <div id="mo-debug-disabled-note" class="mo-note" style="${s.debug ? "display:none" : "display:block"}">${t('settings.debug.tab.disabled')}</div>
-      <div id="mo-debug-enabled-group" style="flex-direction:column;gap:14px;${s.debug ? "display:flex" : "display:none"}">
-        <div class="mo-section">${t('settings.label.debug')}</div>
-        <div class="mo-dash">
-          <div class="mo-dash-row"><span class="mo-dot mo-dot-ok"></span><span class="mo-dash-label">Plugin Build</span><span class="mo-dash-value">${escapeAttr(BUILD_LABEL)}</span></div>
-          <div class="mo-dash-row"><span class="mo-dot mo-dot-unknown"></span><span class="mo-dash-label">Build Channel</span><span class="mo-dash-value">${escapeAttr(BUILD_CHANNEL)}</span></div>
-          <div class="mo-dash-row"><span class="mo-dot mo-dot-unknown"></span><span class="mo-dash-label">Build Time</span><span class="mo-dash-value">${escapeAttr(BUILD_TIME)}</span></div>
-          <div class="mo-dash-row"><span class="mo-dot mo-dot-unknown"></span><span class="mo-dash-label">Patch Notes</span><span class="mo-dash-value">${escapeAttr(BUILD_NOTES)}</span></div>
-          ${formatStateRow("Continuity Debug", rs.lastContinuityDebug)}
-        </div>
-
-        <div class="mo-section">Inspection Surface Roles</div>
-        <div class="mo-section-desc">Step 17 inspection keeps explain, preview, audit, and dashboard lanes readable without changing runtime authority.</div>
-        <div class="mo-dash">
-          ${renderStep17InspectionRolesSection()}
-        </div>
-
-        <div class="mo-section">Step 17 Visibility Lanes</div>
-        <div class="mo-section-desc">Reads current-session freshness lag and visibility incidents from backend Step 17 inspection surfaces.</div>
-        <div class="mo-dash" id="mo-step17-visibility-root">
-          ${renderStep17VisibilitySection()}
-        </div>
-
-        <div class="mo-section">Step 17 Adoption &amp; Release Gates</div>
-        <div class="mo-section-desc">Reads regression corpus, adoption gate, and release hygiene state without changing runtime defaults.</div>
-        <div class="mo-dash" id="mo-step17-release-root">
-          ${renderStep17ReleaseGateSection()}
-        </div>
-
-        <div class="mo-section"><span class="mo-dash-card-icon">\uD83D\uDCCB</span> Critic Ledger</div>
-        <div class="mo-section-desc">Reads the current session ledger debug surface without saving, vector writes, or LLM calls.</div>
-        <div class="mo-dash" id="mo-critic-ledger-probe-root">
-          ${renderCriticLedgerProbeDebugSection()}
-        </div>
-
-        <div class="mo-section">Lorebook Selection</div>
-        <div class="mo-section-desc">Backend-observed activation keys, Always Active counts, native-request duplicate suppression, and final delivery dispositions.</div>
-        <div class="mo-dash">
-          ${renderLorebookSelectionDiagnostics()}
-        </div>
-
-        <div class="mo-section">Publisher / Critic Call Budgets</div>
-        <div class="mo-section-desc">Per-call prompt chars and provider-reported token usage. Unreported tokens are not estimated.</div>
-        <div class="mo-dash">
-          ${renderProviderCallBudgetLedgers()}
-        </div>
-
-        <!-- ▸ Last Turn Trace (E2E) -->
-        <div class="mo-section">${t('dash.section.turnTrace')}</div>
-        <div class="mo-dash">
-          ${renderTurnTraceRows()}
-        </div>
-
-        <!-- ▸ Activity Snapshot (E-6) -->
-        <div class="mo-section">${t('dash.section.activitySnapshot')}</div>
-        <div class="mo-dash">
-          ${renderActivitySection()}
-        </div>
-
-        <!-- ▸ 최근 턴 이력 (Recent N Turns) -->
-        <div class="mo-section">${t('dash.section.turnHistory')}</div>
-        <div class="mo-dash">
-          ${renderTurnHistorySection()}
-        </div>
-
-        <!-- ▸ 상세 미리보기 (Previews) -->
-        <div class="mo-section">${t('dash.section.previews')}</div>
-        <div class="mo-dash">
-          ${renderPreviewSection()}
-        </div>
-
-        <!-- ▸ 입력 조립 투명성 (Input Transparency) — Sprint 2-D -->
-        <div class="mo-section">${t('dash.section.inputTransparency')}</div>
-        <div class="mo-section-desc">${t('dash.section.inputTransparency.desc')}</div>
-        <div class="mo-dash">
-          ${renderInputTransparencySection()}
-        </div>
-
-        <!-- ▸ Failed Queue Detail (debug only) — Sprint 3-C-1 -->
-        <div class="mo-section">${t('dash.section.failedQueueDebug')}</div>
-        <div class="mo-section-desc">${t('dash.section.failedQueueDebug.desc')}</div>
-        <div class="mo-dash">
-          ${_failedQueue.length === 0 ? '<div class="mo-note">' + t('dash.queue.empty') + '</div>' : _failedQueue.slice(0, 10).map((item, i) => {
-            const p = item.payload || {};
-            const queueTerminal = String(item.state || "") === "terminal" || Number(item.attempts || 0) >= failedQueueMaxAttempts();
-            return '<div class="mo-dash-row" style="font-size:11px"><span class="mo-dot ' + (queueTerminal ? 'mo-dot-fail' : 'mo-dot-notice') + '"></span><span class="mo-dash-label">#' + (i+1) + ' ' + escapeAttr(item.type) + '</span><span class="mo-dash-value">turn=' + (p.turn_index ?? '?') + ' sid=' + escapeAttr(truncPreview(p.chat_session_id || '?', 30)) + ' att=' + item.attempts + '/' + failedQueueMaxAttempts() + ' age=' + escapeAttr(formatDashboardTimestampLocal(item.addedAt, { includeDate: true }) || '?') + '</span></div>';
-          }).join("")}
-          ${_failedQueue.length > 10 ? '<div class="mo-note">' + t('dash.queue.moreItems').replace('{n}', _failedQueue.length - 10) + '</div>' : ''}
-          <div class="mo-dash-row" style="font-size:10px"><span class="mo-dash-label">Persistence</span><span class="mo-dash-value">load: ${runtimeState.queuePersistence.lastLoad ? escapeAttr(runtimeState.queuePersistence.lastLoad.detail || runtimeState.queuePersistence.lastLoad.status) : 'N/A'} / save: ${runtimeState.queuePersistence.lastSave ? escapeAttr(runtimeState.queuePersistence.lastSave.status) : 'N/A'}</span></div>
-          <div class="mo-dash-row" style="font-size:10px;margin-top:4px"><button class="mo-btn" id="mo-queue-corrupt-test-btn" style="font-size:10px;padding:2px 8px">${t('dash.queue.corruptTestBtn')}</button></div>
-        </div>
-
-        <!-- ▸ Audit Trail — Sprint 3-E-3 -->
-        <div class="mo-section">${t('settings.section.audit')}</div>
-        <div class="mo-section-desc">${t('settings.section.audit.desc')}</div>
-        <div class="mo-dash" id="mo-audit-root">
-          ${renderAuditSection()}
-        </div>
-
-        <!-- ▸ Session Compare — Sprint 3-E-5 -->
-        <div class="mo-section">${t('settings.section.compare')}</div>
-        <div class="mo-section-desc">${t('settings.section.compare.desc')}</div>
-        <div class="mo-dash" id="mo-compare-root">
-          ${renderCompareSection()}
-        </div>
-      </div>
-    </div>
+${renderDebugTabPanel(s, settingsDatabaseResetButtonHtml, rs)}
     ` : ""}
 
     </main>

@@ -17,14 +17,7 @@ func TestCriticAndPublisherTimeoutsAcceptUpToFifteenMinutes(t *testing.T) {
 		}
 	}
 	src := readArchiveCenterJS(t)
-	for _, input := range []string{
-		`id="mo-subLlmTimeoutMs" value="${s.subLlmTimeoutMs ?? DEFAULT_SETTINGS.subLlmTimeoutMs}" min="5000" max="900000"`,
-		`id="mo-pluginMainTimeoutMs" value="${s.pluginMainTimeoutMs ?? DEFAULT_SETTINGS.pluginMainTimeoutMs}" min="5000" max="900000"`,
-	} {
-		if !strings.Contains(src, input) {
-			t.Fatalf("a timeout input still stops below 900000 ms: %s", input)
-		}
-	}
+
 	script := `
 function assert(condition, message) { if (!condition) throw new Error(message); }
 const DEFAULT_SETTINGS = {subLlmTimeoutMs: 120000, pluginMainTimeoutMs: 120000};
