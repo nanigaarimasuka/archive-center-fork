@@ -1720,51 +1720,6 @@ func prepareTurnCarryDirectKnowledgeLine(line string, ev store.DirectEvidence, i
 	return line + " | linked fact knowledge boundaries=" + mustCompactJSON(boundaries) + "; " + prepareTurnKnowledgeBoundaryReading
 }
 
-// Legacy sections do not consume the typed reading forms. Append only linked,
-// individually attributed scope records to their existing complete source row.
-func prepareTurnCarryLegacyKnowledgeSections(out *prepareTurnInjectionAssembly) {
-	for _, section := range []struct {
-		table string
-		text  *string
-	}{{"pending_threads", &out.PendingThreadText}, {"storylines", &out.StorylineText}, {"episode_summaries", &out.EpisodeText}, {"memories", &out.MemoryText}, {"character_states", &out.CharacterText}, {"chapter_summaries", &out.ChapterText}, {"arc_summaries", &out.ArcText}, {"saga_digests", &out.SagaText}, {"protagonist_entity_memories", &out.CharacterPrivateText}} {
-		lines := strings.Split(*section.text, "\n")
-		for i, line := range lines {
-			key := prepareTurnPriorityCleanLine(line)
-			bounds := []map[string]any{}
-			seen := map[string]bool{}
-			for _, seed := range out.PriorityFactSeeds {
-				if seed.SourceTable != section.table || seed.ParentLineKey != key {
-					continue
-				}
-				for _, b := range seed.Fact.KnowledgeBoundaries {
-					encoded := mustCompactJSON(b)
-					if !seen[encoded] {
-						bounds = append(bounds, b)
-						seen[encoded] = true
-					}
-				}
-			}
-			if len(bounds) > 0 {
-				lines[i] = line + " | linked fact knowledge boundaries=" + mustCompactJSON(bounds) + "; " + prepareTurnKnowledgeBoundaryReading
-				newKey := prepareTurnPriorityCleanLine(lines[i])
-				for j := range out.PriorityFactSeeds {
-					seed := &out.PriorityFactSeeds[j]
-					if seed.SourceTable == section.table && seed.ParentLineKey == key {
-						seed.ParentLineKey = newKey
-					}
-				}
-				for j := range out.PrioritySourceMetadata {
-					meta := &out.PrioritySourceMetadata[j]
-					if meta.SourceTable == section.table && meta.LineKey == key {
-						meta.LineKey = newKey
-					}
-				}
-			}
-		}
-		*section.text = strings.Join(lines, "\n")
-	}
-}
-
 func prepareTurnKnowledgeRefValues(value any) []string {
 	switch v := value.(type) {
 	case string:

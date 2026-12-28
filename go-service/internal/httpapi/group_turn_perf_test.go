@@ -56,9 +56,7 @@ func TestPrepareTurnAnswerSendsEachPlanOnce(t *testing.T) {
 		}
 	}
 	pack := mapFromAny(answer["injection_pack"])
-	if mapFromAny(pack["memory_recall_plan"])["contract_version"] != "memory_recall_plan.v1" {
-		t.Fatalf("memory recall plan missing: %#v", pack["memory_recall_plan"])
-	}
+
 	if _, ok := pack["temporal_packet"]; !ok ||
 		strings.TrimSpace(extractionStringFromAny(pack["temporal_packet_text"])) == "" {
 		t.Fatalf("the temporal packet is missing: %#v", pack)
@@ -237,49 +235,6 @@ func TestCompactPrepareTurnMemoryQueryTextPreservesObservations(t *testing.T) {
 		if !reflect.DeepEqual(compactPrepareTurnMemoryQueryText(empty), empty) {
 			t.Fatal("empty or unobserved diagnostics changed")
 		}
-	}
-}
-
-func TestPrepareTurnMemoryRecallPlanKeepsUnobservedRequirementsUnobserved(t *testing.T) {
-	for _, tc := range []struct {
-		name     string
-		store    store.Store
-		settings string
-		status   string
-	}{
-		{name: "injection disabled", store: &narrativeFakeStore{}, settings: `"injection_enabled":false,"input_context_enabled":false,"max_injection_chars":9000`, status: "skipped"},
-		{name: "zero budget", store: &narrativeFakeStore{}, settings: `"injection_enabled":true,"input_context_enabled":false,"max_injection_chars":0`, status: "skipped"},
-		{name: "store unavailable", store: nil, settings: `"injection_enabled":true,"input_context_enabled":false,"max_injection_chars":9000`, status: "unavailable"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			srv := setupTestServer()
-			srv.Store = tc.store
-			_, response := prepareTurnPerfRequest(t, srv, `{
-				"chat_session_id":"recall-plan-unobserved",
-				"turn_index":7,
-				"raw_user_input":"Mina checks the harbor signal.",
-				"response_projection":"prepare_turn.production_compact.v1",
-				"settings":{"guide_strength":"none",`+tc.settings+`}
-			}`)
-			plan := mapFromAny(mapFromAny(response["injection_pack"])["memory_recall_plan"])
-			if plan["status"] != tc.status {
-				t.Fatalf("plan status=%v, want %s: %#v", plan["status"], tc.status, plan)
-			}
-			requirements := mapFromAny(plan["requirements"])
-			for _, key := range []string{"query", "direct_entities", "active_scene_entities"} {
-				value := mapFromAny(requirements[key])
-				if value["status"] != "unobserved" || len(value) != 1 {
-					t.Fatalf("%s invented an observation: %#v", key, value)
-				}
-			}
-			coverage := mapFromAny(plan["coverage"])
-			for _, key := range []string{"direct_entities", "core_objective_memory"} {
-				value := mapFromAny(coverage[key])
-				if value["status"] != "unobserved" || len(value) != 1 {
-					t.Fatalf("%s coverage invented zero values: %#v", key, value)
-				}
-			}
-		})
 	}
 }
 

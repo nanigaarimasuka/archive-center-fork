@@ -1474,9 +1474,7 @@ func (run *prepareTurnAssembly) prepareSupplement() {
 		run.beforeCanon.appendTo(&projected)
 		run.projectCanon(&projected, signatures)
 		projected.attachSourceContext(&projected)
-		if selection.PriorityEnabled {
-			prepareTurnResolvePrioritySourcePool(&projected, run.priorityMemoryQuery, queries, selection.CurrentTurn, selection.SemanticFacts)
-		}
+		prepareTurnResolvePrioritySourcePool(&projected, run.priorityMemoryQuery, queries, selection.CurrentTurn, selection.SemanticFacts)
 		return projected
 	}
 }
@@ -1510,9 +1508,6 @@ func (run *prepareTurnAssembly) finish() prepareTurnInjectionAssembly {
 
 // deliver chooses what fits and joins the sections.
 func (run *prepareTurnAssembly) deliver() {
-	if !run.deliveryBudgetContext.PriorityEnabled {
-		prepareTurnCarryLegacyKnowledgeSections(&run.out)
-	}
 	run.out.MemoryDeliveryPlan = buildPrepareTurnMemoryDeliveryPlan(&run.out, run.maxChars, run.deliveryBudgetContext)
 	run.out.MemoryDeliveryLineage = finalizePrepareTurnMemoryDeliveryLineage(run.out.MemoryDeliveryLineage, run.out.MemoryDeliveryPlan)
 	run.out.CharacterMemorySupport = finalizePrepareTurnCharacterMemorySupport(run.out.CharacterMemorySupport, run.out.MemoryDeliveryPlan)
@@ -1564,7 +1559,7 @@ func (run *prepareTurnAssembly) countResults() {
 	run.out.Counts["support_candidate_limit_source"] = "processing_safety_bound_independent_of_top_k_and_final_delivery"
 	run.out.Counts["top_k_definition"] = "vector_memory_search_limit_only"
 	run.out.Counts["priority_memory_max_items"] = run.deliveryBudgetContext.MaxItems
-	run.out.Counts["priority_memory_enabled"] = run.deliveryBudgetContext.PriorityEnabled
+	run.out.Counts["priority_memory_enabled"] = true
 	run.out.Counts["recent_memory_bound"] = len(run.memorySelection.Recent)
 	run.out.Counts["vector_memory_bound"] = len(run.memorySelection.VectorRelevant)
 	run.out.Counts["relevant_memory_bound"] = len(run.memorySelection.Relevant)

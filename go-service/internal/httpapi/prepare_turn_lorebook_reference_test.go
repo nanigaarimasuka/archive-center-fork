@@ -855,7 +855,7 @@ func TestPrepareTurnLorebookDeliveryDoesNotChangeMemoryPlanOrLineage(t *testing.
 			{HostEntryID: "lexical-only", EntryOrdinal: 0, Content: "한얼은 동쪽 서고에서 과거 시험을 준비한다."},
 		}},
 	})
-	for _, key := range []string{"memory_delivery_plan", "memory_delivery_lineage", "memory_recall_plan"} {
+	for _, key := range []string{"memory_delivery_plan", "memory_delivery_lineage"} {
 		if !reflect.DeepEqual(searchOnly[key], assist[key]) {
 			t.Fatalf("lorebook delivery changed %s\nsearch_only=%#v\nassist=%#v", key, searchOnly[key], assist[key])
 		}

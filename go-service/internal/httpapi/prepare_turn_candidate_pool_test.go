@@ -16,8 +16,8 @@ func testPrepareTurnMemorySelectionContext(raw map[string]any) prepareTurnMemory
 	budgets, budgetsPresent := raw["_memory_delivery_budgets"].(map[string]int)
 	result := prepareTurnMemorySelectionContext{
 		BudgetMode: extractionStringFromAny(raw["_memory_delivery_budget_mode"]), Budgets: budgets,
-		PriorityEnabled: boolFromAny(raw["_priority_memory_enabled"]), MaxItems: intFromAny(raw["_priority_memory_max_items"], 5),
-		Query: extractionStringFromAny(raw["_priority_memory_query"]), QuerySource: extractionStringFromAny(raw["_priority_memory_query_source"]),
+		MaxItems: intFromAny(raw["_priority_memory_max_items"], 5),
+		Query:    extractionStringFromAny(raw["_priority_memory_query"]), QuerySource: extractionStringFromAny(raw["_priority_memory_query_source"]),
 		QuerySet:           stringsFromAny(raw[prepareTurnPriorityQuerySetContextKey]),
 		CurrentTurn:        intFromAny(raw["_priority_memory_current_turn"], 0),
 		SemanticFacts:      prepareTurnPrioritySemanticFactsFromAny(raw[prepareTurnPrioritySemanticFactsContextKey]),
@@ -288,7 +288,6 @@ func Test44SupplementCandidatesMatchFullAssembly(t *testing.T) {
 		for _, chars := range []int{0, 100, 60000} {
 			for _, custom := range []bool{false, true} {
 				input := priorityCandidatePoolTestInput(priorityMemoryTestContext(1))
-				input.Perspective.Selection.PriorityEnabled = enabled
 				input.MaxChars = chars
 				if custom {
 					input.BudgetMode = "custom"

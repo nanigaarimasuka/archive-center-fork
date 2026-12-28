@@ -162,7 +162,6 @@ type prepareTurnAssemblyPerspective struct {
 type prepareTurnMemorySelectionContext struct {
 	BudgetMode         string
 	Budgets            map[string]int
-	PriorityEnabled    bool
 	MaxItems           int
 	CoreObjectiveLimit *int
 	Query, QuerySource string
@@ -196,9 +195,7 @@ func buildPrepareTurnAssembly(input prepareTurnAssemblyInput, assembleDelivery b
 	run.prepareSupplement()
 	run.setDeliveryBudget()
 	if !assembleDelivery {
-		if run.deliveryBudgetContext.PriorityEnabled {
-			prepareTurnResolvePrioritySourcePool(&run.out, strings.TrimSpace(run.priorityMemoryQuery), prepareTurnPriorityQuerySetFromAny(run.priorityMemoryQuerySet), run.deliveryBudgetContext.CurrentTurn, append([]prepareTurnPrioritySemanticFact(nil), run.deliveryBudgetContext.SemanticFacts...))
-		}
+		prepareTurnResolvePrioritySourcePool(&run.out, strings.TrimSpace(run.priorityMemoryQuery), prepareTurnPriorityQuerySetFromAny(run.priorityMemoryQuerySet), run.deliveryBudgetContext.CurrentTurn, append([]prepareTurnPrioritySemanticFact(nil), run.deliveryBudgetContext.SemanticFacts...))
 		return run.finish()
 	}
 	run.deliver()

@@ -38,7 +38,7 @@ func TestAuthorityRankingProductionAssembly(t *testing.T) {
 				{"id": "evidence:" + sid + ":1", "tier": "evidence", "source_table": "direct_evidence_records", "source_row_id": "1", "similarity": .4},
 				{"id": "evidence:" + sid + ":2", "tier": "evidence", "source_table": "direct_evidence_records", "source_row_id": "2", "similarity": .9},
 			}},
-			Perspective: &prepareTurnAssemblyPerspective{Selection: prepareTurnMemorySelectionContext{PriorityEnabled: true, MaxItems: 1, Query: "Mira hidden route", CurrentTurn: 5}},
+			Perspective: &prepareTurnAssemblyPerspective{Selection: prepareTurnMemorySelectionContext{MaxItems: 1, Query: "Mira hidden route", CurrentTurn: 5}},
 		})
 		for _, raw := range prepareTurnMemoryLineageSlice(a.MemoryDeliveryPlan["classes"]) {
 			lane := mapFromAny(raw)
@@ -136,7 +136,7 @@ func TestAuthorityCardRelevanceProductionAssembly(t *testing.T) {
 				{"id": "evidence:cards:1", "tier": "evidence", "source_table": "direct_evidence_records", "source_row_id": "1", "similarity": .95},
 				{"id": "evidence:cards:2", "tier": "evidence", "source_table": "direct_evidence_records", "source_row_id": "2", "similarity": .2},
 			}},
-			Perspective: &prepareTurnAssemblyPerspective{Selection: prepareTurnMemorySelectionContext{PriorityEnabled: true, MaxItems: 1, Query: query, CurrentTurn: 3}},
+			Perspective: &prepareTurnAssemblyPerspective{Selection: prepareTurnMemorySelectionContext{MaxItems: 1, Query: query, CurrentTurn: 3}},
 		})
 		seen := map[string]bool{}
 		for _, raw := range prepareTurnMemoryLineageSlice(a.MemoryDeliveryPlan["classes"]) {
@@ -349,7 +349,7 @@ func TestAutoMemoryBudgetProductionAssemblyKeepsRetrievedSummary(t *testing.T) {
 		VectorTrace: map[string]any{"search_result": "ok", "memory_search_result": "ok", "search_results": hits, "memory_search_results": []map[string]any{
 			{"id": "memory:" + sid + ":900", "tier": "memory", "source_table": "memories", "source_row_id": "900", "similarity": .99},
 		}},
-		Perspective: &prepareTurnAssemblyPerspective{Selection: prepareTurnMemorySelectionContext{PriorityEnabled: true, MaxItems: 5, Query: "Mira archive visit brass key", CurrentTurn: 170}},
+		Perspective: &prepareTurnAssemblyPerspective{Selection: prepareTurnMemorySelectionContext{MaxItems: 5, Query: "Mira archive visit brass key", CurrentTurn: 170}},
 	})
 	if len([]rune(a.DirectEvidenceText)) <= 3500 || len([]rune(a.DirectEvidenceText)) >= 18000 {
 		t.Fatalf("fixture must exceed the old direct share while leaving total room for the summary: chars=%d", len([]rune(a.DirectEvidenceText)))

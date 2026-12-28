@@ -53,7 +53,7 @@ func Test30ProtectedFactGroupingPreservesDistinctClaimsAndBoundaries(t *testing.
 	// own controls; neither should be mistaken for fact consolidation here.
 	assembly := buildPrepareTurnInjectionAssemblyWithBudget(prepareTurnAssemblyInput{Memories: items, TopK: 20, MaxChars: 12000, UserInput: "Mira Mask Nia", BudgetMode: "auto",
 		ProtectedSecretBudgetChars: 5000,
-		Perspective:                &prepareTurnAssemblyPerspective{EntityAliases: map[string]any{"Mask": "Mira"}, Selection: prepareTurnMemorySelectionContext{PriorityEnabled: true, Query: "Mira Mask Nia"}},
+		Perspective:                &prepareTurnAssemblyPerspective{EntityAliases: map[string]any{"Mask": "Mira"}, Selection: prepareTurnMemorySelectionContext{Query: "Mira Mask Nia"}},
 	})
 	if !strings.Contains(assembly.ProtectedMemoryText, "old cover wording") || !strings.Contains(assembly.ProtectedMemoryText, "latest complete wording") {
 		t.Fatalf("scene-relevant distinct protected claims were collapsed: %s", assembly.ProtectedMemoryText)

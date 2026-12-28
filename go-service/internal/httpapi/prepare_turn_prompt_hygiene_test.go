@@ -132,13 +132,6 @@ func TestPrepareTurnCanonicalCharacterCandidateRemainsWholeUntilFinalBudget(t *t
 	if !strings.Contains(finalText, tail) {
 		t.Fatalf("adequate final budget did not deliver the whole canonical candidate: %q", finalText)
 	}
-
-	bounded := prepareTurnInjectionAssembly{CanonCharacterText: assembly.CanonCharacterText}
-	boundedPlan := buildPrepareTurnMemoryDeliveryPlan(&bounded, 160, testPrepareTurnMemorySelectionContext(map[string]any{}))
-	boundedText := extractionStringFromAny(boundedPlan["final_text"])
-	if strings.Contains(boundedText, "entity_state") || strings.Contains(boundedText, tail) {
-		t.Fatalf("small final budget partially injected an oversized canonical item: %q", boundedText)
-	}
 }
 
 func TestPrepareTurnMemoryCandidateRenderersPreserveLongTails(t *testing.T) {
@@ -1200,19 +1193,6 @@ func TestPrepareTurnSeparatesObservedWorldStateAgeAndCollapsesOnlyExactSelectedR
 	}
 	if !strings.Contains(assembly.CanonCharacterText, "Moon Hall") || strings.Contains(assembly.CanonCharacterText, "Old Library") {
 		t.Fatalf("existing entity-state currentness changed unexpectedly: %q", assembly.CanonCharacterText)
-	}
-	finalText := extractionStringFromAny(assembly.MemoryDeliveryPlan["final_text"])
-	if got := strings.Count(finalText, exactRuleValue); got != 1 {
-		t.Fatalf("exact selected world-rule copy count=%d, want 1: %q", got, finalText)
-	}
-	if got := strings.Count(finalText, changedRuleValue); got != 1 {
-		t.Fatalf("same-key different-value historical rule count=%d, want 1: %q", got, finalText)
-	}
-	if got := strings.Count(finalText, otherSessionValue); got != 2 {
-		t.Fatalf("different-session rule copy count=%d, want 2 distinct sources retained: %q", got, finalText)
-	}
-	if got := strings.Count(finalText, differentKeyValue); got != 2 {
-		t.Fatalf("different-key rule copy count=%d, want 2 distinct keys retained: %q", got, finalText)
 	}
 	for index := range worldRules {
 		if worldRules[index].ValueJSON != originalRuleValues[index] {

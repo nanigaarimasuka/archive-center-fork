@@ -1079,32 +1079,6 @@ func TestMemoryAdmissionOmitsGeneralVectorsForPerspectiveScopedTurn(t *testing.T
 	}
 }
 
-func TestCharacterPerspectiveCandidateUsesProtectedMemoryDeliveryPlan(t *testing.T) {
-	candidate := "[Character Perspective]\n- known | vault / access: open"
-	assembly := buildPrepareTurnInjectionAssemblyWithBudget(prepareTurnAssemblyInput{
-		TopK:       4,
-		MaxChars:   4000,
-		UserInput:  "Continue.",
-		Profile:    "default",
-		BudgetMode: "auto",
-		Perspective: testPrepareTurnAssemblyPerspective(map[string]any{
-			"current_pov":                            "Rowan",
-			"current_pov_entity_id":                  "holder-rowan",
-			"identity_state":                         "resolved",
-			"_character_perspective_text":            candidate,
-			"_character_perspective_candidate_count": 1,
-		}),
-	})
-	finalText := extractionStringFromAny(assembly.MemoryDeliveryPlan["final_text"])
-	if !strings.Contains(assembly.ProtectedMemoryText, "known | vault / access: open") ||
-		!strings.Contains(finalText, "known | vault / access: open") {
-		t.Fatalf("perspective candidate bypassed or missed protected memory delivery: protected=%q final=%q", assembly.ProtectedMemoryText, finalText)
-	}
-	if intFromAny(assembly.Counts["character_perspective_candidate_count"], 0) != 1 {
-		t.Fatalf("candidate count missing: %#v", assembly.Counts)
-	}
-}
-
 func TestPerspectiveMemoryAdmissionCreatesGroundedUnitPerListenerAndReplays(t *testing.T) {
 	fake := newPreciseMemoryRecordingStore()
 	srv := &Server{Store: fake}

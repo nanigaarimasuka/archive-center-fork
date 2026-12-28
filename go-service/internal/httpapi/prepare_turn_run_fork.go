@@ -1172,7 +1172,7 @@ func (run *prepareTurnRun) assembleMemory() {
 				InteractionItems: outputFidelityLineageSlice(run.activeInteractionPacket["items"]),
 				CharacterMemory:  run.characterMemoryReadContext, EntityAliases: run.entityIdentityAliases,
 				Selection: prepareTurnMemorySelectionContext{
-					PriorityEnabled: true, MaxItems: priorityMemoryMaxItems, CoreObjectiveLimit: run.req.Settings.CoreObjectiveMemoryMaxItems,
+					MaxItems: priorityMemoryMaxItems, CoreObjectiveLimit: run.req.Settings.CoreObjectiveMemoryMaxItems,
 					Query: run.priorityMemoryQuery, QuerySource: run.priorityMemoryQuerySource, QuerySet: run.priorityMemoryQuerySet,
 					CurrentTurn: maxInt(run.turnIndex, run.currentTurnFence), SemanticFacts: run.prioritySemanticFacts, PreciseVectorTrace: run.prioritySemanticTrace,
 				},
@@ -1838,19 +1838,6 @@ func (run *prepareTurnRun) planPayload() {
 		requestCorrelationID,
 		pdfmemory.Generate,
 	)
-	memoryRecallBindings := map[string]any{
-		"chat_session_id": run.sid,
-	}
-	if run.req.TurnIndex != nil {
-		memoryRecallBindings["turn_index"] = *run.req.TurnIndex
-	}
-	if sourceObservationRef := stringPtrValue(run.currentInputDecision.SelectedObservationRef, ""); strings.TrimSpace(sourceObservationRef) != "" {
-		memoryRecallBindings["source_observation_ref"] = sourceObservationRef
-	}
-	if strings.TrimSpace(requestCorrelationID) != "" {
-		memoryRecallBindings["request_correlation_id"] = requestCorrelationID
-	}
-	memoryRecallPlan := buildPrepareTurnMemoryRecallPlan(run.sid, memoryRecallBindings, run.injectionAssembly)
 	run.sourceToPayloadLineage = attachPrepareTurnOutputFidelityLineage(
 		requestCorrelationID,
 		run.payloadApplicationPlan,
@@ -1866,7 +1853,6 @@ func (run *prepareTurnRun) planPayload() {
 	run.sourceToPayloadLineage["memory_injection_baseline_id"] = run.memoryInjectionBaseline["baseline_id"]
 	run.sourceToPayloadLineage["memory_injection_baseline"] = run.memoryInjectionBaseline
 	run.injectionPack["payload_application_plan"] = run.payloadApplicationPlan
-	run.injectionPack["memory_recall_plan"] = memoryRecallPlan
 	run.injectionPack["memory_delivery_lineage"] = run.boundedMemoryDeliveryLineage
 	run.injectionPack["source_to_payload_lineage"] = run.sourceToPayloadLineage
 	run.injectionPack["memory_injection_baseline"] = run.memoryInjectionBaseline
@@ -1998,7 +1984,6 @@ func (run *prepareTurnRun) writeAnswer() {
 	delete(compactEffectiveInputPreview, "memory_transport_plan")
 	responseMemoryDeliveryPlan := compactPrepareTurnMemoryQueryText(mapFromAny(run.injectionPack["memory_delivery_plan"]))
 	responseInputTransparencyModel := run.inputTransparencyModel
-	responseMemoryRecallPlan := mapFromAny(run.injectionPack["memory_recall_plan"])
 	if !clientDebugRequested(run.r) {
 		// Normal mode: keep the LLM payload and decisions, drop diagnostic
 		// texts the plugin never reads (see prepare_turn_lean_response.go).
@@ -2011,7 +1996,6 @@ func (run *prepareTurnRun) writeAnswer() {
 		compactEffectiveInputPreview = withoutNestedKey(compactEffectiveInputPreview, characterMemory, "eligible_items")
 		responseInputTransparencyModel = withoutNestedKey(responseInputTransparencyModel, characterMemory, "eligible_items")
 		responseInputTransparencyModel = withoutRenderBlockTexts(responseInputTransparencyModel)
-		responseMemoryRecallPlan = withoutNestedKey(responseMemoryRecallPlan, []string{"selection"}, "selected_lineage_items")
 	}
 	run.tracePreview["response_projection"] = map[string]any{
 		"contract_version": prepareTurnProductionProjectionV1,
@@ -2024,7 +2008,6 @@ func (run *prepareTurnRun) writeAnswer() {
 			"retrieval_methods": run.injectionAssembly.Counts["retrieval_methods"],
 		},
 		"payload_application_plan":        run.payloadApplicationPlan,
-		"memory_recall_plan":              responseMemoryRecallPlan,
 		"memory_delivery_plan":            responseMemoryDeliveryPlan,
 		"memory_delivery_lineage":         run.boundedMemoryDeliveryLineage,
 		"source_to_payload_lineage":       run.sourceToPayloadLineage,

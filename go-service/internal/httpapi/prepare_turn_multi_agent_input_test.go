@@ -1251,7 +1251,7 @@ func Test47FirstReadingKeepsOldRelationshipWhenSceneChanges(t *testing.T) {
 			"narrative_events": []any{map[string]any{"actor": "세린", "event": text, "location": fmt.Sprintf("항구 창고 %d", i), "result": "오늘 보수 물품 점검을 마쳤다.", "visibility": "public", "evidence_excerpt": text}},
 		})})
 	}
-	selection := prepareTurnMemorySelectionContext{PriorityEnabled: true, CurrentTurn: 400, MaxItems: 8, Query: input, QuerySet: []string{input, previous}}
+	selection := prepareTurnMemorySelectionContext{CurrentTurn: 400, MaxItems: 8, Query: input, QuerySet: []string{input, previous}}
 	out := buildPrepareTurnInjectionAssemblyWithBudget(prepareTurnAssemblyInput{Memories: memories, UserInput: input, TopK: 8, MaxChars: 18000, BudgetMode: "auto", Perspective: &prepareTurnAssemblyPerspective{Selection: selection}})
 	facts, summaries := multiAgentCandidatePool(&out)
 	before := mustCompactJSON(facts)

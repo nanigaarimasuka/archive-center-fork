@@ -109,7 +109,7 @@ func TestAstraAuditPunctuationDoesNotSelectSecrets(t *testing.T) {
 	}
 	t.Run("full_assembly", func(t *testing.T) {
 		m := store.Memory{ID: 1, ChatSessionID: "audit-synthetic", TurnIndex: 1, SummaryJSON: `{"turn_summary":"The courier knows the castle password.","protected_secrets":[{"summary":"The courier knows the castle password.","disclosure_policy":"owner_private_until_revealed"}]}`}
-		out := buildPrepareTurnInjectionAssemblyWithBudget(prepareTurnAssemblyInput{Memories: []store.Memory{m}, TopK: 5, MaxChars: 18000, UserInput: "---", BudgetMode: "auto", Perspective: &prepareTurnAssemblyPerspective{Selection: prepareTurnMemorySelectionContext{PriorityEnabled: true, Query: "---", CurrentTurn: 2}}})
+		out := buildPrepareTurnInjectionAssemblyWithBudget(prepareTurnAssemblyInput{Memories: []store.Memory{m}, TopK: 5, MaxChars: 18000, UserInput: "---", BudgetMode: "auto", Perspective: &prepareTurnAssemblyPerspective{Selection: prepareTurnMemorySelectionContext{Query: "---", CurrentTurn: 2}}})
 		b := mapFromAny(out.MemoryDeliveryPlan["protected_secret_budget"])
 		t.Logf("assembly selected=%v final=%s", b["selected_count"], stringFromMap(b, "final_text"))
 		if intFromAny(b["selected_count"], 0) > 0 {
