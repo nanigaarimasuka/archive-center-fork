@@ -70,7 +70,7 @@ func (s *Server) timelineDerivedTurns(ctx context.Context, sid string) ([]timeli
 	for _, item := range evidence {
 		count("evidence", item.ChatSessionID, item.TurnAnchor)
 	}
-	triples, err := s.Store.ListKGTriples(ctx, sid)
+	triples, err := s.Store.ListKGTriples(store.WithRowOutline(ctx), sid)
 	if failed(err) {
 		return nil, 0, err
 	}
@@ -81,7 +81,7 @@ func (s *Server) timelineDerivedTurns(ctx context.Context, sid string) ([]timeli
 	for k, n := range counts {
 		items = append(items, timelineDerivedItem{Type: k.kind, TurnIndex: k.turn, Count: n})
 	}
-	episodes, err := s.Store.ListEpisodeSummaries(ctx, sid, 0, 0, 0)
+	episodes, err := s.Store.ListEpisodeSummaries(store.WithRowOutline(ctx), sid, 0, 0, 0)
 	if failed(err) {
 		return nil, 0, err
 	}

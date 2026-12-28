@@ -353,7 +353,7 @@ func (s *Server) handleRetrievalIndexSourceRow(w http.ResponseWriter, r *http.Re
 				}
 			}
 		case "kg_triple":
-			triples, err := s.Store.ListKGTriples(r.Context(), sid)
+			triples, err := s.Store.ListKGTriples(store.WithRowIDs(r.Context(), []int64{rowID}), sid)
 			if err == nil {
 				for _, t := range triples {
 					if t.ID == rowID {
@@ -378,7 +378,7 @@ func (s *Server) handleRetrievalIndexSourceRow(w http.ResponseWriter, r *http.Re
 				}
 			}
 		case "episode":
-			episodes, err := s.Store.ListEpisodeSummaries(r.Context(), sid, 0, 0, 0)
+			episodes, err := s.Store.ListEpisodeSummaries(store.WithRowIDs(r.Context(), []int64{rowID}), sid, 0, 0, 0)
 			if err == nil {
 				for _, ep := range episodes {
 					if ep.ID == rowID {

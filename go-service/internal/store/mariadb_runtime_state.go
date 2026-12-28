@@ -850,14 +850,14 @@ func (m *mariadbStore) ListEpisodeSummaries(ctx context.Context, chatSessionID s
 	if err := m.ensureDB(); err != nil {
 		return nil, err
 	}
+	selection := rowSelectionFromContext(ctx)
+	only, args := selection.where([]any{chatSessionID, fromTurn, fromTurn, toTurn, toTurn})
 	query := `
-		SELECT id, chat_session_id, from_turn, to_turn, summary_text, key_entities, key_events,
-			   open_loops_json, relationship_changes_json, embedding_vector, embedding_model, created_at
+		SELECT ` + selection.columns(episodeColumns, episodeLongColumns...) + `
 		FROM episode_summaries
-		WHERE chat_session_id = ? AND (? <= 0 OR from_turn >= ?) AND (? <= 0 OR to_turn <= ?)
+		WHERE chat_session_id = ? AND (? <= 0 OR from_turn >= ?) AND (? <= 0 OR to_turn <= ?)` + only + `
 		ORDER BY to_turn DESC, id DESC
 	`
-	args := []any{chatSessionID, fromTurn, fromTurn, toTurn, toTurn}
 	if limit > 0 {
 		query += ` LIMIT ?`
 		args = append(args, limit)

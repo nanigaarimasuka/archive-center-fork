@@ -1509,13 +1509,13 @@ func (s *Server) sessionMigrationPreviewCounts(ctx context.Context, sessionID st
 	}
 	counts.DirectEvidence = len(evidence)
 
-	triples, err := s.Store.ListKGTriples(ctx, sessionID)
+	triples, err := s.Store.ListKGTriples(store.WithRowOutline(ctx), sessionID)
 	if err != nil {
 		return counts, warnings, sessionMigrationReadError("kg_triples", err)
 	}
 	counts.KGTriples = len(triples)
 
-	episodes, err := s.Store.ListEpisodeSummaries(ctx, sessionID, 100000, 0, 0)
+	episodes, err := s.Store.ListEpisodeSummaries(store.WithRowOutline(ctx), sessionID, 100000, 0, 0)
 	if err != nil {
 		return counts, warnings, sessionMigrationReadError("episodes", err)
 	}

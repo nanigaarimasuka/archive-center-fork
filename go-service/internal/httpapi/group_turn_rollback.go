@@ -716,7 +716,7 @@ func rollbackVectorDocumentIDs(ctx context.Context, st store.Store, sid string, 
 		}
 	}
 
-	triples, err := st.ListKGTriples(ctx, sid)
+	triples, err := st.ListKGTriples(store.WithRowOutline(ctx), sid)
 	if err != nil {
 		if !errors.Is(err, store.ErrNotEnabled) {
 			return nil, err
@@ -729,7 +729,7 @@ func rollbackVectorDocumentIDs(ctx context.Context, st store.Store, sid string, 
 		}
 	}
 
-	episodes, err := st.ListEpisodeSummaries(ctx, sid, 0, 0, 0)
+	episodes, err := st.ListEpisodeSummaries(store.WithRowOutline(ctx), sid, 0, 0, 0)
 	if err != nil {
 		if !errors.Is(err, store.ErrNotEnabled) {
 			return nil, err

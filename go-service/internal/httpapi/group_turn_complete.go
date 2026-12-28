@@ -2009,7 +2009,7 @@ func completeTurnHasDerivedArtifacts(ctx context.Context, st store.Store, sid st
 			}
 		}
 	}
-	if triples, err := st.ListKGTriples(ctx, sid); err == nil {
+	if triples, err := st.ListKGTriples(store.WithRowOutline(ctx), sid); err == nil {
 		for _, item := range triples {
 			if item.ChatSessionID == sid && (item.SourceTurn == turnIndex || item.ValidFrom == turnIndex) {
 				return true

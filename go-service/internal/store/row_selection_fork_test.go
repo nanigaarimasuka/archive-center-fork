@@ -26,6 +26,12 @@ func TestRowSelectionBuildsTheQuery(t *testing.T) {
 	if outline["''"] != 3 || outline["summary_json"] != 0 || outline["embedding_model"] != 1 {
 		t.Fatalf("outline = %v", outline)
 	}
+	for columns, long := range map[string][]string{kgTripleColumns: kgTripleLongColumns, episodeColumns: episodeLongColumns} {
+		left := names(rowSelectionFromContext(WithRowOutline(ctx)).columns(columns, long...))
+		if left["''"] != len(long) || left["id"] != 1 || left["created_at"] != 1 {
+			t.Fatalf("outline of %q = %v", columns, left)
+		}
+	}
 	slim := names(rowSelectionFromContext(WithoutEmbeddings(ctx)).columns(memoryColumns, memoryLongColumns...))
 	if slim["''"] != 1 || slim["embedding"] != 0 || slim["summary_json"] != 1 || len(slim) != len(all) {
 		t.Fatalf("without embeddings = %v", slim)

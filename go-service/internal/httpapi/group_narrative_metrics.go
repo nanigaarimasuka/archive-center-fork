@@ -90,7 +90,7 @@ func (s *Server) handleMetricsLC1C(w http.ResponseWriter, r *http.Request) {
 	if sid != "" && s.Store != nil {
 		layers, _ := s.Store.ListCanonicalStateLayers(ctx, sid, "")
 		counts["canonical_layers"] = len(layers)
-		eps, _ := s.Store.ListEpisodeSummaries(ctx, sid, 0, 0, 0)
+		eps, _ := s.Store.ListEpisodeSummaries(store.WithRowOutline(ctx), sid, 0, 0, 0)
 		counts["episodes"] = len(eps)
 		pack, _ := s.Store.GetResumePack(ctx, sid, "resume")
 		if pack != nil {

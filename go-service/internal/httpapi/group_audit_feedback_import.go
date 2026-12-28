@@ -281,7 +281,7 @@ func (s *Server) feedbackTargetBelongsToSession(ctx context.Context, sid string,
 			}
 		}
 	case "kg_triple":
-		items, err := s.Store.ListKGTriples(ctx, sid)
+		items, err := s.Store.ListKGTriples(store.WithRowIDs(ctx, []int64{targetID}), sid)
 		if err != nil {
 			return false, err
 		}

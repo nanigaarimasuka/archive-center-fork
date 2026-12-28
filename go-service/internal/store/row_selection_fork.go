@@ -20,9 +20,16 @@ const evidenceColumns = `id, chat_session_id, evidence_kind, evidence_text, sour
 			capture_verification, committed_gate, lineage_json, repair_needed, tombstoned,
 			superseded_by_id, created_at`
 
+const kgTripleColumns = `id, chat_session_id, subject, predicate, object, valid_from, valid_to, source_turn, created_at`
+
+const episodeColumns = `id, chat_session_id, from_turn, to_turn, summary_text, key_entities, key_events,
+			open_loops_json, relationship_changes_json, embedding_vector, embedding_model, created_at`
+
 var (
 	memoryLongColumns   = []string{"summary_json", "embedding", "evidence"}
 	evidenceLongColumns = []string{"evidence_text", "source_message_ids_json", "lineage_json"}
+	kgTripleLongColumns = []string{"subject", "predicate", "object"}
+	episodeLongColumns  = []string{"summary_text", "key_entities", "key_events", "open_loops_json", "relationship_changes_json", "embedding_vector"}
 )
 
 type rowSelectionContextKey struct{}
@@ -57,8 +64,8 @@ func WithEmbeddingMark(ctx context.Context) context.Context {
 	return context.WithValue(ctx, rowSelectionContextKey{}, rowSelection{embeddingMark: true})
 }
 
-// WithRowOutline makes the lists of memories, evidence, chat logs, source
-// revisions and audit logs under ctx leave out the long text columns. A single
+// WithRowOutline makes the lists of memories, evidence, relations, episodes,
+// chat logs, source revisions and audit logs under ctx leave out their text. A single
 // source revision read under ctx keeps its derived result, which tells whether
 // the turn was admitted, and leaves out the turn's text and the critic input.
 func WithRowOutline(ctx context.Context) context.Context {

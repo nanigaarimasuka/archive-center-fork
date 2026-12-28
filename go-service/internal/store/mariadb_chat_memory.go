@@ -636,12 +636,14 @@ func (m *mariadbStore) ListKGTriples(ctx context.Context, chatSessionID string) 
 	if err := m.ensureDB(); err != nil {
 		return nil, err
 	}
+	selection := rowSelectionFromContext(ctx)
+	only, args := selection.where([]any{chatSessionID})
 	rows, err := m.db.QueryContext(ctx, `
-		SELECT id, chat_session_id, subject, predicate, object, valid_from, valid_to, source_turn, created_at
+		SELECT `+selection.columns(kgTripleColumns, kgTripleLongColumns...)+`
 		FROM kg_triples
-		WHERE chat_session_id = ?
+		WHERE chat_session_id = ?`+only+`
 		ORDER BY id ASC
-	`, chatSessionID)
+	`, args...)
 	if err != nil {
 		return nil, err
 	}

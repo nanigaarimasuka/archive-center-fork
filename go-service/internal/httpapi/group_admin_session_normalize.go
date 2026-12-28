@@ -1121,7 +1121,7 @@ func (s *Server) adminSessionNormalizeSnapshot(ctx context.Context, sid string) 
 	} else if !errors.Is(err, store.ErrNotFound) {
 		warnings = append(warnings, "list_evidence_failed: "+err.Error())
 	}
-	if kg, err := s.Store.ListKGTriples(ctx, sid); err == nil {
+	if kg, err := s.Store.ListKGTriples(store.WithRowOutline(ctx), sid); err == nil {
 		counts["kg_triples"] = len(kg)
 	} else if !errors.Is(err, store.ErrNotFound) {
 		warnings = append(warnings, "list_kg_failed: "+err.Error())
@@ -1131,7 +1131,7 @@ func (s *Server) adminSessionNormalizeSnapshot(ctx context.Context, sid string) 
 	} else if !errors.Is(err, store.ErrNotFound) {
 		warnings = append(warnings, "list_world_rules_failed: "+err.Error())
 	}
-	if episodes, err := s.Store.ListEpisodeSummaries(ctx, sid, 0, 0, 0); err == nil {
+	if episodes, err := s.Store.ListEpisodeSummaries(store.WithRowOutline(ctx), sid, 0, 0, 0); err == nil {
 		counts["episode_summaries"] = len(episodes)
 	} else if !errors.Is(err, store.ErrNotFound) {
 		warnings = append(warnings, "list_episode_summaries_failed: "+err.Error())

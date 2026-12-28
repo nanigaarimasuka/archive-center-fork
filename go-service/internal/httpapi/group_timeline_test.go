@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 	"time"
 
@@ -55,6 +56,25 @@ func TestTimelineLatestOnlyPreservesExistingStoreReadPath(t *testing.T) {
 		if r.Code != 200 {
 			t.Fatalf("%s: %d %s", query, r.Code, r.Body)
 		}
+	}
+}
+
+func TestTimelinePageEndsWithItsLastTurn(t *testing.T) {
+	row := func(source, turn int, id int64) timelineRow { return timelineRow{source: source, turn: turn, id: id} }
+	rows := []timelineRow{row(0, 1, 1), row(0, 3, 4), row(0, 2, 2), row(1, 2, 2), row(1, 2, 9)}
+	page, next := timelinePage(rows, 2, 0, 0)
+	want := []timelineRow{row(0, 3, 4), row(1, 2, 9), row(0, 2, 2), row(1, 2, 2)}
+	if !slices.Equal(page, want) || next != 2 {
+		t.Fatalf("page = %v next = %d", page, next)
+	}
+	if page, next = timelinePage(rows, 2, next, 0); !slices.Equal(page, []timelineRow{row(0, 1, 1)}) || next != 0 {
+		t.Fatalf("last page = %v next = %d", page, next)
+	}
+	if page, next = timelinePage(rows, 200, 0, 3); !slices.Equal(page, []timelineRow{row(0, 3, 4)}) || next != 0 {
+		t.Fatalf("one turn = %v next = %d", page, next)
+	}
+	if page, _ = timelinePage(rows, 5, 1, 0); len(page) != 0 {
+		t.Fatalf("nothing before the first turn, got %v", page)
 	}
 }
 

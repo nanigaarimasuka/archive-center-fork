@@ -1,10 +1,12 @@
 package httpapi
 
 import (
+	"cmp"
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
-	"sort"
+	"slices"
 	"strconv"
 	"time"
 
@@ -36,6 +38,138 @@ type timelineItem struct {
 
 func timelineMatchesSession(itemSessionID, requestedSessionID string) bool {
 	return requestedSessionID != "" && itemSessionID == requestedSessionID
+}
+
+// timelineRow is what sorting and paging the timeline needs of a stored row.
+type timelineRow struct {
+	source    int
+	id        int64
+	turn      int
+	sessionID string
+}
+
+// timelineSource is one kind of stored row the timeline shows.
+type timelineSource struct {
+	name string
+	// list returns every row, without reading its text.
+	list func(ctx context.Context, source int) ([]timelineRow, error)
+	// load returns the items of the source's rows in a page by row id.
+	load func(ctx context.Context, page []timelineRow, source int) (map[int64]timelineItem, error)
+}
+
+func newTimelineSource[T any](name string, list func(context.Context) ([]T, error), item func(T) timelineItem) timelineSource {
+	return timelineSource{
+		name: name,
+		list: func(ctx context.Context, source int) ([]timelineRow, error) {
+			stored, err := list(store.WithRowOutline(ctx))
+			if err != nil {
+				return nil, err
+			}
+			rows := make([]timelineRow, len(stored))
+			for i := range stored {
+				outline := item(stored[i])
+				rows[i] = timelineRow{source, outline.ID, outline.TurnIndex, outline.ChatSessionID}
+			}
+			return rows, nil
+		},
+		load: func(ctx context.Context, page []timelineRow, source int) (map[int64]timelineItem, error) {
+			ids := []int64{}
+			for _, row := range page {
+				if row.source == source {
+					ids = append(ids, row.id)
+				}
+			}
+			if len(ids) == 0 {
+				return nil, nil
+			}
+			stored, err := list(store.WithRowIDs(ctx, ids))
+			if err != nil {
+				return nil, err
+			}
+			items := make(map[int64]timelineItem, len(ids))
+			for i := range stored {
+				loaded := item(stored[i])
+				loaded.SourceID = strconv.FormatInt(loaded.ID, 10)
+				loaded.DetailRef = "/timeline-item?type=" + loaded.Type + "&id=" + loaded.SourceID + "&sessionId=" + loaded.ChatSessionID
+				items[loaded.ID] = loaded
+			}
+			return items, nil
+		},
+	}
+}
+
+// timelineSources lists what the timeline is made of. Rows of the same turn
+// and id keep this order.
+func (s *Server) timelineSources(sid string) []timelineSource {
+	if s.Store == nil {
+		return nil
+	}
+	return []timelineSource{
+		newTimelineSource("chat_logs", func(ctx context.Context) ([]store.ChatLog, error) {
+			return s.Store.ListChatLogs(ctx, sid, 0, 0)
+		}, func(l store.ChatLog) timelineItem {
+			return timelineItem{
+				ID: l.ID, Type: "chat_log", ChatSessionID: l.ChatSessionID, TurnIndex: l.TurnIndex,
+				Role: l.Role, Title: l.Role, Preview: pythonTextPreview(l.Content, 120), CreatedAt: formatKSTTime(l.CreatedAt),
+			}
+		}),
+		newTimelineSource("memories", func(ctx context.Context) ([]store.Memory, error) {
+			return s.Store.ListMemories(ctx, sid, 0, 0)
+		}, func(m store.Memory) timelineItem {
+			return timelineItem{
+				ID: m.ID, Type: "memory", ChatSessionID: m.ChatSessionID, TurnIndex: m.TurnIndex,
+				Title: "Memory", Preview: pythonTextPreview(m.SummaryJSON, 120), CreatedAt: formatKSTTime(m.CreatedAt),
+			}
+		}),
+		newTimelineSource("evidence", func(ctx context.Context) ([]store.DirectEvidence, error) {
+			return s.Store.ListEvidence(ctx, sid)
+		}, func(e store.DirectEvidence) timelineItem {
+			return timelineItem{
+				ID: e.ID, Type: "evidence", ChatSessionID: e.ChatSessionID, TurnIndex: e.TurnAnchor,
+				Title: e.EvidenceKind, Preview: pythonTextPreview(e.EvidenceText, 120), CreatedAt: formatKSTTime(e.CreatedAt),
+			}
+		}),
+		newTimelineSource("kg_triples", func(ctx context.Context) ([]store.KGTriple, error) {
+			return s.Store.ListKGTriples(ctx, sid)
+		}, func(t store.KGTriple) timelineItem {
+			text := t.Subject + " " + t.Predicate + " " + t.Object
+			return timelineItem{
+				ID: t.ID, Type: "kg_triple", ChatSessionID: t.ChatSessionID, TurnIndex: t.SourceTurn,
+				Title: text, Preview: text, CreatedAt: formatKSTTime(t.CreatedAt),
+			}
+		}),
+		newTimelineSource("episodes", func(ctx context.Context) ([]store.EpisodeSummary, error) {
+			return s.Store.ListEpisodeSummaries(ctx, sid, 0, 0, 0)
+		}, func(ep store.EpisodeSummary) timelineItem {
+			return timelineItem{
+				ID: ep.ID, Type: "episode", ChatSessionID: ep.ChatSessionID, TurnIndex: ep.ToTurn,
+				FromTurn: ep.FromTurn, ToTurn: ep.ToTurn,
+				Title:   "Episode " + strconv.Itoa(ep.FromTurn) + "-" + strconv.Itoa(ep.ToTurn),
+				Preview: pythonTextPreview(ep.SummaryText, 120), CreatedAt: formatKSTTime(ep.CreatedAt),
+			}
+		}),
+	}
+}
+
+// timelinePage returns the page of rows, newest first, and the turn the next
+// page starts before, or 0 on the last one.
+func timelinePage(rows []timelineRow, limit, beforeTurn, exactTurn int) ([]timelineRow, int) {
+	rows = slices.DeleteFunc(slices.Clone(rows), func(row timelineRow) bool {
+		return exactTurn > 0 && row.turn != exactTurn || beforeTurn > 0 && row.turn >= beforeTurn
+	})
+	slices.SortStableFunc(rows, func(a, b timelineRow) int {
+		return cmp.Or(cmp.Compare(b.turn, a.turn), cmp.Compare(b.id, a.id))
+	})
+	// The next page starts before the last returned turn, so a page ends
+	// with that turn's last item; otherwise the rest of it is never read.
+	end := min(limit, len(rows))
+	for end < len(rows) && rows[end].turn == rows[end-1].turn {
+		end++
+	}
+	if end == len(rows) {
+		return rows, 0
+	}
+	return rows[:end], rows[end-1].turn
 }
 
 func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
@@ -72,179 +206,45 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	items := []timelineItem{}
+	// The rows are listed without their text, which in a long chat is tens of
+	// megabytes; only those of the page are read in full.
+	ctx := r.Context()
+	rows := []timelineRow{}
+	sources := s.timelineSources(sid)
 	sourceCounts := map[string]int{}
-
-	if s.Store != nil {
-		ctx := r.Context()
-
-		// Chat logs
-		logs, err := s.Store.ListChatLogs(ctx, sid, 0, 0)
-		if err != nil && !errors.Is(err, store.ErrNotEnabled) {
-			writeInternalError(w, err.Error())
-			return
-		}
-		if err == nil {
-			for _, l := range logs {
-				if !timelineMatchesSession(l.ChatSessionID, sid) {
-					continue
-				}
-				items = append(items, timelineItem{
-					ID:            l.ID,
-					Type:          "chat_log",
-					SourceID:      strconv.FormatInt(l.ID, 10),
-					ChatSessionID: l.ChatSessionID,
-					TurnIndex:     l.TurnIndex,
-					Role:          l.Role,
-					Title:         l.Role,
-					Preview:       pythonTextPreview(l.Content, 120),
-					CreatedAt:     formatKSTTime(l.CreatedAt),
-					DetailRef:     "/timeline-item?type=chat_log&id=" + strconv.FormatInt(l.ID, 10) + "&sessionId=" + l.ChatSessionID,
-				})
-			}
-			sourceCounts["chat_logs"] = len(logs)
-		}
-
-		// Memories
-		memories, err := s.Store.ListMemories(store.WithoutEmbeddings(ctx), sid, 0, 0)
-		if err != nil && !errors.Is(err, store.ErrNotEnabled) {
-			writeInternalError(w, err.Error())
-			return
-		}
-		if err == nil {
-			for _, m := range memories {
-				if !timelineMatchesSession(m.ChatSessionID, sid) {
-					continue
-				}
-				items = append(items, timelineItem{
-					ID:            m.ID,
-					Type:          "memory",
-					SourceID:      strconv.FormatInt(m.ID, 10),
-					ChatSessionID: m.ChatSessionID,
-					TurnIndex:     m.TurnIndex,
-					Title:         "Memory",
-					Preview:       pythonTextPreview(m.SummaryJSON, 120),
-					CreatedAt:     formatKSTTime(m.CreatedAt),
-					DetailRef:     "/timeline-item?type=memory&id=" + strconv.FormatInt(m.ID, 10) + "&sessionId=" + m.ChatSessionID,
-				})
-			}
-			sourceCounts["memories"] = len(memories)
-		}
-
-		// Evidence
-		evidence, err := s.Store.ListEvidence(ctx, sid)
-		if err != nil && !errors.Is(err, store.ErrNotEnabled) {
-			writeInternalError(w, err.Error())
-			return
-		}
-		if err == nil {
-			for _, e := range evidence {
-				if !timelineMatchesSession(e.ChatSessionID, sid) {
-					continue
-				}
-				items = append(items, timelineItem{
-					ID:            e.ID,
-					Type:          "evidence",
-					SourceID:      strconv.FormatInt(e.ID, 10),
-					ChatSessionID: e.ChatSessionID,
-					TurnIndex:     e.TurnAnchor,
-					Title:         e.EvidenceKind,
-					Preview:       pythonTextPreview(e.EvidenceText, 120),
-					CreatedAt:     formatKSTTime(e.CreatedAt),
-					DetailRef:     "/timeline-item?type=evidence&id=" + strconv.FormatInt(e.ID, 10) + "&sessionId=" + e.ChatSessionID,
-				})
-			}
-			sourceCounts["evidence"] = len(evidence)
-		}
-
-		// KG Triples
-		triples, err := s.Store.ListKGTriples(ctx, sid)
-		if err != nil && !errors.Is(err, store.ErrNotEnabled) {
-			writeInternalError(w, err.Error())
-			return
-		}
-		if err == nil {
-			for _, t := range triples {
-				if !timelineMatchesSession(t.ChatSessionID, sid) {
-					continue
-				}
-				items = append(items, timelineItem{
-					ID:            t.ID,
-					Type:          "kg_triple",
-					SourceID:      strconv.FormatInt(t.ID, 10),
-					ChatSessionID: t.ChatSessionID,
-					TurnIndex:     t.SourceTurn,
-					Title:         t.Subject + " " + t.Predicate + " " + t.Object,
-					Preview:       t.Subject + " " + t.Predicate + " " + t.Object,
-					CreatedAt:     formatKSTTime(t.CreatedAt),
-					DetailRef:     "/timeline-item?type=kg_triple&id=" + strconv.FormatInt(t.ID, 10) + "&sessionId=" + t.ChatSessionID,
-				})
-			}
-			sourceCounts["kg_triples"] = len(triples)
-		}
-
-		// Episode summaries
-		episodes, err := s.Store.ListEpisodeSummaries(ctx, sid, 0, 0, 0)
-		if err != nil && !errors.Is(err, store.ErrNotEnabled) {
-			writeInternalError(w, err.Error())
-			return
-		}
-		if err == nil {
-			for _, ep := range episodes {
-				if !timelineMatchesSession(ep.ChatSessionID, sid) {
-					continue
-				}
-				items = append(items, timelineItem{
-					ID:            ep.ID,
-					Type:          "episode",
-					SourceID:      strconv.FormatInt(ep.ID, 10),
-					ChatSessionID: ep.ChatSessionID,
-					TurnIndex:     ep.ToTurn,
-					FromTurn:      ep.FromTurn,
-					ToTurn:        ep.ToTurn,
-					Title:         "Episode " + strconv.Itoa(ep.FromTurn) + "-" + strconv.Itoa(ep.ToTurn),
-					Preview:       pythonTextPreview(ep.SummaryText, 120),
-					CreatedAt:     formatKSTTime(ep.CreatedAt),
-					DetailRef:     "/timeline-item?type=episode&id=" + strconv.FormatInt(ep.ID, 10) + "&sessionId=" + ep.ChatSessionID,
-				})
-			}
-			sourceCounts["episodes"] = len(episodes)
-		}
-	}
-
-	// Sort newest first by turn_index, then id desc for stability.
-	sort.SliceStable(items, func(i, j int) bool {
-		if items[i].TurnIndex == items[j].TurnIndex {
-			return items[i].ID > items[j].ID
-		}
-		return items[i].TurnIndex > items[j].TurnIndex
-	})
-
-	// Apply beforeTurn filter (exclusive)
-	filtered := []timelineItem{}
-	for _, it := range items {
-		if exactTurn > 0 && it.TurnIndex != exactTurn {
+	for i, source := range sources {
+		listed, err := source.list(ctx, i)
+		if errors.Is(err, store.ErrNotEnabled) {
 			continue
 		}
-		if beforeTurn > 0 && it.TurnIndex >= beforeTurn {
-			continue
+		if err != nil {
+			writeInternalError(w, err.Error())
+			return
 		}
-		filtered = append(filtered, it)
+		sourceCounts[source.name] = len(listed)
+		for _, row := range listed {
+			if timelineMatchesSession(row.sessionID, sid) {
+				rows = append(rows, row)
+			}
+		}
 	}
 
-	// Apply limit
-	paged := []timelineItem{}
-	nextBeforeTurn := 0
-	for i, it := range filtered {
-		// The next page starts before the last returned turn, so a page ends
-		// with that turn's last item; otherwise the rest of it is never read.
-		if i >= limit && it.TurnIndex != paged[len(paged)-1].TurnIndex {
-			break
+	page, nextBeforeTurn := timelinePage(rows, limit, beforeTurn, exactTurn)
+	paged := make([]timelineItem, 0, len(page))
+	full := make([]map[int64]timelineItem, len(sources))
+	for i, source := range sources {
+		loaded, err := source.load(ctx, page, i)
+		if err != nil {
+			writeInternalError(w, err.Error())
+			return
 		}
-		paged = append(paged, it)
+		full[i] = loaded
 	}
-	if len(filtered) > len(paged) && len(paged) > 0 {
-		nextBeforeTurn = paged[len(paged)-1].TurnIndex
+	for _, row := range page {
+		// A row deleted since it was listed is left out.
+		if item, ok := full[row.source][row.id]; ok {
+			paged = append(paged, item)
+		}
 	}
 
 	response := map[string]any{
@@ -259,7 +259,7 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 			"source_counts":    sourceCounts,
 			"generated_at":     time.Now().UTC().Format(time.RFC3339Nano),
 			"read_only":        true,
-			"total_unpaged":    len(items),
+			"total_unpaged":    len(rows),
 			"worldline":        currentWorldlineViewModel(r.Context(), s.Store, sid),
 		},
 	}
@@ -378,7 +378,7 @@ func (s *Server) handleTimelineItem(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	case "kg_triple":
-		triples, err := s.Store.ListKGTriples(ctx, sid)
+		triples, err := s.Store.ListKGTriples(store.WithRowIDs(ctx, []int64{id}), sid)
 		if err != nil && !errors.Is(err, store.ErrNotEnabled) {
 			writeInternalError(w, err.Error())
 			return
@@ -404,7 +404,7 @@ func (s *Server) handleTimelineItem(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	case "episode":
-		episodes, err := s.Store.ListEpisodeSummaries(ctx, sid, 0, 0, 0)
+		episodes, err := s.Store.ListEpisodeSummaries(store.WithRowIDs(ctx, []int64{id}), sid, 0, 0, 0)
 		if err != nil && !errors.Is(err, store.ErrNotEnabled) {
 			writeInternalError(w, err.Error())
 			return

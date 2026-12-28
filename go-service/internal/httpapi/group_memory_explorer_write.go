@@ -867,7 +867,7 @@ func (s *Server) findMemoryForExplorerPatch(ctx context.Context, sid string, mem
 }
 
 func (s *Server) findKGTripleForExplorerPatch(ctx context.Context, sid string, tripleID int64) (store.KGTriple, bool, error) {
-	items, err := s.Store.ListKGTriples(ctx, sid)
+	items, err := s.Store.ListKGTriples(store.WithRowIDs(ctx, []int64{tripleID}), sid)
 	if err != nil {
 		return store.KGTriple{}, false, err
 	}

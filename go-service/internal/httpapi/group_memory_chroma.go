@@ -129,13 +129,13 @@ func (s *Server) handleChromaBackfillDryRun(w http.ResponseWriter, r *http.Reque
 		if mems, err := s.Store.ListMemories(store.WithRowOutline(r.Context()), sid, 0, 0); err == nil {
 			memoryCount = len(mems)
 		}
-		if evs, err := s.Store.ListEvidence(r.Context(), sid); err == nil {
+		if evs, err := s.Store.ListEvidence(store.WithRowOutline(r.Context()), sid); err == nil {
 			evidenceCount = len(evs)
 		}
-		if kgs, err := s.Store.ListKGTriples(r.Context(), sid); err == nil {
+		if kgs, err := s.Store.ListKGTriples(store.WithRowOutline(r.Context()), sid); err == nil {
 			kgTripleCount = len(kgs)
 		}
-		if eps, err := s.Store.ListEpisodeSummaries(r.Context(), sid, 0, 0, 0); err == nil {
+		if eps, err := s.Store.ListEpisodeSummaries(store.WithRowOutline(r.Context()), sid, 0, 0, 0); err == nil {
 			episodeCount = len(eps)
 		}
 	}
@@ -228,10 +228,10 @@ func (s *Server) handleChromaReembedAudit(w http.ResponseWriter, r *http.Request
 				memoryModels[model]++
 			}
 		}
-		if evs, err := s.Store.ListEvidence(r.Context(), sid); err == nil {
+		if evs, err := s.Store.ListEvidence(store.WithRowOutline(r.Context()), sid); err == nil {
 			evidenceCount = len(evs)
 		}
-		if eps, err := s.Store.ListEpisodeSummaries(r.Context(), sid, 0, 0, 0); err == nil {
+		if eps, err := s.Store.ListEpisodeSummaries(store.WithRowOutline(r.Context()), sid, 0, 0, 0); err == nil {
 			episodeCount = len(eps)
 		}
 	}
@@ -468,7 +468,7 @@ func (s *Server) handleChromaReleaseHygiene(w http.ResponseWriter, r *http.Reque
 				}
 			}
 		}
-		if kgs, err := s.Store.ListKGTriples(r.Context(), sid); err == nil {
+		if kgs, err := s.Store.ListKGTriples(store.WithRowOutline(r.Context()), sid); err == nil {
 			kgTripleCount = len(kgs)
 		}
 		if logs, err := s.Store.ListChatLogs(store.WithRowOutline(r.Context()), sid, 0, 0); err == nil {
@@ -531,10 +531,10 @@ func (s *Server) handleChromaVisibilityGuard(w http.ResponseWriter, r *http.Requ
 		if mems, err := s.Store.ListMemories(store.WithRowOutline(r.Context()), sid, 0, 0); err == nil {
 			memoryCount = len(mems)
 		}
-		if evs, err := s.Store.ListEvidence(r.Context(), sid); err == nil {
+		if evs, err := s.Store.ListEvidence(store.WithRowOutline(r.Context()), sid); err == nil {
 			evidenceCount = len(evs)
 		}
-		if kgs, err := s.Store.ListKGTriples(r.Context(), sid); err == nil {
+		if kgs, err := s.Store.ListKGTriples(store.WithRowOutline(r.Context()), sid); err == nil {
 			kgTripleCount = len(kgs)
 		}
 	}

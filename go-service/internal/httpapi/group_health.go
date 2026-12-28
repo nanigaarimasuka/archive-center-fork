@@ -415,7 +415,7 @@ func (s *Server) handleLongSessionHealth(w http.ResponseWriter, r *http.Request)
 		} else if !errors.Is(err, store.ErrNotEnabled) {
 			warnings = append(warnings, "chat log read failed")
 		}
-		if episodes, err := s.Store.ListEpisodeSummaries(r.Context(), sid, 20, 0, 0); err == nil {
+		if episodes, err := s.Store.ListEpisodeSummaries(store.WithRowOutline(r.Context()), sid, 20, 0, 0); err == nil {
 			episodeCount = len(episodes)
 		} else if !errors.Is(err, store.ErrNotEnabled) {
 			warnings = append(warnings, "episode summary read failed")

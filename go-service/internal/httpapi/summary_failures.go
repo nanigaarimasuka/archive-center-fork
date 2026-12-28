@@ -110,7 +110,7 @@ func (s *Server) summaryFailures(ctx context.Context, sid string, intervals summ
 	}
 	report.MissingMemoryTurns = append(report.MissingMemoryTurns, episodeMissingMemoryTurns(sid, minTurn, maxTurn, logs, memories)...)
 
-	episodes, err := s.Store.ListEpisodeSummaries(ctx, sid, 0, 0, 0)
+	episodes, err := s.Store.ListEpisodeSummaries(store.WithRowOutline(ctx), sid, 0, 0, 0)
 	if !ignorable(err) {
 		return report, err
 	}
