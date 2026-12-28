@@ -778,6 +778,9 @@ type prepareTurnMemoryReadingRow struct {
 	// distinctParts, when it is the very slice in Parts, is known to hold no
 	// two parts with the same key and text.
 	distinctParts []*prepareTurnMemoryFormPart
+	// room, when set, lets a preview stop once the row adds more than this:
+	// its delta is then only known to be larger, and it cannot be applied.
+	room *int
 }
 
 type prepareTurnMemoryPartIdentity struct {
@@ -844,6 +847,20 @@ func (l *prepareTurnMemoryReadingLayout) preview(row prepareTurnMemoryReadingRow
 			partCapacity += len(previous.Parts)
 			previousParts = len(previous.Parts)
 		}
+		room, base := row.room, 0
+		row.room = nil
+		if previous != nil && previous.rendered != "" {
+			base = 1 + utf8.RuneCountInString(previous.rendered)
+		}
+		// folded is the fold of row.Parts[:foldedParts].
+		var folded prepareTurnRowCost
+		foldedParts := 0
+		overRoom := func() (int, bool) {
+			folded = l.foldRowCost(row, folded, foldedParts)
+			foldedParts = len(row.Parts)
+			added, ok := folded.renderedCost(foldedParts)
+			return added - base, ok && added-base > max(*room, 0)
+		}
 		appendPart := func(part *prepareTurnMemoryFormPart) {
 			if row.Parts == nil {
 				row.Parts = make([]*prepareTurnMemoryFormPart, 0, partCapacity)
@@ -874,6 +891,9 @@ func (l *prepareTurnMemoryReadingLayout) preview(row prepareTurnMemoryReadingRow
 				appendPart(part)
 			}
 			row.partRefs = previous.partRefs
+			if previous.cost.valid {
+				folded, foldedParts = previous.cost, previousParts
+			}
 		}
 		for _, part := range incoming {
 			shared := prepareTurnMemorySharedPartIdentity(part)
@@ -893,10 +913,17 @@ func (l *prepareTurnMemoryReadingLayout) preview(row prepareTurnMemoryReadingRow
 					refs[prepareTurnMemoryPartIdentity{part.Key, part.Text}], ref = ref, ""
 					row.partRefs = refs
 				}
+				if room != nil {
+					if delta, over := overRoom(); over {
+						return prepareTurnMemoryReadingEdit{delta: delta}
+					}
+				}
 			}
 		}
 		// The previous row's parts keep their refs, so its fold carries over.
-		if previous != nil && previous.cost.valid {
+		if foldedParts > 0 && foldedParts == len(row.Parts) {
+			row.cost = folded
+		} else if previous != nil && previous.cost.valid {
 			row.cost = l.foldRowCost(row, previous.cost, previousParts)
 		} else {
 			row.cost = l.foldRowCost(row, prepareTurnRowCost{}, 0)

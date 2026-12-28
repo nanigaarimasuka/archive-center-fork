@@ -88,9 +88,9 @@ func TestPrepareTurnPrimeRecallEvidenceMatchesOneByOne(t *testing.T) {
 	for i, text := range []string{"Ann hides the silver key", "Bob repairs the old boat", "a quiet evening", "Ann and Bob argue at the harbor", ""} {
 		memories = append(memories, store.Memory{ID: int64(i + 1), TurnIndex: i + 1, SummaryJSON: mustCompactJSON(map[string]any{"turn_summary": text, "characters": []any{"Ann"}})})
 	}
-	common := &prepareTurnAssemblyCommon{RecallMemories: map[store.Memory]prepareTurnRecallMemory{}}
+	common := &prepareTurnAssemblyCommon{RecallMemories: map[prepareTurnMemoryKey]prepareTurnRecallMemory{}}
 	for _, memory := range memories {
-		common.RecallMemories[memory] = prepareTurnPrepareRecallMemory(memory)
+		common.RecallMemories[prepareTurnMemoryKeyOf(memory)] = prepareTurnPrepareRecallMemory(memory)
 	}
 	p := newPrepareTurnRequestPreparation(common)
 	for _, query := range []string{"", "where is the silver key Ann hides", "the old boat"} {
@@ -99,8 +99,8 @@ func TestPrepareTurnPrimeRecallEvidenceMatchesOneByOne(t *testing.T) {
 			t.Fatalf("values = %d, want %d", len(got), len(memories))
 		}
 		for _, memory := range memories {
-			if want := prepareTurnMemoryRecallEvidence(query, memory); mustCompactJSON(got[memory]) != mustCompactJSON(want) {
-				t.Errorf("%q: evidence = %+v, want %+v", query, got[memory], want)
+			if want := prepareTurnMemoryRecallEvidence(query, memory); mustCompactJSON(got[prepareTurnMemoryKeyOf(memory)]) != mustCompactJSON(want) {
+				t.Errorf("%q: evidence = %+v, want %+v", query, got[prepareTurnMemoryKeyOf(memory)], want)
 			}
 		}
 	}

@@ -128,20 +128,20 @@ func prepareTurnReadPublicMemoryFacts(item store.Memory) prepareTurnPublicMemory
 // primePublicMemorySeeds reads the memories' facts on several CPUs;
 // publicMemorySeeds then takes them in the caller's order.
 func (p *prepareTurnRequestPreparation) primePublicMemorySeeds(items []store.Memory) {
-	p.memoryFacts = map[store.Memory]prepareTurnPublicMemoryFacts{}
+	p.memoryFacts = map[prepareTurnMemoryKey]prepareTurnPublicMemoryFacts{}
 	pending := []store.Memory{}
 	for _, item := range items {
-		_, seeded := p.memorySeeds[item]
-		_, listed := p.memoryFacts[item]
+		_, seeded := p.memorySeeds[prepareTurnMemoryKeyOf(item)]
+		_, listed := p.memoryFacts[prepareTurnMemoryKeyOf(item)]
 		if !seeded && !listed {
-			p.memoryFacts[item] = prepareTurnPublicMemoryFacts{}
+			p.memoryFacts[prepareTurnMemoryKeyOf(item)] = prepareTurnPublicMemoryFacts{}
 			pending = append(pending, item)
 		}
 	}
 	read := make([]prepareTurnPublicMemoryFacts, len(pending))
 	prepareTurnParallelFor(len(pending), func(i int) { read[i] = prepareTurnReadPublicMemoryFacts(pending[i]) })
 	for i, item := range pending {
-		p.memoryFacts[item] = read[i]
+		p.memoryFacts[prepareTurnMemoryKeyOf(item)] = read[i]
 	}
 }
 

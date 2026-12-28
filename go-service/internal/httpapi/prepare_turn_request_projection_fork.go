@@ -12,8 +12,6 @@ import (
 	"time"
 	"unicode/utf8"
 	"unsafe"
-
-	"github.com/risulongmemory/archive-center-go/internal/store"
 )
 
 // prepareTurnTextIDs numbers texts in first-seen order. A text whose storage
@@ -46,9 +44,9 @@ func (p *prepareTurnRequestPreparation) sourceSeedKey(seed prepareTurnPriorityFa
 
 func prepareTurnSourceSeedKeyWith(seed prepareTurnPriorityFactSeed, query string, readingFingerprint [32]byte) prepareTurnSourceTemplateKey {
 	if source, ok := prepareTurnSourceSeedDigest(seed); ok {
-		return prepareTurnSourceTemplateKey{source, query, readingFingerprint}
+		return prepareTurnSourceTemplateKey{source, prepareTurnStorageOf(query), readingFingerprint}
 	}
-	return prepareTurnSourceTemplateKey{prepareTurnSourceSeedJSONDigest(seed), query, readingFingerprint}
+	return prepareTurnSourceTemplateKey{prepareTurnSourceSeedJSONDigest(seed), prepareTurnStorageOf(query), readingFingerprint}
 }
 
 // prepareTurnSourceSeedDigest hashes the fields prepareTurnSourceSeedJSONDigest
@@ -359,8 +357,8 @@ func (p *prepareTurnRequestPreparation) primeLexicalTexts(texts []string) {
 
 // primeRecallEvidence matches every prepared memory against the query
 // concurrently. Matchers keep per-query caches, so each worker has its own.
-func (p *prepareTurnRequestPreparation) primeRecallEvidence(query string) map[store.Memory]prepareTurnRecallEvidence {
-	items := make([]store.Memory, 0, len(p.recall))
+func (p *prepareTurnRequestPreparation) primeRecallEvidence(query string) map[prepareTurnMemoryKey]prepareTurnRecallEvidence {
+	items := make([]prepareTurnMemoryKey, 0, len(p.recall))
 	prepared := make([]prepareTurnRecallMemory, 0, len(p.recall))
 	for item, value := range p.recall {
 		items, prepared = append(items, item), append(prepared, value)
@@ -373,7 +371,7 @@ func (p *prepareTurnRequestPreparation) primeRecallEvidence(query string) map[st
 			evidence[i] = match(prepared[i])
 		}
 	})
-	values := make(map[store.Memory]prepareTurnRecallEvidence, len(items))
+	values := make(map[prepareTurnMemoryKey]prepareTurnRecallEvidence, len(items))
 	for i, item := range items {
 		values[item] = evidence[i]
 	}

@@ -210,6 +210,18 @@ func (f *prepareTurnMemoryForm) delivery(delivered map[*prepareTurnMemoryFormPar
 	}
 }
 
+// deliveredCharsAtMost bounds the characters of the form's delivery parts, each
+// on a line of its own, without building them.
+func (f *prepareTurnMemoryForm) deliveredCharsAtMost() int {
+	most := f.Chars + len("\n  ")*len(f.Parts)
+	for _, part := range f.Parts {
+		if part.DeliveryText != nil {
+			most += len(*part.DeliveryText)
+		}
+	}
+	return most
+}
+
 // prepareTurnReadingValues are the values a reading's meaning joins by "\n":
 // its own, with those of a shared run before own[at].
 type prepareTurnReadingValues struct {

@@ -2410,6 +2410,24 @@ func renderPrepareTurnPriorityMemoryDeliveryPlan(out *prepareTurnInjectionAssemb
 		}
 		return delta, ""
 	}
+	// readingRoom is how much a row can add before budgetReason defers it, so
+	// that its preview can stop there. Over the lane's share the reason is
+	// certain; over the whole memory budget only for a row whose reading (nil
+	// when it has other parts) fits the lane.
+	readingRoom := func(lane, header string, reading *prepareTurnMemoryForm, guidance []string) *int {
+		used := appendedChars(lane, 1, guidance) - 1
+		room := laneCaps[lane] - used
+		if lane == "body_tracking" || lane == "protected_secret" || reading == nil {
+			return &room
+		}
+		delta, _ := budgetReason(lane, used+1)
+		mainUsed := usedGlobal - usedByLane["body_tracking"] - usedByLane["protected_secret"]
+		mainRoom := deliveryCap - mainUsed - (delta - 1)
+		if mainRoom < room && 1+len(header)+reading.deliveredCharsAtMost() <= room {
+			room = mainRoom
+		}
+		return &room
+	}
 	// Rank authority content with one match per card word; ordinary candidate
 	// scoring and the current-query/assembly-query choice remain unchanged.
 	authorityQuery := query
@@ -2634,12 +2652,20 @@ func renderPrepareTurnPriorityMemoryDeliveryPlan(out *prepareTurnInjectionAssemb
 			form := summary.Minimum
 			row.Group, row.Header, row.Parts, row.Ref = form.Group, fmt.Sprintf("[source turn %d]", summary.SourceTurn), deliveryParts(form), preprocessingRefs[summary.SummaryID]
 		}
+		// Review-mode budgeting belongs to the request, even when a role keeps
+		// its original recommendation after an unavailable Jev response.
+		budgeted := out.Preprocessing == nil || out.Preprocessing.JevReview != nil || out.Preprocessing.usesJev("event_recent")
+		if budgeted {
+			reading := summary.Minimum
+			if row.Ref != "" {
+				reading = nil
+			}
+			row.room = readingRoom(lane, row.Header, reading, nil)
+		}
 		edit := layoutFor(lane).preview(row)
 		newChars := appendedChars(lane, edit.delta, nil)
 		delta, reason := budgetReason(lane, newChars)
-		// Review-mode budgeting belongs to the request, even when a role keeps
-		// its original recommendation after an unavailable Jev response.
-		if reason != "" && (out.Preprocessing == nil || out.Preprocessing.JevReview != nil || out.Preprocessing.usesJev("event_recent")) {
+		if reason != "" && budgeted {
 			summary.SelectionStatus = "deferred"
 			summary.SelectionReason = reason
 			return
@@ -2752,10 +2778,19 @@ func renderPrepareTurnPriorityMemoryDeliveryPlan(out *prepareTurnInjectionAssemb
 				row.Parts = append([]*prepareTurnMemoryFormPart{{Key: "/@original", Text: "Original already included in " + original + "."}}, remaining...)
 			}
 		}
+		budgeted := out.Preprocessing == nil || out.Preprocessing.JevReview != nil || out.Preprocessing.usesJev(candidate.Lane) || lane == "body_tracking"
+		if budgeted {
+			reading := candidate.Minimum
+			if row.Ref != "" || strings.HasPrefix(row.Group, "summary-reference:") {
+				reading = nil
+			}
+			row.room = readingRoom(lane, row.Header, reading, extraGuidance)
+		}
 		edit := layoutFor(lane).preview(row)
+		row.room = nil
 		newChars := appendedChars(lane, edit.delta, extraGuidance)
 		delta, reason := budgetReason(lane, newChars)
-		if reason != "" && (out.Preprocessing == nil || out.Preprocessing.JevReview != nil || out.Preprocessing.usesJev(candidate.Lane) || lane == "body_tracking") {
+		if reason != "" && budgeted {
 			candidate.SelectionStatus = "deferred"
 			candidate.SelectionReason = reason
 			return

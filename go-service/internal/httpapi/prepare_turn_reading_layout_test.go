@@ -148,6 +148,14 @@ func TestReadingLayoutDeferredRenderMatchesReference(t *testing.T) {
 			if got.delta != want.delta {
 				t.Fatalf("case %d step %d: delta %d, want %d (row %#v)", c, step, got.delta, want.delta, row)
 			}
+			// A preview with too little room says so; with enough it is the same.
+			room := r.Intn(60)
+			ourRow.room = &room
+			if limited := ours.preview(ourRow); max(room, 0) < want.delta != (limited.delta > room) {
+				t.Fatalf("case %d step %d: delta %d with room %d, want %d", c, step, limited.delta, room, want.delta)
+			} else if limited.delta <= room && !reflect.DeepEqual(limited.row.cost, got.row.cost) {
+				t.Fatalf("case %d step %d: cost %+v, want %+v", c, step, limited.row.cost, got.row.cost)
+			}
 			if (got.row.Parts == nil) != (want.row.Parts == nil) || !reflect.DeepEqual(got.row.Parts, want.row.Parts) || !sameStringMap(got.row.partRefs, want.row.partRefs) {
 				t.Fatalf("case %d step %d: parts %#v, want %#v", c, step, got.row.Parts, want.row.Parts)
 			}

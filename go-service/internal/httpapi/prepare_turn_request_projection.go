@@ -20,9 +20,10 @@ type prepareTurnRequestPreparation struct {
 	payloads      map[string]any
 	surfaces      map[string]string
 	facts         map[string][]prepareTurnPriorityMemoryFact
-	recall        map[store.Memory]prepareTurnRecallMemory
-	summaries     map[store.Memory]string
-	memorySeeds   map[store.Memory][]prepareTurnPriorityFactSeed
+	recall        map[prepareTurnMemoryKey]prepareTurnRecallMemory
+	summaries     map[prepareTurnMemoryKey]string
+	entityNeedles map[prepareTurnTextStorage]string
+	memorySeeds   map[prepareTurnMemoryKey][]prepareTurnPriorityFactSeed
 	guards        map[prepareTurnGuardKey]prepareTurnProtectedMemoryGuardResult
 	lexical       map[string]*prepareTurnRelevanceMemo
 	lexicalTexts  map[string]prepareTurnPriorityLexicalText
@@ -33,10 +34,10 @@ type prepareTurnRequestPreparation struct {
 	readingForms         map[prepareTurnMemoryFormKey]*prepareTurnMemoryForm
 	readingGroups        map[prepareTurnMemoryGroupKey]string
 	matches              map[string]func(store.Memory) prepareTurnRecallEvidence
-	similarities         map[string]map[store.Memory]float64
+	similarities         map[string]map[prepareTurnMemoryKey]float64
 	similarityScorers    map[string]func(string) float64
 	// Facts read ahead by primePublicMemorySeeds.
-	memoryFacts map[store.Memory]prepareTurnPublicMemoryFacts
+	memoryFacts map[prepareTurnMemoryKey]prepareTurnPublicMemoryFacts
 	// leanItems is set outside debug mode: see candidateMap.
 	leanItems bool
 	// Scored texts are long; each is hashed once to an id the memos share.
@@ -44,28 +45,43 @@ type prepareTurnRequestPreparation struct {
 }
 
 func newPrepareTurnRequestPreparation(common *prepareTurnAssemblyCommon) *prepareTurnRequestPreparation {
-	recall := make(map[store.Memory]prepareTurnRecallMemory, len(common.RecallMemories))
+	recall := make(map[prepareTurnMemoryKey]prepareTurnRecallMemory, len(common.RecallMemories))
 	for item, value := range common.RecallMemories {
 		recall[item] = value
 	}
 	return &prepareTurnRequestPreparation{
 		seedTemplates: map[prepareTurnSourceTemplateKey]*prepareTurnSourceTemplate{},
 		payloads:      map[string]any{}, surfaces: map[string]string{}, facts: map[string][]prepareTurnPriorityMemoryFact{},
-		recall: recall, summaries: map[store.Memory]string{},
-		memorySeeds: map[store.Memory][]prepareTurnPriorityFactSeed{},
+		recall: recall, summaries: map[prepareTurnMemoryKey]string{}, entityNeedles: map[prepareTurnTextStorage]string{},
+		memorySeeds: map[prepareTurnMemoryKey][]prepareTurnPriorityFactSeed{},
 		guards:      map[prepareTurnGuardKey]prepareTurnProtectedMemoryGuardResult{},
 		lexical:     map[string]*prepareTurnRelevanceMemo{}, matches: map[string]func(store.Memory) prepareTurnRecallEvidence{},
 		lexicalTexts:         map[string]prepareTurnPriorityLexicalText{},
 		partDigests:          map[prepareTurnPartDigestKey][32]byte{},
 		partDigestsByStorage: map[uint64][]prepareTurnStoredPartDigest{},
 		readingForms:         map[prepareTurnMemoryFormKey]*prepareTurnMemoryForm{}, readingGroups: map[prepareTurnMemoryGroupKey]string{},
-		similarities: map[string]map[store.Memory]float64{},
+		similarities: map[string]map[prepareTurnMemoryKey]float64{},
 		scoredTexts:  prepareTurnTextIDs{ids: map[string]int32{}},
 	}
 }
 
+// prepareTurnMemoryKey stands for a memory row in the request's maps. Its long
+// texts are told apart by where they are stored: hashing them for every lookup
+// cost more than most lookups saved. An equal row stored elsewhere is only
+// prepared again.
+type prepareTurnMemoryKey struct {
+	row                          store.Memory // without its long texts
+	summary, evidence, embedding prepareTurnTextStorage
+}
+
+func prepareTurnMemoryKeyOf(item store.Memory) prepareTurnMemoryKey {
+	key := prepareTurnMemoryKey{item, prepareTurnStorageOf(item.SummaryJSON), prepareTurnStorageOf(item.Evidence), prepareTurnStorageOf(item.Embedding)}
+	key.row.SummaryJSON, key.row.Evidence, key.row.Embedding = "", "", ""
+	return key
+}
+
 type prepareTurnGuardKey struct {
-	item store.Memory
+	item prepareTurnMemoryKey
 	pov  string
 }
 
@@ -84,7 +100,7 @@ func (p *prepareTurnRequestPreparation) guard(item store.Memory, perspective ...
 	if p == nil {
 		return prepareTurnProtectedMemoryGuard(item, perspective...)
 	}
-	key := prepareTurnGuardKey{item: item}
+	key := prepareTurnGuardKey{item: prepareTurnMemoryKeyOf(item)}
 	if len(perspective) > 0 {
 		key.pov = mustCompactJSON(perspective[0])
 	}
@@ -97,12 +113,24 @@ func (p *prepareTurnRequestPreparation) guard(item store.Memory, perspective ...
 }
 
 func (p *prepareTurnRequestPreparation) entityMatches(item store.Memory, entities []string) []string {
-	return prepareTurnMemoryEntityMatches(p.summary(item), p.recallSource(item).anchors, entities)
+	return prepareTurnMemoryEntityMatchesWith(p.entityNeedle, p.summary(item), p.recallSource(item).anchors, entities)
+}
+
+// entityNeedle is normalizePrepareTurnEntityNeedle for the summaries, anchors
+// and names a request compares over and over.
+func (p *prepareTurnRequestPreparation) entityNeedle(text string) string {
+	key := prepareTurnStorageOf(text)
+	needle, ok := p.entityNeedles[key]
+	if !ok {
+		needle = normalizePrepareTurnEntityNeedle(text)
+		p.entityNeedles[key] = needle
+	}
+	return needle
 }
 
 type prepareTurnSourceTemplateKey struct {
 	source  [32]byte
-	query   string
+	query   prepareTurnTextStorage // a request asks with a few long queries
 	reading [32]byte
 }
 type prepareTurnSourceTemplate struct {
@@ -175,14 +203,14 @@ func prepareTurnPreparedSplitFact(out *prepareTurnInjectionAssembly, line string
 func (p *prepareTurnRequestPreparation) similarity(query string, item store.Memory) float64 {
 	values := p.similarities[query]
 	if values == nil {
-		values = map[store.Memory]float64{}
+		values = map[prepareTurnMemoryKey]float64{}
 		p.similarities[query] = values
 	}
-	if value, ok := values[item]; ok {
+	if value, ok := values[prepareTurnMemoryKeyOf(item)]; ok {
 		return value
 	}
 	value := p.similarityTo(query)(p.recallSource(item).text)
-	values[item] = value
+	values[prepareTurnMemoryKeyOf(item)] = value
 	return value
 }
 
@@ -190,20 +218,20 @@ func (p *prepareTurnRequestPreparation) summary(item store.Memory) string {
 	if p == nil {
 		return prepareTurnMemorySummary(item)
 	}
-	if value, ok := p.summaries[item]; ok {
+	if value, ok := p.summaries[prepareTurnMemoryKeyOf(item)]; ok {
 		return value
 	}
 	value := prepareTurnMemorySummary(item)
-	p.summaries[item] = value
+	p.summaries[prepareTurnMemoryKeyOf(item)] = value
 	return value
 }
 
 func (p *prepareTurnRequestPreparation) recallSource(item store.Memory) prepareTurnRecallMemory {
-	if value, ok := p.recall[item]; ok {
+	if value, ok := p.recall[prepareTurnMemoryKeyOf(item)]; ok {
 		return value
 	}
 	value := prepareTurnPrepareRecallMemory(item)
-	p.recall[item] = value
+	p.recall[prepareTurnMemoryKeyOf(item)] = value
 	return value
 }
 
@@ -214,10 +242,10 @@ func (p *prepareTurnRequestPreparation) recallMatcher(query string) func(store.M
 	match := prepareTurnMemoryRecallMatcher(query)
 	values := p.primeRecallEvidence(query)
 	fn := func(item store.Memory) prepareTurnRecallEvidence {
-		value, ok := values[item]
+		value, ok := values[prepareTurnMemoryKeyOf(item)]
 		if !ok {
 			value = match(p.recallSource(item))
-			values[item] = value
+			values[prepareTurnMemoryKeyOf(item)] = value
 		}
 		// The selector extends overlap evidence while merging independent queries.
 		value.OverlapTerms = append([]string(nil), value.OverlapTerms...)
@@ -297,15 +325,15 @@ func (p *prepareTurnRequestPreparation) cachedLexicalText(text string) prepareTu
 }
 
 func (p *prepareTurnRequestPreparation) publicMemorySeeds(item store.Memory) []prepareTurnPriorityFactSeed {
-	if seeds, ok := p.memorySeeds[item]; ok {
+	if seeds, ok := p.memorySeeds[prepareTurnMemoryKeyOf(item)]; ok {
 		return seeds
 	}
-	prepared, ok := p.memoryFacts[item]
+	prepared, ok := p.memoryFacts[prepareTurnMemoryKeyOf(item)]
 	if !ok {
 		prepared = prepareTurnReadPublicMemoryFacts(item)
 	}
 	if !prepared.public {
-		p.memorySeeds[item] = nil
+		p.memorySeeds[prepareTurnMemoryKeyOf(item)] = nil
 		return nil
 	}
 	projected, facts, projection := prepared.projected, prepared.facts, prepared.projection
@@ -318,7 +346,7 @@ func (p *prepareTurnRequestPreparation) publicMemorySeeds(item store.Memory) []p
 	}
 	out := prepareTurnInjectionAssembly{}
 	appendPrepareTurnPriorityFactSeeds(&out, metadata, summary, facts, projection)
-	p.memorySeeds[item] = out.PriorityFactSeeds
+	p.memorySeeds[prepareTurnMemoryKeyOf(item)] = out.PriorityFactSeeds
 	return out.PriorityFactSeeds
 }
 

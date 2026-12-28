@@ -1819,20 +1819,21 @@ func prepareTurnMemoryDirectEntityMatches(item store.Memory, directlyReferencedE
 }
 
 func prepareTurnMemoryEntityMatches(summary string, anchors, directlyReferencedEntities []string) []string {
+	return prepareTurnMemoryEntityMatchesWith(normalizePrepareTurnEntityNeedle, summary, anchors, directlyReferencedEntities)
+}
+
+// prepareTurnMemoryEntityMatchesWith lists the entities the summary names or an
+// anchor stands for. needle is normalizePrepareTurnEntityNeedle, or a memo of it.
+func prepareTurnMemoryEntityMatchesWith(needle func(string) string, summary string, anchors, entities []string) []string {
 	out := []string{}
-	for _, entity := range directlyReferencedEntities {
-		matched := prepareTurnRecallContainsAnchor(summary, entity)
-		for _, anchor := range anchors {
-			if normalizePrepareTurnEntityNeedle(entity) != normalizePrepareTurnEntityNeedle(anchor) {
-				continue
-			}
-			matched = true
-			break
+	for _, entity := range entities {
+		want := needle(entity)
+		matched := strings.TrimSpace(entity) != "" && strings.Contains(needle(summary), want)
+		for i := 0; i < len(anchors) && !matched; i++ {
+			matched = needle(anchors[i]) == want
 		}
-		if matched {
-			if !prepareTurnRelationshipNameInList(entity, out) {
-				out = append(out, entity)
-			}
+		if matched && !prepareTurnRelationshipNameInList(entity, out) {
+			out = append(out, entity)
 		}
 	}
 	return out

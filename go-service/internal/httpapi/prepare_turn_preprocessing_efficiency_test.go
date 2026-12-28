@@ -729,7 +729,7 @@ func Test44FiveRoleSearchesKeepPriorAndSurroundingEvidence(t *testing.T) {
 func Test44PreparedRecallKeepsSourceDataAcrossConcurrentQuestions(t *testing.T) {
 	input := preprocessingEfficiencyInput()
 	common := prepareTurnCommonAssemblySources(input)
-	before := map[store.Memory]prepareTurnRecallMemory{}
+	before := map[prepareTurnMemoryKey]prepareTurnRecallMemory{}
 	for key, value := range common.RecallMemories {
 		copyValue := value
 		copyValue.anchors = append([]string{}, value.anchors...)

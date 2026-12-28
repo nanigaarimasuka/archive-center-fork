@@ -227,7 +227,11 @@ func (p *prepareTurnRequestPreparation) primeJoinedLexicalTexts(items []prepareT
 	if p.lexParts == nil {
 		p.lexParts = newPrepareTurnLexicalParts()
 	}
-	texts, runs := []string{}, []*prepareTurnLinkedRun{}
+	count := 0
+	for _, item := range pending {
+		count += len(item.values.own)
+	}
+	texts, runs := make([]string, 0, count), []*prepareTurnLinkedRun{}
 	for _, item := range pending {
 		texts = append(texts, item.values.own...)
 		if run := item.values.linked; run != nil && p.lexParts.byRun[run] == nil && (len(runs) == 0 || runs[len(runs)-1] != run) {
@@ -253,5 +257,8 @@ func (p *prepareTurnRequestPreparation) primeJoinedLexicalTexts(items []prepareT
 }
 
 func prepareTurnStorageOf(text string) prepareTurnTextStorage {
+	if text == "" {
+		return prepareTurnTextStorage{}
+	}
 	return prepareTurnTextStorage{unsafe.StringData(text), len(text)}
 }

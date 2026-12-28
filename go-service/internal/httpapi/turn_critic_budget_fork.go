@@ -353,9 +353,9 @@ func (m *subjectMentions) has(subject string) bool {
 func criticMemorySelectionPreparation(memories []store.Memory) *prepareTurnRequestPreparation {
 	analyzed := make([]prepareTurnRecallMemory, len(memories))
 	prepareTurnParallelFor(len(memories), func(i int) { analyzed[i] = prepareTurnPrepareRecallMemory(memories[i]) })
-	recall := make(map[store.Memory]prepareTurnRecallMemory, len(memories))
+	recall := make(map[prepareTurnMemoryKey]prepareTurnRecallMemory, len(memories))
 	for i, memory := range memories {
-		recall[memory] = analyzed[i]
+		recall[prepareTurnMemoryKeyOf(memory)] = analyzed[i]
 	}
 	return newPrepareTurnRequestPreparation(&prepareTurnAssemblyCommon{RecallMemories: recall})
 }

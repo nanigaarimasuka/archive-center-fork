@@ -97,14 +97,14 @@ type prepareTurnAssemblyCommon struct {
 	Evidence        []store.DirectEvidence
 	BlockedEvidence map[int64]bool
 	KnownNames      []string
-	RecallMemories  map[store.Memory]prepareTurnRecallMemory `json:"-"`
-	ThreadRelations []memoryRelationRecord                   `json:"-"`
-	KGRelations     []memoryRelationRecord                   `json:"-"`
+	RecallMemories  map[prepareTurnMemoryKey]prepareTurnRecallMemory `json:"-"`
+	ThreadRelations []memoryRelationRecord                           `json:"-"`
+	KGRelations     []memoryRelationRecord                           `json:"-"`
 }
 
 func prepareTurnCommonAssemblySources(input prepareTurnAssemblyInput) *prepareTurnAssemblyCommon {
 	defer input.Measurement.start("assembly.source_preparation").end()
-	c := &prepareTurnAssemblyCommon{RecallMemories: map[store.Memory]prepareTurnRecallMemory{}}
+	c := &prepareTurnAssemblyCommon{RecallMemories: map[prepareTurnMemoryKey]prepareTurnRecallMemory{}}
 	c.ThreadRelations = readMemoryRelations(memoryRelationInput{Threads: input.PendingThreads}).Records
 	c.KGRelations = readMemoryRelations(memoryRelationInput{Triples: input.Triples}).Records
 	c.GeneralMemories, c.PublicTrace = projectPrepareTurnGeneralMemories(input.Memories)
@@ -118,7 +118,7 @@ func prepareTurnCommonAssemblySources(input prepareTurnAssemblyInput) *prepareTu
 	recall := make([]prepareTurnRecallMemory, len(c.GeneralMemories))
 	prepareTurnParallelFor(len(recall), func(i int) { recall[i] = prepareTurnPrepareRecallMemory(c.GeneralMemories[i]) })
 	for i, memory := range c.GeneralMemories {
-		c.RecallMemories[memory] = recall[i]
+		c.RecallMemories[prepareTurnMemoryKeyOf(memory)] = recall[i]
 		c.KnownNames = append(c.KnownNames, prepareTurnMemoryCharacterAnchors(memory)...)
 	}
 	c.KnownNames = append(c.KnownNames, prepareTurnCanonicalKnownCharacterNames(input.CanonicalLayers)...)
@@ -680,8 +680,9 @@ func buildPrepareTurnAssembly(input prepareTurnAssemblyInput, assembleDelivery b
 				sceneScoped := scope == "location" || scope == "region" || scope == "area" || scope == "place"
 				relevant := persistent || (wr.ID > 0 && hydratedWorldRuleIDs[wr.ID])
 				currentEntityBindings := 0
+				descNeedle := normalizePrepareTurnEntityNeedle(desc)
 				for _, entityName := range entityScope.Scene {
-					if prepareTurnRecallContainsAnchor(desc, entityName) {
+					if strings.TrimSpace(entityName) != "" && strings.Contains(descNeedle, preparation.entityNeedle(entityName)) {
 						currentEntityBindings++
 					}
 				}
