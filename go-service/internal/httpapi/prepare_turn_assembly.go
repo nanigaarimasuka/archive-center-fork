@@ -176,13 +176,6 @@ func buildPrepareTurnInjectionAssemblyWithBudget(input prepareTurnAssemblyInput)
 	return buildPrepareTurnAssembly(input, true)
 }
 
-// Supplemental searches consume the same source candidates, without producing
-// an unused final delivery plan, display blocks or final-delivery diagnostics.
-func buildPrepareTurnSupplementCandidates(input prepareTurnAssemblyInput) ([]prepareTurnPriorityMemoryCandidate, []prepareTurnPriorityTurnSummaryCandidate) {
-	out := buildPrepareTurnAssembly(input, false)
-	return multiAgentCandidatePool(&out)
-}
-
 func buildPrepareTurnAssembly(input prepareTurnAssemblyInput, assembleDelivery bool) prepareTurnInjectionAssembly {
 	run := &prepareTurnAssembly{input: input}
 	defer run.input.Measurement.start("assembly.initial_candidates").end()

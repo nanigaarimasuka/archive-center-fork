@@ -619,16 +619,6 @@ func cloneSessionMigrationSemanticReferences(in []SessionMigrationSemanticRefere
 	return out
 }
 
-func SessionMigrationExecutionPlans() []SessionMigrationExecutionPlan {
-	out := make([]SessionMigrationExecutionPlan, 0, len(sessionMigrationManifestV1))
-	for _, entry := range sessionMigrationManifestV1 {
-		if plan, ok := SessionMigrationExecutionPlanFor(entry.Table); ok {
-			out = append(out, plan)
-		}
-	}
-	return out
-}
-
 func sessionMigrationExecutionPlanError(entry SessionMigrationManifestEntry) error {
 	plan, ok := sessionMigrationExecutionPlansV1[entry.Table]
 	if !ok {
@@ -717,15 +707,6 @@ func SessionMigrationManifest() []SessionMigrationManifestEntry {
 		related := make([]SessionMigrationRelatedSessionColumn, len(out[index].RelatedSessionColumns))
 		copy(related, out[index].RelatedSessionColumns)
 		out[index].RelatedSessionColumns = related
-	}
-	return out
-}
-
-func SessionMigrationMetadataExclusions() []SessionMigrationMetadataExclusion {
-	out := make([]SessionMigrationMetadataExclusion, len(sessionMigrationMetadataExclusionsV1))
-	for index, entry := range sessionMigrationMetadataExclusionsV1 {
-		out[index] = entry
-		out[index].SessionColumns = append([]string(nil), entry.SessionColumns...)
 	}
 	return out
 }

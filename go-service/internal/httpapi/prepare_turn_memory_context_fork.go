@@ -480,16 +480,6 @@ func (l *prepareTurnMemoryReadingLayout) isCurrentPart(shared prepareTurnMemoryP
 	return found
 }
 
-// prepareTurnMemoryCandidateRowWithPlain takes the row's plain line, "- "
-// followed by the rendered text, when the caller already has it.
-func prepareTurnMemoryCandidateRowWithPlain(c prepareTurnPriorityMemoryCandidate, order int, ref, plain string) prepareTurnMemoryReadingRow {
-	var parts []*prepareTurnMemoryFormPart
-	if c.Minimum != nil {
-		parts = prepareTurnMemoryDeliveryParts(c.Minimum.Parts)
-	}
-	return prepareTurnMemoryCandidateRowWithParts(c, order, ref, plain, parts)
-}
-
 // prepareTurnMemoryCandidateRowWithParts takes the delivery parts of
 // c.Minimum, which the row only reads.
 // prepareTurnMemoryPartsDistinct reports whether no two parts have the same

@@ -430,12 +430,6 @@ func prepareTurnTokensLikeSubjects(sourceTerms [][]string, states []prepareTurnP
 	return kept
 }
 
-// matchingTokens returns the ids of tokens that name subject. Candidates come
-// from the indexes; each is confirmed with the original predicate.
-func (index *prepareTurnStateMentionIndex) matchingTokens(subject string) []int {
-	return index.matchingTokensFor(subject, newPrepareTurnSubjectKeys(subject))
-}
-
 // prepareTurnSubjectKeys are the index keys matchingTokens derives from a
 // subject; a subject matched against many indexes derives them once.
 type prepareTurnSubjectKeys struct {

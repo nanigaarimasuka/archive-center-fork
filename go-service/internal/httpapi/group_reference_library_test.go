@@ -219,21 +219,6 @@ func (f *referenceLibraryHTTPStore) ListReferenceTimelineNodes(_ context.Context
 	return out, nil
 }
 
-func (f *referenceLibraryHTTPStore) NormalizeReferenceTimelineOrder(_ context.Context, workID, continuityID string) (int, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	indexes := []int{}
-	for i := range f.timeline {
-		if f.timeline[i].WorkID == workID && f.timeline[i].ContinuityID == continuityID && f.timeline[i].ReviewStatus == "approved" {
-			indexes = append(indexes, i)
-		}
-	}
-	for order, index := range indexes {
-		f.timeline[index].Ordinal = int64((order + 1) * 10)
-	}
-	return len(indexes), nil
-}
-
 func (f *referenceLibraryHTTPStore) ApplyReferenceTimelineOrder(_ context.Context, workID, continuityID string, orderedIDs []string) (int, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

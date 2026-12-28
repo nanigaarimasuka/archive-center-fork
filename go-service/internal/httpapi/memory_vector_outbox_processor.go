@@ -36,32 +36,6 @@ type memoryVectorPreparationFailure struct {
 	Failure   string
 }
 
-// processMemoryVectorOutboxOnce is the production MariaDB-to-vector
-// orchestrator. MariaDB completion is authoritative: a provider success is
-// compensated or left behind a queued delete if the source fence changes
-// before commit.
-func (s *Server) processMemoryVectorOutboxOnce(
-	ctx context.Context,
-	leaseOwner string,
-	now time.Time,
-	leaseDuration time.Duration,
-) (memoryVectorProcessResult, error) {
-	results, err := s.processMemoryVectorOutboxGroup(ctx, leaseOwner, now, leaseDuration)
-	if len(results) == 0 {
-		return memoryVectorProcessResult{}, err
-	}
-	return results[0], err
-}
-
-func (s *Server) processMemoryVectorOutboxGroup(
-	ctx context.Context,
-	leaseOwner string,
-	now time.Time,
-	leaseDuration time.Duration,
-) ([]memoryVectorProcessResult, error) {
-	return s.processMemoryVectorOutboxGroupPreferred(ctx, leaseOwner, now, leaseDuration, "")
-}
-
 func (s *Server) processMemoryVectorOutboxGroupPreferred(
 	ctx context.Context,
 	leaseOwner string,
@@ -536,45 +510,6 @@ func verifyMemoryVectorUpsertReadback(item *store.MemoryVectorOutboxItem, expect
 	return nil
 }
 
-func (s *Server) processMemoryVectorOutboxBatch(
-	ctx context.Context,
-	leaseOwner string,
-	now time.Time,
-	leaseDuration time.Duration,
-	limit int,
-) []memoryVectorProcessResult {
-	capacity := limit
-	if capacity < 0 {
-		capacity = 0
-	}
-	results := make([]memoryVectorProcessResult, 0, capacity)
-	seen := map[int64]struct{}{}
-	for limit <= 0 || len(results) < limit {
-		groupResults, err := s.processMemoryVectorOutboxGroup(ctx, leaseOwner, time.Now().UTC(), leaseDuration)
-		if err != nil || len(groupResults) == 0 {
-			break
-		}
-		appended := 0
-		for _, result := range groupResults {
-			if !result.Processed {
-				continue
-			}
-			if result.OutboxID > 0 {
-				if _, duplicate := seen[result.OutboxID]; duplicate {
-					continue
-				}
-				seen[result.OutboxID] = struct{}{}
-			}
-			results = append(results, result)
-			appended++
-		}
-		if appended == 0 {
-			break
-		}
-	}
-	return results
-}
-
 func (s *Server) retryMemoryVectorOperation(
 	ctx context.Context,
 	outbox store.MemoryVectorOutboxStore,
@@ -670,15 +605,4 @@ func (s *Server) failMemoryVectorOperationPermanently(
 		return err
 	}
 	return nil
-}
-
-func materializedMemoryVectorDocumentJSON(document vector.VectorDocument) (string, error) {
-	if strings.TrimSpace(document.ID) == "" || strings.TrimSpace(document.ChatSessionID) == "" {
-		return "", fmt.Errorf("materialized vector identity is required")
-	}
-	if len(document.Embedding) == 0 {
-		return "", fmt.Errorf("materialized vector embedding is required")
-	}
-	encoded, err := json.Marshal(document)
-	return string(encoded), err
 }

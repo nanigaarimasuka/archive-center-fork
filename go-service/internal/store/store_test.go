@@ -878,46 +878,6 @@ func TestMariaDBStoreListAuditLogsZeroLimitReadsAllRows(t *testing.T) {
 	}
 }
 
-func TestMariaDBStoreSaveSupersessionResolutionWritesAuditAndEvidenceState(t *testing.T) {
-	db, mock, err := sqlmock.New()
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-
-	m := &mariadbStore{db: db}
-	mock.ExpectBegin()
-	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO audit_logs")).
-		WithArgs(sqlmock.AnyArg(), "supersession_resolution", "sess-1", "direct_evidence", int64(21), sqlmock.AnyArg(), sqlmock.AnyArg(), "manual_ui").
-		WillReturnResult(sqlmock.NewResult(61, 1))
-	mock.ExpectExec("UPDATE direct_evidence_records").
-		WithArgs("superseded_archive", "superseded", "supersede_by_resolution", int64(22), int64(21), "sess-1").
-		WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectCommit()
-
-	record, err := m.SaveSupersessionResolution(context.Background(), &SupersessionResolutionDecision{
-		ChatSessionID:   "sess-1",
-		TargetType:      "direct_evidence",
-		TargetID:        21,
-		SourceTurn:      9,
-		ResolutionClass: "supersede",
-		NewTargetType:   "direct_evidence",
-		NewTargetID:     22,
-		RelationshipKey: "alice_trust_bob",
-		Reason:          "newer verified evidence wins",
-		Operator:        "manual_ui",
-	})
-	if err != nil {
-		t.Fatalf("SaveSupersessionResolution failed: %v", err)
-	}
-	if record.ID != 61 || record.ResolutionClass != "supersede" || !strings.Contains(record.DetailsJSON, SupersessionResolutionContractVersion) {
-		t.Fatalf("unexpected record: %+v", record)
-	}
-	if err := mock.ExpectationsWereMet(); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestMariaDBStoreListCriticFeedbackQueriesRows(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	if err != nil {

@@ -12,10 +12,6 @@ import (
 	"github.com/risulongmemory/archive-center-go/internal/store"
 )
 
-func prepareTurnMemoryLaneLines(selection prepareTurnMemoryLaneSelection, languageContext map[string]any, canonicalMemories []store.Memory, perspectiveContextArg ...map[string]any) ([]string, map[string]any) {
-	return prepareTurnMemoryLaneLinesPrepared(selection, languageContext, canonicalMemories, nil, perspectiveContextArg...)
-}
-
 func prepareTurnMemoryLaneLinesPrepared(selection prepareTurnMemoryLaneSelection, languageContext map[string]any, canonicalMemories []store.Memory, prepared *prepareTurnRequestPreparation, perspectiveContextArg ...map[string]any) ([]string, map[string]any) {
 	lines := []string{}
 	trace := newPrepareTurnMemoryLanguageTrace(languageContext)
@@ -168,10 +164,6 @@ type prepareTurnProtectedDeliveryGroup struct {
 	ProtectedItems  []any
 	ProtectionField string
 	Disclosure      *store.Memory
-}
-
-func buildPrepareTurnProtectedDeliveryGroups(selection prepareTurnMemoryLaneSelection, canonicalMemories ...store.Memory) (map[string][]prepareTurnProtectedDeliveryGroup, map[string]bool) {
-	return buildPrepareTurnProtectedDeliveryGroupsPrepared(selection, nil, canonicalMemories...)
 }
 
 func buildPrepareTurnProtectedDeliveryGroupsPrepared(selection prepareTurnMemoryLaneSelection, prepared *prepareTurnRequestPreparation, canonicalMemories ...store.Memory) (map[string][]prepareTurnProtectedDeliveryGroup, map[string]bool) {

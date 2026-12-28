@@ -267,10 +267,6 @@ func (m *mariadbStore) ListReferenceContinuities(ctx context.Context, workID str
 	return items, rows.Err()
 }
 
-func (m *mariadbStore) DeleteReferenceContinuity(ctx context.Context, continuityID string) error {
-	return m.deleteReferenceRow(ctx, "reference_continuities", "continuity_id", continuityID)
-}
-
 func (m *mariadbStore) SaveReferenceDocument(ctx context.Context, item *ReferenceDocument) error {
 	if item == nil || referenceRequired(item.DocumentID, item.WorkID, item.ContinuityID, item.ContentHash) != nil {
 		return ErrInvalidReference
@@ -396,34 +392,6 @@ func (m *mariadbStore) ListReferenceDocuments(ctx context.Context, workID, conti
 	return items, rows.Err()
 }
 
-func (m *mariadbStore) DeleteReferenceDocument(ctx context.Context, documentID string) error {
-	return m.deleteReferenceRow(ctx, "reference_documents", "document_id", documentID)
-}
-
-func (m *mariadbStore) deleteReferenceRow(ctx context.Context, table, key, value string) error {
-	if referenceRequired(value) != nil {
-		return ErrInvalidReference
-	}
-	if err := m.ensureDB(); err != nil {
-		return err
-	}
-	allowed := map[string]string{
-		"reference_continuities":   "continuity_id",
-		"reference_documents":      "document_id",
-		"reference_timeline_nodes": "node_id",
-		"reference_entities":       "entity_id",
-		"reference_claims":         "claim_id",
-	}
-	if allowed[table] != key {
-		return ErrInvalidReference
-	}
-	result, err := m.db.ExecContext(ctx, "DELETE FROM "+table+" WHERE "+key+" = ?", strings.TrimSpace(value))
-	if err != nil {
-		return referenceStoreError(err)
-	}
-	return referenceRowsChanged(result)
-}
-
 func (m *mariadbStore) UpsertReferenceTimelineNode(ctx context.Context, item *ReferenceTimelineNode) error {
 	if item == nil || referenceRequired(item.NodeID, item.WorkID, item.ContinuityID, item.NodeKey, item.Label) != nil {
 		return ErrInvalidReference
@@ -507,59 +475,6 @@ func (m *mariadbStore) ListReferenceTimelineNodes(ctx context.Context, workID, c
 		items = append(items, item)
 	}
 	return items, rows.Err()
-}
-
-func (m *mariadbStore) DeleteReferenceTimelineNode(ctx context.Context, nodeID string) error {
-	return m.deleteReferenceRow(ctx, "reference_timeline_nodes", "node_id", nodeID)
-}
-
-func (m *mariadbStore) NormalizeReferenceTimelineOrder(ctx context.Context, workID, continuityID string) (int, error) {
-	if referenceRequired(workID, continuityID) != nil {
-		return 0, ErrInvalidReference
-	}
-	if err := m.ensureDB(); err != nil {
-		return 0, err
-	}
-	rows, err := m.db.QueryContext(ctx, `
-		SELECT node_id FROM reference_timeline_nodes
-		WHERE work_id = ? AND continuity_id = ? AND review_status = 'approved'
-		ORDER BY ordinal_value, branch_key, node_key, node_id
-	`, strings.TrimSpace(workID), strings.TrimSpace(continuityID))
-	if err != nil {
-		return 0, err
-	}
-	ids := []string{}
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			rows.Close()
-			return 0, err
-		}
-		ids = append(ids, id)
-	}
-	if err := rows.Close(); err != nil {
-		return 0, err
-	}
-	if len(ids) == 0 {
-		return 0, nil
-	}
-	tx, err := m.db.BeginTx(ctx, nil)
-	if err != nil {
-		return 0, err
-	}
-	defer tx.Rollback()
-	for i, id := range ids {
-		if _, err := tx.ExecContext(ctx, `
-			UPDATE reference_timeline_nodes SET ordinal_value = ?
-			WHERE work_id = ? AND continuity_id = ? AND node_id = ?
-		`, int64((i+1)*10), strings.TrimSpace(workID), strings.TrimSpace(continuityID), id); err != nil {
-			return 0, referenceStoreError(err)
-		}
-	}
-	if err := tx.Commit(); err != nil {
-		return 0, err
-	}
-	return len(ids), nil
 }
 
 func (m *mariadbStore) ApplyReferenceTimelineOrder(ctx context.Context, workID, continuityID string, orderedIDs []string) (int, error) {
@@ -754,10 +669,6 @@ func (m *mariadbStore) ListReferenceEntityAliases(ctx context.Context, entityID 
 	return items, rows.Err()
 }
 
-func (m *mariadbStore) DeleteReferenceEntity(ctx context.Context, entityID string) error {
-	return m.deleteReferenceRow(ctx, "reference_entities", "entity_id", entityID)
-}
-
 func (m *mariadbStore) UpsertReferenceClaim(ctx context.Context, item *ReferenceClaim) error {
 	if item == nil || referenceRequired(item.ClaimID, item.WorkID, item.ContinuityID, item.DocumentID, item.ClaimType, item.ClaimText) != nil {
 		return ErrInvalidReference
@@ -905,10 +816,6 @@ func (m *mariadbStore) ReplaceReferenceClaimKnowers(ctx context.Context, claimID
 		}
 	}
 	return tx.Commit()
-}
-
-func (m *mariadbStore) DeleteReferenceClaim(ctx context.Context, claimID string) error {
-	return m.deleteReferenceRow(ctx, "reference_claims", "claim_id", claimID)
 }
 
 func (m *mariadbStore) UpdateReferenceCandidateReview(ctx context.Context, workID, kind, id, status, source, reason string) error {

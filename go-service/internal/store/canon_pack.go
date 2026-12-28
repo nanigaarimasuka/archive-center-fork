@@ -125,6 +125,4 @@ type CanonPackStore interface {
 type CanonRegistryStore interface {
 	SearchCanonRegistry(context.Context, string, int) ([]CanonRegistryItem, error)
 	GetCanonPackDiagnostics(context.Context, string) (*CanonPackDiagnostics, error)
-	CreateCanonOverlay(context.Context, CanonOverlayInput) (*CanonOverlayRule, error)
-	ListCanonOverlays(context.Context, string, string) ([]CanonOverlayRule, error)
 }

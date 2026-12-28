@@ -56,13 +56,6 @@ func prepareTurnMeaningToken(parts []string) string {
 	return prepareTurnMeaningTokenPrefix + string(sums[:])
 }
 
-// newPrepareTurnMeaning returns the meaning of parts joined by "\n", shared
-// with any live meaning of the same text. The caller keeps it alive for as
-// long as its token may be read (a form holds it).
-func newPrepareTurnMeaning(parts []string) *prepareTurnMeaning {
-	return newPrepareTurnReadingMeaning(prepareTurnReadingValues{own: parts})
-}
-
 // newPrepareTurnReadingMeaning is newPrepareTurnMeaning for a reading's values.
 // A linked run is hashed as its digest: the same text without the run would
 // get another token, which only repeats its analysis.

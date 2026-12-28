@@ -30,10 +30,6 @@ func (r *rollbackRecordingStore) SaveArcSummary(context.Context, string, *store.
 	return nil
 }
 
-func (r *rollbackRecordingStore) GetLatestArcSummary(context.Context, string) (*store.ArcSummary, error) {
-	return nil, store.ErrNotFound
-}
-
 func (r *rollbackRecordingStore) ListArcSummaries(context.Context, string, string, int) ([]store.ArcSummary, error) {
 	return r.arcSummaries, nil
 }
@@ -44,10 +40,6 @@ func (r *rollbackRecordingStore) SearchArcSummaries(context.Context, string, str
 
 func (r *rollbackRecordingStore) SaveSagaDigest(context.Context, string, *store.SagaDigest) error {
 	return nil
-}
-
-func (r *rollbackRecordingStore) GetLatestSagaDigest(context.Context, string) (*store.SagaDigest, error) {
-	return nil, store.ErrNotFound
 }
 
 func (r *rollbackRecordingStore) ListSagaDigests(context.Context, string, int) ([]store.SagaDigest, error) {

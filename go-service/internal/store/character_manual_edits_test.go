@@ -4,9 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/DATA-DOG/go-sqlmock"
 	"strings"
 	"testing"
+
+	"github.com/DATA-DOG/go-sqlmock"
 )
 
 func expectNoCharacterManualEdits(mock sqlmock.Sqlmock, sid, name string) {

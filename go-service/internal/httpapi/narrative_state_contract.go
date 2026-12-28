@@ -1092,13 +1092,6 @@ func buildNarrativeContinuityCorrection(values []store.StatusCurrentValue, rawUs
 	return text, trace
 }
 
-func narrativeCurrentStateSupersedesOpenArtifact(values []store.StatusCurrentValue, sourceTurn int, text string) bool {
-	if strings.TrimSpace(text) == "" {
-		return false
-	}
-	return narrativeClosedGoalsSupersedeArtifact(narrativeClosedGoals(narrativeCurrentStateViews(values)), sourceTurn, text)
-}
-
 func prepareTurnOpenGoalArtifact(raw any) string {
 	payload := mapFromAny(raw)
 	if len(payload) == 0 {

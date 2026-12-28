@@ -378,13 +378,6 @@ func (m *mariadbStore) SaveArcSummary(ctx context.Context, chatSessionID string,
 	return nil
 }
 
-func (m *mariadbStore) GetLatestArcSummary(ctx context.Context, chatSessionID string) (*ArcSummary, error) {
-	if err := m.ensureDB(); err != nil {
-		return nil, err
-	}
-	return m.latestArcSummary(ctx, chatSessionID)
-}
-
 func (m *mariadbStore) ListArcSummaries(ctx context.Context, chatSessionID string, status string, limit int) ([]ArcSummary, error) {
 	items, err := m.SearchArcSummaries(ctx, chatSessionID, "", 0, 0, limit)
 	if err != nil || strings.TrimSpace(status) == "" {
@@ -494,13 +487,6 @@ func (m *mariadbStore) SaveSagaDigest(ctx context.Context, chatSessionID string,
 		item.ID = id
 	}
 	return nil
-}
-
-func (m *mariadbStore) GetLatestSagaDigest(ctx context.Context, chatSessionID string) (*SagaDigest, error) {
-	if err := m.ensureDB(); err != nil {
-		return nil, err
-	}
-	return m.latestSagaDigest(ctx, chatSessionID)
 }
 
 func (m *mariadbStore) ListSagaDigests(ctx context.Context, chatSessionID string, limit int) ([]SagaDigest, error) {

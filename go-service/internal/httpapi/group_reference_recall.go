@@ -111,14 +111,6 @@ func (s *Server) handleSessionReferenceRecallPreview(w http.ResponseWriter, r *h
 	writeJSON(w, http.StatusOK, result)
 }
 
-func (s *Server) buildSessionReferenceRecall(ctx context.Context, sid, query string, limit int, clientMeta map[string]any) referenceRecallResult {
-	return s.buildSessionReferenceRecallWithMessages(ctx, sid, query, limit, clientMeta, nil)
-}
-
-func (s *Server) buildSessionReferenceRecallWithMessages(ctx context.Context, sid, query string, limit int, clientMeta map[string]any, messages []map[string]any) referenceRecallResult {
-	return s.buildSessionReferenceRecallWithSceneContext(ctx, sid, query, limit, clientMeta, messages, referenceCoverageSceneContext{})
-}
-
 func (s *Server) loadReferenceCoverageSceneContext(ctx context.Context, sid string, ruleLimit int) referenceCoverageSceneContext {
 	if s.Store == nil || strings.TrimSpace(sid) == "" {
 		return referenceCoverageSceneContext{}

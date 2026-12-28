@@ -375,13 +375,6 @@ func prepareTurnAttachLifecycleReadings(out *prepareTurnInjectionAssembly, readi
 	}
 }
 
-// Recalled descriptions keep the stored state of the named subject beside them,
-// even when the input describes the subject indirectly. This is reading context:
-// source identity, observation time and the canonical state owner stay unchanged.
-func prepareTurnAttachCurrentStateContext(out *prepareTurnInjectionAssembly, values []store.StatusCurrentValue, clock map[string]any) {
-	prepareTurnAttachCurrentStatePlan(out, newPrepareTurnCurrentStatePlan(values, out.PriorityEntityAliases, clock))
-}
-
 func prepareTurnSourceTemporalContext(base, item map[string]any) map[string]any {
 	var out map[string]any
 	for _, source := range []map[string]any{base, mapFromAny(item["temporal_context"]), item} {
@@ -439,12 +432,6 @@ func prepareTurnAttachCommitmentRelation(fact *prepareTurnPriorityMemoryFact, re
 		return
 	}
 	fact.attachReadingParts(parts...)
-}
-
-// Interpret only source-linked metadata already admitted to this request. The
-// helper neither reads additional records nor rewrites the historical text.
-func prepareTurnAttachTemporalContext(out *prepareTurnInjectionAssembly, clock map[string]any) {
-	prepareTurnAttachTemporalContextWith(out, clock, nil)
 }
 
 func prepareTurnAttachTemporalContextWith(out *prepareTurnInjectionAssembly, clock map[string]any, kept *prepareTurnTemporalParts) {
@@ -984,10 +971,6 @@ func (l *prepareTurnMemoryReadingLayout) texts() []string {
 	}
 	return lines
 }
-func prepareTurnMemoryCandidateRow(c prepareTurnPriorityMemoryCandidate, order int, ref string) prepareTurnMemoryReadingRow {
-	return prepareTurnMemoryCandidateRowWithPlain(c, order, ref, "- "+c.RenderedText)
-}
-
 func prepareTurnMemoryCandidateRowWithParts(c prepareTurnPriorityMemoryCandidate, order int, ref, plain string, parts []*prepareTurnMemoryFormPart) prepareTurnMemoryReadingRow {
 	row := prepareTurnMemoryReadingRow{Order: order, FactID: c.CanonicalFactID, Plain: plain}
 	if c.Minimum != nil {

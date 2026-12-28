@@ -1,12 +1,13 @@
 package httpapi
 
 import (
-	"github.com/maypok86/otter/v2"
-	"github.com/risulongmemory/archive-center-go/internal/store"
 	"math"
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/maypok86/otter/v2"
+	"github.com/risulongmemory/archive-center-go/internal/store"
 )
 
 // The public projection of a memory depends only on its summary and evidence
@@ -56,10 +57,6 @@ func cachedPublicMemoryProjection(summaryJSON, evidence string) (publicMemoryPro
 	}
 	publicMemoryProjectionCache.Set(key, projected)
 	return projected, projected.eligible
-}
-
-func releasePublicMemoryProjectionCache() {
-	publicMemoryProjectionCache.InvalidateAll()
 }
 
 // memorySearchTextOf is memorySearchTextFromMemory(mem)'s text and alias

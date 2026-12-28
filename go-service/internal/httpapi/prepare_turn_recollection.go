@@ -670,10 +670,6 @@ func prepareTurnEntityScopeQuery(rawUserInput string, names ...[]string) string 
 	return strings.TrimSpace(strings.Join(nonEmptyStrings(parts), "\n"))
 }
 
-func prepareTurnDirectEntityMemoryOwners(rawUserInput string, owners []store.ProtagonistEntityMemoryOwner) []store.ProtagonistEntityMemoryOwner {
-	return prepareTurnDirectEntityMemoryOwnersWithAliases(rawUserInput, owners, nil)
-}
-
 func prepareTurnDirectEntityMemoryOwnersWithAliases(rawUserInput string, owners []store.ProtagonistEntityMemoryOwner, identityAliases map[string]any) []store.ProtagonistEntityMemoryOwner {
 	names := make([]string, 0, len(owners))
 	for _, owner := range owners {
@@ -714,10 +710,6 @@ func prepareTurnEntityMentionPosition(rawUserInput, ownerName string, aliases ma
 		}
 	}
 	return best
-}
-
-func filterPrepareTurnEntityRecollections(rawUserInput string, memories []store.Memory, activeStates []store.ActiveState, canonicalLayers []store.CanonicalStateLayer, pendingThreads []store.PendingThread, personaEntries []store.PersonaMemoryEntry, characterPrivateMemories *[]store.ProtagonistEntityMemory, chatLogGroups ...[]store.ChatLog) map[string]any {
-	return filterPrepareTurnEntityRecollectionsWithAliases(rawUserInput, memories, activeStates, canonicalLayers, pendingThreads, personaEntries, characterPrivateMemories, nil, chatLogGroups...)
 }
 
 func filterPrepareTurnEntityRecollectionsWithAliases(rawUserInput string, memories []store.Memory, activeStates []store.ActiveState, canonicalLayers []store.CanonicalStateLayer, pendingThreads []store.PendingThread, personaEntries []store.PersonaMemoryEntry, characterPrivateMemories *[]store.ProtagonistEntityMemory, identityAliases map[string]any, chatLogGroups ...[]store.ChatLog) map[string]any {

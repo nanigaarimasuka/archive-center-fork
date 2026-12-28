@@ -84,10 +84,6 @@ func (e *proxyLocalRequestError) Unwrap() error {
 	return e.Cause
 }
 
-func callProxyProvider(ctx context.Context, req dto.ProxyPluginMainRequest) (map[string]any, int, error) {
-	return callProxyProviderWithPolicy(ctx, req, proxyRequestPolicy{}, nil)
-}
-
 func callProxyProviderWithPolicy(ctx context.Context, req dto.ProxyPluginMainRequest, policy proxyRequestPolicy, retryBudget *llmRetryBudget) (map[string]any, int, error) {
 	result, status, err := callProxyProviderWithBackup(ctx, req, policy, retryBudget)
 	recordLLMOutcome(ctx, req, policy, err)

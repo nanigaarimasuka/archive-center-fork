@@ -184,14 +184,6 @@ func (f *memoryFakeStore) SaveArcSummary(ctx context.Context, chatSessionID stri
 	return nil
 }
 
-func (f *memoryFakeStore) GetLatestArcSummary(ctx context.Context, chatSessionID string) (*store.ArcSummary, error) {
-	if len(f.arcs) == 0 {
-		return nil, store.ErrNotFound
-	}
-	cp := f.arcs[0]
-	return &cp, nil
-}
-
 func (f *memoryFakeStore) ListArcSummaries(ctx context.Context, chatSessionID string, status string, limit int) ([]store.ArcSummary, error) {
 	return f.arcs, nil
 }
@@ -205,14 +197,6 @@ func (f *memoryFakeStore) SaveSagaDigest(ctx context.Context, chatSessionID stri
 		f.sagas = append(f.sagas, *item)
 	}
 	return nil
-}
-
-func (f *memoryFakeStore) GetLatestSagaDigest(ctx context.Context, chatSessionID string) (*store.SagaDigest, error) {
-	if len(f.sagas) == 0 {
-		return nil, store.ErrNotFound
-	}
-	cp := f.sagas[0]
-	return &cp, nil
 }
 
 func (f *memoryFakeStore) ListSagaDigests(ctx context.Context, chatSessionID string, limit int) ([]store.SagaDigest, error) {

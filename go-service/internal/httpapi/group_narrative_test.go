@@ -288,14 +288,6 @@ func (f *narrativeFakeStore) SaveArcSummary(ctx context.Context, chatSessionID s
 	return nil
 }
 
-func (f *narrativeFakeStore) GetLatestArcSummary(ctx context.Context, chatSessionID string) (*store.ArcSummary, error) {
-	items, err := f.SearchArcSummaries(ctx, chatSessionID, "", 0, 0, 1)
-	if err != nil || len(items) == 0 {
-		return nil, err
-	}
-	return &items[0], nil
-}
-
 func (f *narrativeFakeStore) ListArcSummaries(ctx context.Context, chatSessionID string, status string, limit int) ([]store.ArcSummary, error) {
 	items, err := f.SearchArcSummaries(ctx, chatSessionID, "", 0, 0, limit)
 	if err != nil || strings.TrimSpace(status) == "" {
@@ -353,14 +345,6 @@ func (f *narrativeFakeStore) SaveSagaDigest(ctx context.Context, chatSessionID s
 	f.savedSagaDigests = append(f.savedSagaDigests, *item)
 	f.sagaDigests = append(f.sagaDigests, *item)
 	return nil
-}
-
-func (f *narrativeFakeStore) GetLatestSagaDigest(ctx context.Context, chatSessionID string) (*store.SagaDigest, error) {
-	items, err := f.SearchSagaDigests(ctx, chatSessionID, "", 0, 0, 1)
-	if err != nil || len(items) == 0 {
-		return nil, err
-	}
-	return &items[0], nil
 }
 
 func (f *narrativeFakeStore) ListSagaDigests(ctx context.Context, chatSessionID string, limit int) ([]store.SagaDigest, error) {

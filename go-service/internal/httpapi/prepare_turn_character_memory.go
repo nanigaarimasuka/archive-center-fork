@@ -652,20 +652,6 @@ func prepareTurnAppendCharacterMemorySource(out *prepareTurnInjectionAssembly, i
 	}
 }
 
-func prepareTurnCharacterMemoryLines(support map[string]any, class string) []string {
-	lines := []string{}
-	for _, raw := range outputFidelityLineageSlice(support["eligible_items"]) {
-		item := mapFromAny(raw)
-		if extractionStringFromAny(item["class"]) != class {
-			continue
-		}
-		if line := strings.TrimSpace(extractionStringFromAny(item["text"])); line != "" {
-			lines = append(lines, line)
-		}
-	}
-	return lines
-}
-
 func finalizePrepareTurnCharacterMemorySupport(support, plan map[string]any) map[string]any {
 	if len(support) == 0 || extractionStringFromAny(support["status"]) == "fail_closed" {
 		return support

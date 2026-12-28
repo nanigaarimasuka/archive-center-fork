@@ -942,10 +942,6 @@ func prepareTurnMemoryRecallMatcher(query string) func(prepareTurnRecallMemory) 
 	}
 }
 
-func prepareTurnMemoryRecallEvidence(query string, item store.Memory) prepareTurnRecallEvidence {
-	return prepareTurnMemoryRecallMatcher(query)(prepareTurnPrepareRecallMemory(item))
-}
-
 func prepareTurnSupportRecallEligible(query, text string, anchors ...string) bool {
 	return newPrepareTurnSupportText(text).eligible(query, anchors...)
 }
@@ -987,16 +983,6 @@ func prepareTurnRecallPhraseEndings(word string) []string {
 		}
 	}
 	return forms
-}
-
-func prepareTurnSharedRecallPhrase(query, text string) bool {
-	pairs := prepareTurnRecallPhrasePairs(query)
-	for pair := range prepareTurnRecallPhrasePairs(text) {
-		if pairs[pair] {
-			return true
-		}
-	}
-	return false
 }
 
 func prepareTurnDistinctiveRecallOverlapCount(queryTerms []string, text string) int {
@@ -1085,10 +1071,6 @@ func prepareTurnDynamicOverlapRequirement(distinctiveTermCount int) int {
 		return 1
 	}
 	return 1 + int(math.Ceil(math.Log10(float64(distinctiveTermCount))))
-}
-
-func prepareTurnRecallRequiredOverlap(queryTerms []string, candidateText string) int {
-	return prepareTurnRecallRequiredOverlapWith(len(queryTerms), len(prepareTurnDistinctiveRecallTerms(candidateText)))
 }
 
 // prepareTurnRecallRequiredOverlapWith takes the numbers of distinctive terms.
@@ -1342,18 +1324,6 @@ func prepareTurnMemoryEntityMatchesWith(needle func(string) string, summary stri
 		}
 	}
 	return out
-}
-
-func selectPrepareTurnMemoryLanes(memories []store.Memory, query string, topK int) prepareTurnMemoryLaneSelection {
-	return selectPrepareTurnMemoryLanesWithVector(memories, query, topK, nil)
-}
-
-func selectPrepareTurnMemoryLanesWithVector(memories []store.Memory, query string, topK int, vectorShadow map[string]any, directlyReferencedEntityGroups ...[]string) prepareTurnMemoryLaneSelection {
-	return selectPrepareTurnMemoryLanesWithVectorHydrationSource(memories, memories, query, topK, vectorShadow, directlyReferencedEntityGroups...)
-}
-
-func selectPrepareTurnMemoryLanesWithVectorHydrationSource(memories, vectorHydrationMemories []store.Memory, query string, topK int, vectorShadow map[string]any, directlyReferencedEntityGroups ...[]string) prepareTurnMemoryLaneSelection {
-	return selectPrepareTurnMemoryLanesWithPreparedRecall(memories, vectorHydrationMemories, query, topK, vectorShadow, nil, directlyReferencedEntityGroups...)
 }
 
 func selectPrepareTurnMemoryLanesWithPreparedRecall(memories, vectorHydrationMemories []store.Memory, query string, topK int, vectorShadow map[string]any, prepared *prepareTurnRequestPreparation, directlyReferencedEntityGroups ...[]string) prepareTurnMemoryLaneSelection {

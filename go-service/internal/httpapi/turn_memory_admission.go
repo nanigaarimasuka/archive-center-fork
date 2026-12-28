@@ -428,38 +428,6 @@ func (s *Server) commitAcceptedMemoryAdmission(
 	return true, replaceCurrentCriticEvidence(existingEvidence, sid, turnIndex, desiredEvidence), preciseUnits
 }
 
-func memoryAdmissionHasHolderScopedPerspectiveContent(extraction map[string]any) bool {
-	if len(extraction) == 0 {
-		return false
-	}
-	if len(sliceFromAny(extraction["belief_updates"])) > 0 {
-		return true
-	}
-	for _, key := range []string{
-		"relationship_observations",
-		"interaction_boundaries",
-		"habit_observations",
-		"character_profile_observations",
-		"voice_observations",
-		"user_interaction_profile",
-		"rp_character_profile",
-	} {
-		if len(sliceFromAny(extraction[key])) > 0 {
-			return true
-		}
-	}
-	for _, raw := range sliceFromAny(extraction["subjective_entity_memories"]) {
-		item := mapFromAny(raw)
-		if boolFromAny(item["secret_guard"]) ||
-			stringSliceContains(stringsFromAny(item["tags"]), "protected_secret") ||
-			stringSliceContains(stringsFromAny(item["tags"]), "protected_identity") {
-			continue
-		}
-		return true
-	}
-	return false
-}
-
 type memoryPerspectiveEvidenceScope struct {
 	protected map[string]bool
 	// Only source-occurrence decisions that differ from quote containment are
@@ -755,22 +723,6 @@ func replaceCurrentCriticEvidence(
 		}
 	}
 	return out
-}
-
-func memoryAdmissionResultHash(
-	sourceRevision string,
-	extraction map[string]any,
-	derivationVersion string,
-	extractorVersion string,
-	indexVersion string,
-) string {
-	return memoryAdmissionResultHashFromCanonicalJSON(
-		sourceRevision,
-		memoryAdmissionCanonicalResultJSON(extraction),
-		derivationVersion,
-		extractorVersion,
-		indexVersion,
-	)
 }
 
 func memoryAdmissionCanonicalResultJSON(extraction map[string]any) string {

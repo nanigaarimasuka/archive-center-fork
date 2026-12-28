@@ -22,10 +22,6 @@ type adminVectorGaps struct {
 	MissingCount        int
 }
 
-func (g adminVectorGaps) empty() bool {
-	return g.MissingCount == 0 && len(g.OrphanIDs) == 0
-}
-
 func (s *Server) adminVectorGaps(ctx context.Context, sid string) (adminVectorGaps, error) {
 	rows, err := s.sharedVectorCheckRows(ctx, sid)
 	if err != nil || rows == nil {

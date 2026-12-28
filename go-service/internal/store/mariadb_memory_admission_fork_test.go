@@ -2,10 +2,11 @@ package store
 
 import (
 	"context"
-	"github.com/DATA-DOG/go-sqlmock"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/DATA-DOG/go-sqlmock"
 )
 
 func TestAdmissionVectorReplayRecordsOnlyOperationsItQueued(t *testing.T) {

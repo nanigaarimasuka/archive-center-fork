@@ -39,11 +39,6 @@ func newCompleteTurnRequestLedger() *completeTurnRequestLedger {
 	return &completeTurnRequestLedger{entries: map[string]*completeTurnRequestEntry{}}
 }
 
-func (l *completeTurnRequestLedger) begin(key string) (*completeTurnRequestEntry, bool) {
-	entry, owner, _ := l.beginWithFingerprint(key, "")
-	return entry, owner
-}
-
 func (l *completeTurnRequestLedger) beginWithFingerprint(key, fingerprint string) (*completeTurnRequestEntry, bool, bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -61,21 +56,6 @@ func (l *completeTurnRequestLedger) beginWithFingerprint(key, fingerprint string
 	entry := &completeTurnRequestEntry{sequence: l.nextSequence, fingerprint: fingerprint, done: make(chan struct{})}
 	l.entries[key] = entry
 	return entry, true, false
-}
-
-func (l *completeTurnRequestLedger) finish(key string, response completeTurnRecordedResponse) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	entry := l.entries[key]
-	if entry == nil || entry.finished {
-		return
-	}
-	entry.response = response
-	entry.finished = true
-	close(entry.done)
-	if completeTurnRecordedResponseAllowsWholeRequestRetry(response) {
-		delete(l.entries, key)
-	}
 }
 
 func (l *completeTurnRequestLedger) finishIfCurrent(key string, expected *completeTurnRequestEntry, response completeTurnRecordedResponse) {

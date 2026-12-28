@@ -187,14 +187,6 @@ func (s *canonPackLifecycleHTTPStore) GetCanonPackDiagnostics(_ context.Context,
 	return &store.CanonPackDiagnostics{Contract: store.CanonPackDiagnosticsContract, InstallID: installID, Quality: map[string]any{"traceability": "satisfied"}}, nil
 }
 
-func (s *canonPackLifecycleHTTPStore) CreateCanonOverlay(_ context.Context, input store.CanonOverlayInput) (*store.CanonOverlayRule, error) {
-	return &store.CanonOverlayRule{OverlayRuleID: "overlay-1", WorkID: input.WorkID, EditionRowID: input.EditionRowID, Action: input.Action}, nil
-}
-
-func (s *canonPackLifecycleHTTPStore) ListCanonOverlays(_ context.Context, workID, editionRowID string) ([]store.CanonOverlayRule, error) {
-	return []store.CanonOverlayRule{{OverlayRuleID: "overlay-1", WorkID: workID, EditionRowID: editionRowID}}, nil
-}
-
 func (s *canonPackLifecycleHTTPStore) SaveSourceDiscoveryJob(_ context.Context, _ store.SourceDiscoveryInput, state string, result, coverage map[string]any) (*store.SourceDiscoveryJob, error) {
 	return &store.SourceDiscoveryJob{Contract: store.SourceDiscoveryContract, JobID: "job-1", State: state, Result: result, CoverageReport: coverage}, nil
 }

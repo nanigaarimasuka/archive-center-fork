@@ -104,14 +104,6 @@ func (f *adminEpisodeBackfillStore) SaveArcSummary(ctx context.Context, sid stri
 	return nil
 }
 
-func (f *adminEpisodeBackfillStore) GetLatestArcSummary(ctx context.Context, sid string) (*store.ArcSummary, error) {
-	items, _ := f.ListArcSummaries(ctx, sid, "", 1)
-	if len(items) == 0 {
-		return nil, store.ErrNotFound
-	}
-	return &items[0], nil
-}
-
 func (f *adminEpisodeBackfillStore) ListArcSummaries(ctx context.Context, sid string, status string, limit int) ([]store.ArcSummary, error) {
 	return f.SearchArcSummaries(ctx, sid, status, 0, 0, limit)
 }
@@ -152,14 +144,6 @@ func (f *adminEpisodeBackfillStore) SaveSagaDigest(ctx context.Context, sid stri
 	}
 	f.savedSagas = append(f.savedSagas, cp)
 	return nil
-}
-
-func (f *adminEpisodeBackfillStore) GetLatestSagaDigest(ctx context.Context, sid string) (*store.SagaDigest, error) {
-	items, _ := f.ListSagaDigests(ctx, sid, 1)
-	if len(items) == 0 {
-		return nil, store.ErrNotFound
-	}
-	return &items[0], nil
 }
 
 func (f *adminEpisodeBackfillStore) ListSagaDigests(ctx context.Context, sid string, limit int) ([]store.SagaDigest, error) {

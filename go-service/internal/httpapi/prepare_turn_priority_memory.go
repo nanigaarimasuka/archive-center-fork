@@ -1030,23 +1030,6 @@ func prepareTurnPrioritySemanticFactFromPreciseUnit(unit store.PreciseMemoryUnit
 	}, true
 }
 
-func prepareTurnPrioritySemanticFactsFromAny(value any) []prepareTurnPrioritySemanticFact {
-	switch typed := value.(type) {
-	case []prepareTurnPrioritySemanticFact:
-		return append([]prepareTurnPrioritySemanticFact(nil), typed...)
-	case []*prepareTurnPrioritySemanticFact:
-		out := make([]prepareTurnPrioritySemanticFact, 0, len(typed))
-		for _, item := range typed {
-			if item != nil {
-				out = append(out, *item)
-			}
-		}
-		return out
-	default:
-		return nil
-	}
-}
-
 func prepareTurnPriorityFactsFromMemory(item store.Memory) ([]prepareTurnPriorityMemoryFact, string) {
 	parsed := parseJSONMapShared(item.SummaryJSON)
 	temporal := mapFromAny(parsed["temporal_context"])
@@ -1236,10 +1219,6 @@ func prepareTurnPriorityNormalizeScore(value float64) float64 {
 	return value
 }
 
-func prepareTurnPriorityRelevance(query, text string) float64 {
-	return prepareTurnPriorityRelevanceScorer(nil, query)(text)
-}
-
 func prepareTurnPriorityQuerySetFromAny(value any) []string {
 	queries := []string{}
 	if values, ok := value.([]string); ok {
@@ -1259,10 +1238,6 @@ func prepareTurnPriorityQuerySetFromAny(value any) []string {
 	return queries
 }
 
-func prepareTurnPriorityQuerySetRelevance(queries []string, fallbackQuery, text string) float64 {
-	return prepareTurnPriorityRelevanceScorer(queries, fallbackQuery)(text)
-}
-
 type prepareTurnPriorityLexicalTerm struct {
 	value, shorter string
 	nonASCII       bool
@@ -1275,24 +1250,6 @@ type prepareTurnPriorityLexicalText struct {
 	// terms of the parts, by lexicon id, and its needle is theirs in order.
 	parts   []*prepareTurnLexicalPart
 	lexicon *prepareTurnLexicon
-}
-
-// termList is the terms in order, whether held or named by parts.
-func (t prepareTurnPriorityLexicalText) termList() []prepareTurnPriorityLexicalTerm {
-	if t.parts == nil {
-		return t.terms
-	}
-	out := []prepareTurnPriorityLexicalTerm{}
-	seen := map[int32]bool{}
-	for _, part := range t.parts {
-		for _, id := range part.termIDs {
-			if !seen[id] {
-				seen[id] = true
-				out = append(out, t.lexicon.terms[id])
-			}
-		}
-	}
-	return out
 }
 
 // Source text analysis is independent of the question. Request preparation can
@@ -1642,38 +1599,6 @@ func prepareTurnAuthorityRelevanceScorer(query string) func(string) float64 {
 	}
 }
 
-func prepareTurnPriorityOverlapCount(queryTerms []string, text string) int {
-	textTerms := prepareTurnRecallTerms(text)
-	overlap := 0
-	for _, queryTerm := range queryTerms {
-		matched := false
-		for _, textTerm := range textTerms {
-			if queryTerm == textTerm || prepareTurnPriorityInflectedNonASCIIMatch(queryTerm, textTerm) {
-				matched = true
-				break
-			}
-		}
-		if matched {
-			overlap++
-		}
-	}
-	return overlap
-}
-
-func prepareTurnPriorityInflectedNonASCIIOverlapCount(queryTerms []string, text string) int {
-	textTerms := prepareTurnRecallTerms(text)
-	overlap := 0
-	for _, queryTerm := range queryTerms {
-		for _, textTerm := range textTerms {
-			if prepareTurnPriorityInflectedNonASCIIMatch(queryTerm, textTerm) {
-				overlap++
-				break
-			}
-		}
-	}
-	return overlap
-}
-
 func prepareTurnPriorityInflectedNonASCIIMatch(left, right string) bool {
 	leftRunes := []rune(strings.TrimSpace(left))
 	rightRunes := []rune(strings.TrimSpace(right))
@@ -1709,22 +1634,6 @@ func prepareTurnPriorityTurnDistanceRecency(sourceTurn, currentTurn int) float64
 	distance := maxInt(currentTurn-sourceTurn, 0)
 	decayed := math.Pow(0.5, float64(distance)/prepareTurnPriorityRecencyHalfLifeTurns)
 	return prepareTurnPriorityRounded(prepareTurnPriorityRecencyFloor + (1-prepareTurnPriorityRecencyFloor)*decayed)
-}
-
-func prepareTurnPrioritySurfaceMatches(query, surface string) bool {
-	query = strings.TrimSpace(query)
-	surface = strings.TrimSpace(surface)
-	if query == "" || surface == "" {
-		return false
-	}
-	if prepareTurnRecallContainsAnchor(query, surface) || prepareTurnRecallContainsAnchor(surface, query) {
-		return true
-	}
-	terms := prepareTurnDistinctiveRecallTerms(surface)
-	if len(terms) == 0 {
-		terms = prepareTurnRecallTerms(surface)
-	}
-	return prepareTurnPriorityOverlapCount(terms, query) > 0
 }
 
 // matches reports prepareTurnPrioritySurfaceMatches(query, surface) for the

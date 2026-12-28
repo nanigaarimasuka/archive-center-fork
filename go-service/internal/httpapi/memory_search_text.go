@@ -551,16 +551,6 @@ func applyLanguageMemoryWriteContract(extraction map[string]any, languageContext
 	return extraction
 }
 
-func completeTurnMemorySearchText(summary string, extraction map[string]any, content string) memorySearchTextBuild {
-	if summary == "" {
-		summary = memorySummaryFromParsed(extraction)
-	}
-	evidence := memorySearchEvidenceFromExtraction(extraction, content)
-	aliases := memorySearchAliasesFromExtraction(extraction)
-	languageContext := completeTurnLanguageContextFromExtraction(extraction)
-	return buildMemorySearchText(summary, evidence, aliases, languageContext)
-}
-
 func memorySearchTextFromMemory(mem store.Memory) memorySearchTextBuild {
 	return buildPublicMemoryProjection(parseJSONMapShared(mem.SummaryJSON), mem.Evidence).SearchText
 }
@@ -612,36 +602,6 @@ func appendMemorySearchTextPart(parts *[]string, seen map[string]bool, label str
 	}
 	seen[key] = true
 	*parts = append(*parts, fmt.Sprintf("[%s]\n%s", label, text))
-}
-
-func memorySearchEvidenceFromExtraction(extraction map[string]any, content string) []string {
-	out := []string{}
-	for _, excerpt := range memorySearchStringValues(extraction["evidence_excerpts"]) {
-		if clean := groundedMemorySearchEvidence(excerpt, content); clean != "" {
-			out = appendUniqueMemorySearchText(out, clean)
-		}
-	}
-	return out
-}
-
-func groundedMemorySearchEvidence(excerpt string, content string) string {
-	text := strings.TrimSpace(excerpt)
-	if text == "" {
-		return ""
-	}
-	turn := strings.TrimSpace(content)
-	if turn == "" {
-		return text
-	}
-	compactText := strings.Join(strings.Fields(text), " ")
-	compactTurn := strings.Join(strings.Fields(turn), " ")
-	if compactText == "" || compactText == compactTurn {
-		return ""
-	}
-	if !strings.Contains(turn, text) && !strings.Contains(compactTurn, compactText) {
-		return ""
-	}
-	return text
 }
 
 func memorySearchAliasesFromExtraction(extraction map[string]any) []string {

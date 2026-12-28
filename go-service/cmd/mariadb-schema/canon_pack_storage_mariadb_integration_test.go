@@ -428,16 +428,7 @@ func verifyCanonPackInstallLifecycle(t *testing.T, ctx context.Context, dsn stri
 	if _, err := packStore.SetCanonPackLifecycle(ctx, installed.InstallID, "rollback"); err != nil {
 		t.Fatal(err)
 	}
-	claims = assertApprovedClaimCount(1)
-	overlay, err := registryStore.CreateCanonOverlay(ctx, archiveStore.CanonOverlayInput{
-		WorkID: installed.WorkID, EditionRowID: installed.EditionRowID,
-		TargetKind: "claim", TargetID: claims[0].ClaimID, Action: "suppress_for_retrieval",
-		Reason: "local fixture suppression",
-	})
-	if err != nil || overlay.TargetLogicalFactID == "" {
-		t.Fatalf("overlay=%#v err=%v", overlay, err)
-	}
-	assertApprovedClaimCount(0)
+	assertApprovedClaimCount(1)
 	if _, err := packStore.SetCanonPackLifecycle(ctx, installed.InstallID, "remove"); err != nil {
 		t.Fatal(err)
 	}

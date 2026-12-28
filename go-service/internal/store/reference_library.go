@@ -231,31 +231,25 @@ type ReferenceLibraryStore interface {
 
 	UpsertReferenceContinuity(context.Context, *ReferenceContinuity) error
 	ListReferenceContinuities(context.Context, string) ([]ReferenceContinuity, error)
-	DeleteReferenceContinuity(context.Context, string) error
 
 	SaveReferenceDocument(context.Context, *ReferenceDocument) error
 	UpdateReferenceDocumentSource(context.Context, *ReferenceDocument) error
 	GetReferenceDocument(context.Context, string) (*ReferenceDocument, error)
 	ListReferenceDocuments(context.Context, string, string, string) ([]ReferenceDocument, error)
 	UpdateReferenceDocumentStatus(context.Context, string, string) error
-	DeleteReferenceDocument(context.Context, string) error
 
 	UpsertReferenceTimelineNode(context.Context, *ReferenceTimelineNode) error
 	ListReferenceTimelineNodes(context.Context, string, string, string) ([]ReferenceTimelineNode, error)
-	DeleteReferenceTimelineNode(context.Context, string) error
-	NormalizeReferenceTimelineOrder(context.Context, string, string) (int, error)
 	ApplyReferenceTimelineOrder(context.Context, string, string, []string) (int, error)
 
 	UpsertReferenceEntity(context.Context, *ReferenceEntity) error
 	ListReferenceEntities(context.Context, string, string, string) ([]ReferenceEntity, error)
 	UpsertReferenceEntityAlias(context.Context, *ReferenceEntityAlias) error
 	ListReferenceEntityAliases(context.Context, string) ([]ReferenceEntityAlias, error)
-	DeleteReferenceEntity(context.Context, string) error
 
 	UpsertReferenceClaim(context.Context, *ReferenceClaim) error
 	ListReferenceClaims(context.Context, string, string, string, string) ([]ReferenceClaim, error)
 	ReplaceReferenceClaimKnowers(context.Context, string, []string) error
-	DeleteReferenceClaim(context.Context, string) error
 	UpdateReferenceCandidateReview(context.Context, string, string, string, string, string, string) error
 	UpdateReferenceLibraryItem(context.Context, *ReferenceLibraryItemUpdate) error
 

@@ -1014,10 +1014,6 @@ func admitSourceDiscoveryCandidates(ctx context.Context, ref store.ReferenceLibr
 	return persistSourceDiscoveryCandidates(ctx, ref, jobID, workID, continuityID, candidates, true, nil)
 }
 
-func stageSourceDiscoveryCandidates(ctx context.Context, ref store.ReferenceLibraryStore, jobID, workID, continuityID string, candidates []map[string]any) (map[string]int, error) {
-	return persistSourceDiscoveryCandidates(ctx, ref, jobID, workID, continuityID, candidates, false, nil)
-}
-
 func stageSourceDiscoveryResult(ctx context.Context, ref store.ReferenceLibraryStore, jobID, workID, continuityID string, retainedDocuments, candidates []map[string]any) (map[string]int, error) {
 	documentCounts, documentIDs, err := stageSourceDiscoveryDocuments(ctx, ref, jobID, workID, continuityID, retainedDocuments)
 	if err != nil {

@@ -38,10 +38,6 @@ func (t *prepareTurnTextIDs) id(text string) int32 {
 	return id
 }
 
-func (p *prepareTurnRequestPreparation) sourceSeedKey(seed prepareTurnPriorityFactSeed, query string) prepareTurnSourceTemplateKey {
-	return prepareTurnSourceSeedKeyWith(seed, query, p.readingFingerprint(seed.Fact.Reading))
-}
-
 func prepareTurnSourceSeedKeyWith(seed prepareTurnPriorityFactSeed, query string, readingFingerprint [32]byte) prepareTurnSourceTemplateKey {
 	if source, ok := prepareTurnSourceSeedDigest(seed); ok {
 		return prepareTurnSourceTemplateKey{source, prepareTurnStorageOf(query), readingFingerprint}

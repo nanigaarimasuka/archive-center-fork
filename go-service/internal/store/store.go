@@ -100,7 +100,6 @@ type SupersessionResolutionRecord struct {
 // explicit close/supersede/refine/reverse/stale-demote decisions while
 // preserving audit history.
 type SupersessionResolutionStore interface {
-	SaveSupersessionResolution(ctx context.Context, d *SupersessionResolutionDecision) (*SupersessionResolutionRecord, error)
 	ListSupersessionResolutions(ctx context.Context, chatSessionID string, limit int) ([]SupersessionResolutionRecord, error)
 }
 
@@ -1573,7 +1572,6 @@ type EpisodeSummaryStore interface {
 // generation/search paths.
 type ArcSummaryStore interface {
 	SaveArcSummary(ctx context.Context, chatSessionID string, item *ArcSummary) error
-	GetLatestArcSummary(ctx context.Context, chatSessionID string) (*ArcSummary, error)
 	ListArcSummaries(ctx context.Context, chatSessionID string, status string, limit int) ([]ArcSummary, error)
 	SearchArcSummaries(ctx context.Context, chatSessionID, query string, fromTurn, toTurn, limit int) ([]ArcSummary, error)
 }
@@ -1582,7 +1580,6 @@ type ArcSummaryStore interface {
 // generation/list paths.
 type SagaDigestStore interface {
 	SaveSagaDigest(ctx context.Context, chatSessionID string, item *SagaDigest) error
-	GetLatestSagaDigest(ctx context.Context, chatSessionID string) (*SagaDigest, error)
 	ListSagaDigests(ctx context.Context, chatSessionID string, limit int) ([]SagaDigest, error)
 	SearchSagaDigests(ctx context.Context, chatSessionID, query string, fromTurn, toTurn, limit int) ([]SagaDigest, error)
 }

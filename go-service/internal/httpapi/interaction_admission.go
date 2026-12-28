@@ -30,13 +30,6 @@ func shouldApplyCompleteTurnOOCGuard(clientMeta map[string]any) bool {
 		strings.EqualFold(strings.TrimSpace(extractionStringFromAny(observation["ooc_class"])), "ooc")
 }
 
-// admitCriticInteractionLanes is an observation/admission boundary. It does
-// not construct relationship current/history state; that remains a later
-// relationship-state owner.
-func admitCriticInteractionLanes(raw map[string]any, userInput, assistantContent string) (map[string]any, map[string]any) {
-	return admitCriticInteractionLanesWithTrustedIdentities(raw, userInput, assistantContent, nil)
-}
-
 func admitCriticInteractionLanesWithTrustedIdentities(raw map[string]any, userInput, assistantContent string, stableCharacterIdentities map[string]*interactionStableCharacterIdentity) (map[string]any, map[string]any) {
 	if raw == nil {
 		return raw, nil

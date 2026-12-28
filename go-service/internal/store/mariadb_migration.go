@@ -1451,27 +1451,6 @@ func sessionMigrationPrecomputeDeterministicKeys(
 	return nil
 }
 
-func sessionMigrationInsertManifestRow(
-	ctx context.Context,
-	tx *sql.Tx,
-	migrationID int64,
-	entry SessionMigrationManifestEntry,
-	plan SessionMigrationExecutionPlan,
-	source sessionMigrationRow,
-	targetSessionID string,
-	maps *sessionMigrationKeyMaps,
-) (sessionMigrationRow, string, []sessionMigrationDeferredFK, error) {
-	row, err := sessionMigrationPrepareRow(entry, plan, source, targetSessionID, maps)
-	if err != nil {
-		return sessionMigrationRow{}, "", nil, err
-	}
-	rows := []sessionMigrationPreparedRow{row}
-	if err := sessionMigrationInsertPreparedRows(ctx, tx, migrationID, entry, plan, rows, maps); err != nil {
-		return sessionMigrationRow{}, "", nil, err
-	}
-	return rows[0].target, rows[0].target.Values[plan.PrimaryKey[0]].Text, rows[0].deferred, nil
-}
-
 // sessionMigrationPrepareRow works out what the copy of a row holds. The key
 // of an auto-increment table is still the source's: the database gives the new
 // one.

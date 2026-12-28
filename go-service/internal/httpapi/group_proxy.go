@@ -1239,18 +1239,6 @@ func buildProxyConnectionTestViewModel(req dto.ProxyPluginMainRequest, resp map[
 	return result
 }
 
-func performProxyPluginMain(ctx context.Context, req dto.ProxyPluginMainRequest) (map[string]any, int, error) {
-	return performProxyPluginMainWithRetryBudget(ctx, req, nil)
-}
-
-func performProxyPluginMainWithPolicy(ctx context.Context, req dto.ProxyPluginMainRequest, policy proxyRequestPolicy) (map[string]any, int, error) {
-	return performProxyPluginMainWithRetryBudgetAndPolicy(ctx, req, nil, policy)
-}
-
-func performProxyPluginMainWithRetryBudget(ctx context.Context, req dto.ProxyPluginMainRequest, retryBudget *llmRetryBudget) (map[string]any, int, error) {
-	return callProxyProviderWithPolicy(ctx, req, proxyRequestPolicy{}, retryBudget)
-}
-
 func performProxyPluginMainWithRetryBudgetAndPolicy(ctx context.Context, req dto.ProxyPluginMainRequest, retryBudget *llmRetryBudget, policy proxyRequestPolicy) (map[string]any, int, error) {
 	return callProxyProviderWithPolicy(ctx, req, policy, retryBudget)
 }

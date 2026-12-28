@@ -1202,10 +1202,6 @@ func readSupervisorSystemPrompt(configuredDir string) (string, string, error) {
 	return "", "missing", errors.New("publisher system prompt is missing")
 }
 
-func buildCompleteTurnCriticPrompt(sid string, turnIndex int, userInput string, assistantContent string, contextMessages []map[string]any, _ *map[string]any, archiveLedger ...map[string]any) string {
-	return buildCompleteTurnCriticPromptWithLanguageContext(sid, turnIndex, userInput, assistantContent, contextMessages, nil, nil, archiveLedger...)
-}
-
 func buildCompleteTurnCriticPromptWithLanguageContext(sid string, turnIndex int, userInput string, assistantContent string, contextMessages []map[string]any, _ *map[string]any, languageContext map[string]any, archiveLedger ...map[string]any) string {
 	languageContext = completeTurnCriticLanguageContextFromAssistantOutput(languageContext, assistantContent)
 	ctx, _ := json.Marshal(contextMessages)
@@ -1873,11 +1869,6 @@ type criticPerspectiveClaim struct {
 	kind                  string
 	anchors               []string
 	identityRoleProtected bool
-}
-
-func quarantineCriticPerspectiveClaimsFromObjectiveLanes(extraction map[string]any) int {
-	claims := excludeValidatedPublicCriticPerspectiveClaims(criticPerspectiveClaims(extraction), extraction)
-	return quarantineCriticPerspectiveClaimsFromObjectiveLanesUsingClaims(extraction, claims)
 }
 
 func quarantineCriticPerspectiveClaimsFromObjectiveLanesUsingClaims(

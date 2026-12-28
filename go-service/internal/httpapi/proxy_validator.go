@@ -24,12 +24,6 @@ var (
 	}
 )
 
-// ValidateProxyEndpoint returns an error if the endpoint URL is disallowed.
-// This replicates the 0.8 _proxy_validate_endpoint behavior.
-func ValidateProxyEndpoint(endpoint string) error {
-	return ValidateProxyEndpointForProvider(endpoint, "")
-}
-
 // ValidateProxyEndpointForProvider permits an explicitly configured Ollama
 // provider to reach a same-host Ollama process while retaining the proxy's
 // local-network guard for every other provider.

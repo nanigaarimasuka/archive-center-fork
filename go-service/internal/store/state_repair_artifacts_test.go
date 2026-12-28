@@ -6,9 +6,10 @@ import (
 	"time"
 
 	"encoding/json"
-	"github.com/DATA-DOG/go-sqlmock"
 	"strings"
 	"testing"
+
+	"github.com/DATA-DOG/go-sqlmock"
 )
 
 func TestBodyRepairPrunesOnlySelectedCharacterState(t *testing.T) {
