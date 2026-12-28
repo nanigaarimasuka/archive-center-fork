@@ -491,8 +491,10 @@ func (s *Server) handleAdminJobEvents(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/x-ndjson; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache, no-store")
 	w.Header().Set("X-Accel-Buffering", "no")
+	lines, flushLines, closeLines := lineStream(w, r, flusher)
+	defer closeLines()
 	w.WriteHeader(http.StatusOK)
-	encoder := json.NewEncoder(w)
+	encoder := json.NewEncoder(lines)
 	currentRevision := afterRevision
 	for {
 		snapshot, changed, found := s.AdminJobs.observe(id, currentRevision)
@@ -503,7 +505,9 @@ func (s *Server) handleAdminJobEvents(w http.ResponseWriter, r *http.Request) {
 			if err := encoder.Encode(snapshot); err != nil {
 				return
 			}
-			flusher.Flush()
+			if err := flushLines(); err != nil {
+				return
+			}
 			currentRevision = uint64FromAny(snapshot["revision"])
 			if boolFromAny(snapshot["terminal"]) {
 				return

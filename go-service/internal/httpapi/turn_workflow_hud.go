@@ -2576,13 +2576,14 @@ func (s *Server) handleTurnWorkflowHUDEvents(w http.ResponseWriter, r *http.Requ
 	w.Header().Set("Content-Type", "application/x-ndjson")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	encoder := json.NewEncoder(w)
+	lines, flushLines, closeLines := lineStream(w, r, flusher)
+	defer closeLines()
+	encoder := json.NewEncoder(lines)
 	_, err := s.TurnWorkflows.streamSnapshots(ctx, requestID, afterRevision, func(view turnWorkflowHUDViewModel) error {
 		if err := encoder.Encode(view); err != nil {
 			return err
 		}
-		flusher.Flush()
-		return nil
+		return flushLines()
 	})
 	if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
 		return
