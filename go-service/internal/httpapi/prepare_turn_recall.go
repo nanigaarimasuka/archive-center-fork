@@ -5,14 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"math"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
-	"time"
 	"unicode/utf8"
 
 	"github.com/risulongmemory/archive-center-go/internal/dto"
@@ -195,525 +192,50 @@ func (s *Server) prepareTurnVectorShadowWithPreciseCandidateLimits(ctx context.C
 		"recent_conversation_query_count": recentConversationQueryCount,
 	}
 	result := prepareTurnVectorRecallResult{Trace: shadow}
-	searchTiming := newBackendTimingTrace("")
-	shadow["breakdown_ms"] = searchTiming.stagesMS
-	queryCounts := map[string]int{}
-	shadow["query_observations"] = queryCounts
+	run := &prepareTurnVectorRecall{
+		s: s, ctx: ctx, req: req, queries: retrievalQueries,
+		shadow: shadow, timing: newBackendTimingTrace(""), counts: map[string]int{},
+		limit: limit, sessionIDs: prepareTurnVectorHistorySessionIDs(req.ChatSessionID, historyScopes),
+		early: map[prepareTurnEarlySearchKey]*prepareTurnEarlySearch{},
+	}
+	shadow["breakdown_ms"] = run.timing.stagesMS
+	shadow["query_observations"] = run.counts
 	shadow["query_response_bytes_basis"] = "HTTP decoded body bytes; error bodies may be truncated at 1 MiB"
 	shadow["query_includes_embeddings"] = true
 	defer finalizePrepareTurnVectorShadow(shadow)
-	defer func() {
-		for _, key := range []string{"health_error", "query_embedding_error", "query_history_embedding_errors", "search_error", "memory_search_error", "precise_memory_search_error"} {
-			if value, ok := shadow[key]; ok && fmt.Sprint(value) != "" {
-				slog.WarnContext(ctx, "memory retrieval failed", "session_id", req.ChatSessionID, "stage", key,
-					"error", s.completeTurnPersistenceDiagnostics([]string{key + ": " + fmt.Sprint(value)}))
-			}
-		}
-	}()
-	if s.Vector == nil {
-		shadow["status"] = "disabled"
-		shadow["health_error"] = "vector store is not configured"
+	defer run.logFailures()
+	defer run.waitForEarlySearches()
+	if !run.checkHealth() {
 		return result
 	}
-	healthStarted := time.Now()
-	health, err := s.Vector.Health(ctx)
-	searchTiming.addElapsed("health", healthStarted)
-	shadow["health_checked"] = true
-	if err != nil {
-		shadow["status"] = "degraded"
-		shadow["health_error"] = err.Error()
-		return result
-	}
-	shadow["status"] = health.Status
-	shadow["collection"] = health.Collection
-	shadow["persist_dir"] = health.PersistDir
-	shadow["total_count"] = health.TotalCount
-	shadow["project_model"] = health.ProjectModel
-	shadow["model_ready"] = health.ModelReady
-	shadow["preflight_issues"] = health.PreflightIssues
-	// Search parameters do not depend on the query vectors; they are set here
-	// so searches for already known vectors can start before embedding ends.
-	candidateLimit := limit
 	filter := strings.TrimSpace(clientMetaString(req.ClientMeta, "chroma_filter"))
-	searchSessionIDs := prepareTurnVectorHistorySessionIDs(req.ChatSessionID, historyScopes)
-	// Vector reads are independent of each other. Every pass is launched before
-	// any is merged; merging still walks sessions and queries in their original
-	// order, so ranks, duplicate owners and the first reported error are unchanged.
-	var queryCountsMu sync.Mutex
-	// Passes and queries return mostly the same documents; each stored
-	// embedding is transferred once for all of them. The store also sends
-	// waiting searches together and bounds its requests.
-	sharedEmbeddingContext := vector.WithSharedEmbeddings(ctx)
-	passContexts := map[string]context.Context{}
-	for _, pass := range []string{"all", "memory", "precise"} {
-		passContexts[pass] = vector.WithQueryResponseObserver(sharedEmbeddingContext, func(size, status int) {
-			queryCountsMu.Lock()
-			defer queryCountsMu.Unlock()
-			queryCounts[pass+".http_responses"]++
-			queryCounts[pass+".response_bytes"] += size
-		})
-	}
-	// Both passes read few enough documents to compare every one here; the
-	// session's other documents are searched by Chroma's index.
-	for _, pass := range []string{"memory", "precise"} {
-		passContexts[pass] = vector.WithExhaustiveSearch(passContexts[pass])
-	}
-	memoryFilter := `tier == "memory"`
-	preciseMemoryFilter := `source_table == "precise_memory_units"`
 	preciseCandidateCount := 0
 	for _, count := range preciseCandidateLimits {
 		preciseCandidateCount += maxInt(count, 0)
 	}
-	type vectorPass struct {
-		name             string
-		searchFilter     func(string) string
-		perSessionLimits map[string]int
+	run.preparePasses(filter, preciseCandidateLimits, preciseCandidateCount)
+	if supplied := clientMetaFloat32Vector(req.ClientMeta, "chroma_query_vector"); len(supplied) > 0 {
+		run.useSuppliedVector(supplied)
+	} else if !run.embedQueries() {
+		return result
 	}
-	allPass := vectorPass{"all", func(searchSessionID string) string {
-		if filter != "" {
-			return filter
-		}
-		return fmt.Sprintf("chat_session_id == %q", searchSessionID)
-	}, nil}
-	memoryPass := vectorPass{"memory", func(string) string { return memoryFilter }, nil}
-	precisePass := vectorPass{"precise", func(string) string { return preciseMemoryFilter }, preciseCandidateLimits}
-	passes := []vectorPass{allPass, memoryPass}
-	if preciseCandidateCount > 0 {
-		passes = append(passes, precisePass)
+	run.describeSearch(filter)
+	waits := make([]func() ([]vector.VectorDocument, error), len(run.passes))
+	for index, pass := range run.passes {
+		waits[index] = run.launch(pass)
 	}
-	// passSearches lists a pass's searches per session, as they are launched.
-	passSearches := func(pass vectorPass, each func(sessionID string, limit int, filter string)) {
-		for _, searchSessionID := range searchSessionIDs {
-			sessionLimit := candidateLimit
-			if pass.perSessionLimits != nil {
-				sessionLimit = pass.perSessionLimits[searchSessionID]
-				if sessionLimit <= 0 {
-					continue
-				}
-			}
-			each(searchSessionID, sessionLimit, pass.searchFilter(searchSessionID))
-		}
-	}
-	// A search started before embedding ended, for a recent-turn query whose
-	// embedding was kept. It is used only for a final search with the same
-	// pass, session, query, vector, limit and filter.
-	type speculativeKey struct {
-		pass, sessionID string
-		origin          int
-	}
-	type speculativeSearch struct {
-		vector   []float32
-		limit    int
-		filter   string
-		done     chan struct{}
-		results  []vector.VectorDocument
-		err      error
-		duration time.Duration
-	}
-	speculative := map[speculativeKey]*speculativeSearch{}
-	queryOrigins := []int{}
-	queryVector := clientMetaFloat32Vector(req.ClientMeta, "chroma_query_vector")
-	queryVectors := [][]float32{}
-	vectorQueries := []prepareTurnRetrievalQuery{}
-	queryKey := "chroma_query_vector"
-	if len(queryVector) > 0 {
-		queryVectors = append(queryVectors, queryVector)
-		queryOrigins = append(queryOrigins, 0)
-		if len(retrievalQueries) > 0 {
-			vectorQueries = append(vectorQueries, retrievalQueries[0])
-		} else {
-			vectorQueries = append(vectorQueries, prepareTurnRetrievalQuery{Source: "client_query_vector"})
-		}
-		shadow["query_vector_supplied_count"] = 1
-		shadow["query_history_embedding_skipped_count"] = maxInt(len(retrievalQueries)-1, 0)
-	} else {
-		shadow["query_embedding_attempted"] = true
-		embeddingCfg := s.completeTurnExtractionConfig(req.ClientMeta).Embedder
-		shadow["query_embedding_configured"] = embeddingCfg.hasConfig()
-		shadow["query_embedding_model"] = strings.TrimSpace(embeddingCfg.Model)
-		if !embeddingCfg.hasConfig() {
-			shadow["search_skipped_reason"] = "missing_chroma_query_vector_and_embedding_config"
-			shadow["query_embedding_missing_fields"] = embeddingCfg.missingFields()
-			return result
-		}
-		if len(retrievalQueries) == 0 {
-			shadow["search_skipped_reason"] = "missing_query_text_for_embedding"
-			return result
-		}
-		historyEmbeddingErrors := []string{}
-		model := strings.TrimSpace(embeddingCfg.Model)
-		type queryEmbeddingResult struct {
-			vector    []float32
-			model     string
-			err       error
-			attempted bool
-			cacheHit  bool
-		}
-		embeddings := make([]queryEmbeddingResult, len(retrievalQueries))
-		embed := func(index int) {
-			text, resolvedModel, hit, err := queryEmbedding(ctx, embeddingCfg, retrievalQueries[index].Text)
-			embeddings[index] = queryEmbeddingResult{parseFloat32JSONList(text), resolvedModel, err, true, hit}
-		}
-		embeddingStarted := time.Now()
-		// Preserve the primary-query failure path: do not spend requests on
-		// history if the current input cannot be embedded. History requests
-		// are then sent together, so embedding takes two waits however many
-		// recent turns are configured; each keeps its per-call timeout.
-		if queryEmbeddingCacheAllowed(ctx) {
-			// Early searches report into the query counts, so the recall
-			// returns only after they end, whether or not they are used.
-			defer func() {
-				for _, search := range speculative {
-					<-search.done
-				}
-			}()
-			for index := 1; index < len(retrievalQueries); index++ {
-				text, kept := sharedQueryEmbeddingCache.peek(embeddingCfg, retrievalQueries[index].Text)
-				known := parseFloat32JSONList(text)
-				if !kept || len(known) == 0 {
-					continue
-				}
-				for _, pass := range passes {
-					passSearches(pass, func(sessionID string, limit int, filter string) {
-						search := &speculativeSearch{vector: known, limit: limit, filter: filter, done: make(chan struct{})}
-						speculative[speculativeKey{pass.name, sessionID, index}] = search
-						go func() {
-							defer close(search.done)
-							started := time.Now()
-							search.results, search.err = s.Vector.Search(passContexts[pass.name], sessionID, search.vector, limit, filter)
-							search.duration = time.Since(started)
-						}()
-					})
-				}
-			}
-		}
-		embed(0)
-		if embeddings[0].err == nil && len(embeddings[0].vector) > 0 {
-			historyTexts := make([]string, 0, len(retrievalQueries)-1)
-			for _, query := range retrievalQueries[1:] {
-				historyTexts = append(historyTexts, query.Text)
-			}
-			// Kept queries are left to the cache; new embeddings are kept.
-			var skipKept func(string) bool
-			var keepNew func(text, embedding, model string)
-			if queryEmbeddingCacheAllowed(ctx) {
-				skipKept = func(text string) bool {
-					_, kept := sharedQueryEmbeddingCache.peek(embeddingCfg, text)
-					return kept
-				}
-				keepNew = func(text, embedding, model string) {
-					sharedQueryEmbeddingCache.store(newQueryEmbeddingCacheKey(embeddingCfg, text), embedding, model)
-				}
-			}
-			for offset, batched := range prepareTurnBatchQueryEmbeddings(ctx, embeddingCfg, historyTexts, skipKept, keepNew) {
-				embeddings[offset+1] = queryEmbeddingResult{parseFloat32JSONList(batched.embedding), batched.model, nil, true, false}
-			}
-			var workers sync.WaitGroup
-			for index := 1; index < len(retrievalQueries); index++ {
-				workers.Add(1)
-				go func(index int) {
-					defer workers.Done()
-					if !embeddings[index].attempted {
-						embed(index)
-					}
-				}(index)
-			}
-			workers.Wait()
-		}
-		// This timing measures elapsed preparation, not summed concurrent calls.
-		searchTiming.addElapsed("embedding", embeddingStarted)
-		if queryEmbeddingCacheAllowed(ctx) {
-			hits := 0
-			for _, embedded := range embeddings {
-				if embedded.cacheHit {
-					hits++
-				}
-			}
-			slog.InfoContext(ctx, "query embedding cache", "queries", len(retrievalQueries), "hits", hits,
-				"current_input_hit", embeddings[0].cacheHit, "newest_history_hit", len(embeddings) > 1 && embeddings[1].cacheHit,
-				"elapsed_ms", time.Since(embeddingStarted).Milliseconds())
-		}
-		for _, embedded := range embeddings {
-			if embedded.attempted {
-				queryCounts["embedding_calls"]++
-			}
-			if embedded.attempted && (embedded.err != nil || len(embedded.vector) == 0) {
-				queryCounts["embedding_failures"]++
-			}
-		}
-		for index, query := range retrievalQueries {
-			embedded := embeddings[index]
-			err := embedded.err
-			if err != nil {
-				if index == 0 {
-					shadow["status"] = "degraded"
-					shadow["query_embedding_status"] = "error"
-					shadow["query_embedding_error"] = err.Error()
-					shadow["search_skipped_reason"] = "query_embedding_failed"
-					return result
-				}
-				historyEmbeddingErrors = append(historyEmbeddingErrors, err.Error())
-				continue
-			}
-			vectorValue := embedded.vector
-			if len(vectorValue) == 0 {
-				if index == 0 {
-					shadow["status"] = "degraded"
-					shadow["query_embedding_status"] = "empty"
-					shadow["search_skipped_reason"] = "query_embedding_empty"
-					return result
-				}
-				historyEmbeddingErrors = append(historyEmbeddingErrors, "query_embedding_empty")
-				continue
-			}
-			queryVectors = append(queryVectors, vectorValue)
-			queryOrigins = append(queryOrigins, index)
-			vectorQueries = append(vectorQueries, query)
-			if strings.TrimSpace(embedded.model) != "" {
-				model = strings.TrimSpace(embedded.model)
-			}
-		}
-		queryVector = queryVectors[0]
-		queryKey = "server_query_embedding"
-		if len(queryVectors) > 1 {
-			queryKey = "server_query_embeddings"
-		}
-		shadow["query_embedding_status"] = "ok"
-		shadow["query_embedding_model"] = model
-		shadow["query_embedding_count"] = len(queryVectors)
-		shadow["query_history_embedding_error_count"] = len(historyEmbeddingErrors)
-		if len(historyEmbeddingErrors) > 0 {
-			shadow["query_history_embedding_errors"] = historyEmbeddingErrors
-		}
-	}
-
-	if strings.TrimSpace(s.Cfg.ChromaEndpoint) != "" && s.VectorOpenError == nil {
-		shadow["source"] = "go_r2_chromadb_product_read"
-		shadow["note"] = "R2 product read proof: ChromaDB search is enabled as the support-only vector accelerator"
-		shadow["live_retrieval_enabled"] = true
-		shadow["chromadb_live_enabled"] = true
-	} else {
-		shadow["note"] = "R2 bounded recall read drill: ChromaDB vector search remains support-only until endpoint readiness is configured"
-	}
-	type vectorSearchCall struct {
-		sessionID  string
-		queryIndex int
-		results    []vector.VectorDocument
-		err        error
-		duration   time.Duration
-	}
-	launchSearch := func(vectorPass vectorPass) func() ([]vector.VectorDocument, error) {
-		pass := vectorPass.name
-		passStarted := time.Now()
-		queryContext := passContexts[pass]
-		calls := []*vectorSearchCall{}
-		var searches sync.WaitGroup
-		passSearches(vectorPass, func(searchSessionID string, sessionLimit int, sessionFilter string) {
-			for queryIndex := range queryVectors {
-				call := &vectorSearchCall{sessionID: searchSessionID, queryIndex: queryIndex}
-				calls = append(calls, call)
-				searches.Add(1)
-				go func(call *vectorSearchCall, limit int, filter string) {
-					defer searches.Done()
-					vector := queryVectors[call.queryIndex]
-					if early := speculative[speculativeKey{pass, call.sessionID, queryOrigins[call.queryIndex]}]; early != nil &&
-						early.limit == limit && early.filter == filter && prepareTurnSameFloat32s(early.vector, vector) {
-						<-early.done
-						call.results, call.err, call.duration = early.results, early.err, early.duration
-						return
-					}
-					started := time.Now()
-					call.results, call.err = s.Vector.Search(queryContext, call.sessionID, vector, limit, filter)
-					call.duration = time.Since(started)
-				}(call, sessionLimit, sessionFilter)
-			}
-		})
-		return func() ([]vector.VectorDocument, error) {
-			searches.Wait()
-			defer func() { searchTiming.addElapsed("pass_"+pass, passStarted) }()
-			// Other passes may still be reporting responses into the same counts.
-			queryCountsMu.Lock()
-			defer queryCountsMu.Unlock()
-			queryCounts[pass+".sessions"] = len(searchSessionIDs)
-			queryCounts[pass+".queries"] = len(queryVectors)
-			resultsByID := map[string]vector.VectorDocument{}
-			resultOrder := []string{}
-			var firstErr error
-			for _, call := range calls {
-				searchSessionID, queryIndex := call.sessionID, call.queryIndex
-				sessionResults, searchErr := call.results, call.err
-				queryCounts[pass+".calls"]++
-				// Summed per-call time, as before; the pass entry is elapsed time.
-				searchTiming.addMilliseconds("vector_search", durationMilliseconds(call.duration))
-				if searchErr != nil && !errors.Is(searchErr, vector.ErrNotFound) {
-					queryCounts[pass+".failures"]++
-				}
-				queryCounts[pass+".returned_rows"] += len(sessionResults)
-				switch {
-				case searchErr == nil:
-					for index := range sessionResults {
-						if strings.TrimSpace(sessionResults[index].ChatSessionID) == "" {
-							sessionResults[index].ChatSessionID = searchSessionID
-						}
-						doc := sessionResults[index]
-						key := strings.TrimSpace(doc.ChatSessionID) + "\x1f" + strings.TrimSpace(doc.ID)
-						if strings.TrimSpace(doc.ID) == "" {
-							key += "\x1f" + strings.TrimSpace(doc.SourceTable) + "\x1f" + strings.TrimSpace(doc.SourceRowID) + "\x1f" + strings.TrimSpace(doc.DocumentText)
-						}
-						previous, exists := resultsByID[key]
-						if pass == "precise" {
-							// Only the best score per unit is read from this pass.
-							if !exists {
-								resultOrder = append(resultOrder, key)
-							}
-							if !exists || prepareTurnVectorDocumentRanksBefore(doc, previous) {
-								resultsByID[key] = doc
-							}
-							continue
-						}
-						observations := append([]any{}, sliceFromAny(previous.Metadata["recall_queries"])...)
-						observations = append(observations, map[string]any{
-							"query": vectorQueries[queryIndex].Text, "source": vectorQueries[queryIndex].Source,
-							"query_index": queryIndex, "rank": index + 1,
-							"similarity": doc.Similarity, "similarity_observed": doc.SimilarityAvailable,
-						})
-						if !exists {
-							resultOrder = append(resultOrder, key)
-						}
-						if !exists || prepareTurnVectorDocumentRanksBefore(doc, previous) {
-							previous = doc
-						}
-						metadata := make(map[string]any, len(previous.Metadata)+1)
-						for name, value := range previous.Metadata {
-							metadata[name] = value
-						}
-						metadata["recall_queries"] = observations
-						previous.Metadata = metadata
-						resultsByID[key] = previous
-					}
-				case errors.Is(searchErr, vector.ErrNotFound):
-				default:
-					if firstErr == nil {
-						firstErr = searchErr
-					}
-				}
-			}
-			results := make([]vector.VectorDocument, 0, len(resultOrder))
-			for _, key := range resultOrder {
-				results = append(results, resultsByID[key])
-			}
-			if len(results) > 0 {
-				sort.SliceStable(results, func(i, j int) bool {
-					return prepareTurnVectorDocumentRanksBefore(results[i], results[j])
-				})
-				return results, nil
-			}
-			if firstErr != nil {
-				return nil, firstErr
-			}
-			return nil, vector.ErrNotFound
-		}
-	}
-	shadow["search_attempted"] = true
-	shadow["query_vector_key"] = queryKey
-	shadow["query_vector_dim"] = len(queryVector)
-	shadow["query_vector_count"] = len(queryVectors)
-	shadow["limit"] = limit
-	shadow["candidate_limit"] = candidateLimit
-	shadow["candidate_policy"] = "ui_configured_vector_recall_limit_per_worldline_history_session"
-	shadow["filter"] = filter
-	shadow["history_session_ids"] = searchSessionIDs
-	waitAll := launchSearch(allPass)
-	waitMemory := launchSearch(memoryPass)
-	var waitPrecise func() ([]vector.VectorDocument, error)
-	if preciseCandidateCount > 0 {
-		waitPrecise = launchSearch(precisePass)
-	}
-	results, err := waitAll()
-	switch {
-	case err == nil:
-		revisionStarted := time.Now()
-		results, revisionFilter := s.filterPrepareTurnActiveSourceRevisionVectors(ctx, req.ChatSessionID, results)
-		searchTiming.addElapsed("revision_checks", revisionStarted)
-		shadow["source_revision_filter"] = revisionFilter
-		if len(results) == 0 {
-			shadow["search_result"] = "not_found"
-		} else {
-			shadow["search_result"] = "ok"
-		}
-		shadow["search_result_count"] = len(results)
-		shadow["search_results"] = vectorDocumentSearchPreview(results)
-	case errors.Is(err, vector.ErrNotFound):
-		shadow["search_result"] = "not_found"
-		shadow["search_result_count"] = 0
-		shadow["search_results"] = []map[string]any{}
-	case errors.Is(err, vector.ErrNotEnabled):
-		shadow["status"] = "degraded"
-		shadow["search_result"] = "err_not_enabled"
-		shadow["search_result_count"] = 0
-		shadow["search_results"] = []map[string]any{}
-	default:
-		shadow["status"] = "degraded"
-		shadow["search_result"] = "error"
-		shadow["search_error"] = err.Error()
-	}
-	shadow["memory_search_attempted"] = true
-	shadow["memory_search_filter"] = memoryFilter
-	memoryResults, memoryErr := waitMemory()
-	switch {
-	case memoryErr == nil:
-		revisionStarted := time.Now()
-		memoryResults, revisionFilter := s.filterPrepareTurnActiveSourceRevisionVectors(ctx, req.ChatSessionID, memoryResults)
-		searchTiming.addElapsed("revision_checks", revisionStarted)
-		shadow["memory_source_revision_filter"] = revisionFilter
-		if len(memoryResults) == 0 {
-			shadow["memory_search_result"] = "not_found"
-		} else {
-			shadow["memory_search_result"] = "ok"
-		}
-		shadow["memory_search_result_count"] = len(memoryResults)
-		shadow["memory_search_results"] = vectorDocumentSearchPreview(memoryResults)
-	case errors.Is(memoryErr, vector.ErrNotFound):
-		shadow["memory_search_result"] = "not_found"
-		shadow["memory_search_result_count"] = 0
-		shadow["memory_search_results"] = []map[string]any{}
-	case errors.Is(memoryErr, vector.ErrNotEnabled):
-		shadow["memory_search_result"] = "err_not_enabled"
-		shadow["memory_search_result_count"] = 0
-		shadow["memory_search_results"] = []map[string]any{}
-	default:
-		shadow["memory_search_result"] = "error"
-		shadow["memory_search_result_count"] = 0
-		shadow["memory_search_results"] = []map[string]any{}
-		shadow["memory_search_error"] = memoryErr.Error()
-	}
+	run.recordAll(waits[0]())
+	run.recordMemories(waits[1]())
 	shadow["precise_memory_search_candidate_count"] = preciseCandidateCount
-	shadow["precise_memory_search_filter"] = preciseMemoryFilter
+	shadow["precise_memory_search_filter"] = prepareTurnPreciseVectorFilter
 	if preciseCandidateCount <= 0 {
 		shadow["precise_memory_search_attempted"] = false
 		shadow["precise_memory_search_result"] = "no_canonical_candidates"
 		shadow["precise_memory_search_result_count"] = 0
 		return result
 	}
-	shadow["precise_memory_search_attempted"] = true
-	preciseResults, preciseErr := waitPrecise()
-	switch {
-	case preciseErr == nil:
-		shadow["precise_memory_search_result"] = "ok"
-		shadow["precise_memory_search_result_count"] = len(preciseResults)
-		result.PreciseHits = preciseResults
-		result.PreciseHitsAvailable = true
-	case errors.Is(preciseErr, vector.ErrNotFound):
-		shadow["precise_memory_search_result"] = "not_found"
-		shadow["precise_memory_search_result_count"] = 0
-	case errors.Is(preciseErr, vector.ErrNotEnabled):
-		shadow["precise_memory_search_result"] = "err_not_enabled"
-		shadow["precise_memory_search_result_count"] = 0
-	default:
-		shadow["precise_memory_search_result"] = "error"
-		shadow["precise_memory_search_result_count"] = 0
-		shadow["precise_memory_search_error"] = preciseErr.Error()
-	}
+	hits, err := waits[2]()
+	run.recordPrecise(&result, hits, err)
 	return result
 }
 
