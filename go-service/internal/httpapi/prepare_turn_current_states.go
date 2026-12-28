@@ -248,7 +248,7 @@ func (plan *prepareTurnCurrentStatePlan) factMentions(seeds []prepareTurnPriorit
 	parts.Add(2)
 	go func() {
 		defer parts.Done()
-		mentions.index = newPrepareTurnStateMentionIndex(terms)
+		mentions.index = newPrepareTurnStateMentionIndex(prepareTurnTokensLikeSubjects(terms, plan.states))
 	}()
 	go func() {
 		defer parts.Done()
@@ -397,6 +397,39 @@ func newPrepareTurnStateMentionIndex(sourceTerms [][]string) *prepareTurnStateMe
 	return index
 }
 
+// prepareTurnTokensLikeSubjects is each source's tokens that share an index
+// key with a state's subject. Only those can name a subject, and they are few
+// among all words of the sources.
+func prepareTurnTokensLikeSubjects(sourceTerms [][]string, states []prepareTurnPlannedState) [][]string {
+	folds, trims, drops := map[string]bool{}, map[string]bool{}, map[string]bool{}
+	for i := range states {
+		keys := states[i].subjectKeys
+		folds[keys.fold], trims[keys.trimmed] = true, true
+		if keys.hasDropped {
+			drops[keys.dropped] = true
+		}
+	}
+	kept := make([][]string, len(sourceTerms))
+	prepareTurnParallelFor(len(sourceTerms), func(source int) {
+		var fold []byte
+		for _, token := range sourceTerms[source] {
+			trimmed := prepareTurnRuneKey(strings.TrimSpace(token))
+			like := drops[trimmed]
+			if dropped, ok := prepareTurnDropLastRune(trimmed); ok && !like {
+				like = trims[dropped]
+			}
+			if !like {
+				fold = appendPrepareTurnCaseFold(fold[:0], token)
+				like = folds[string(fold)]
+			}
+			if like {
+				kept[source] = append(kept[source], token)
+			}
+		}
+	})
+	return kept
+}
+
 // matchingTokens returns the ids of tokens that name subject. Candidates come
 // from the indexes; each is confirmed with the original predicate.
 func (index *prepareTurnStateMentionIndex) matchingTokens(subject string) []int {
@@ -444,18 +477,27 @@ func (index *prepareTurnStateMentionIndex) matchingTokensFor(subject string, key
 // case-folding orbit, so strings.EqualFold(a, b) holds exactly when the keys
 // are equal (invalid UTF-8 reads as U+FFFD in both).
 func prepareTurnCaseFoldKey(s string) string {
-	var b strings.Builder
-	b.Grow(len(s))
-	for _, r := range s {
+	return string(appendPrepareTurnCaseFold(make([]byte, 0, len(s)), s))
+}
+
+func appendPrepareTurnCaseFold(key []byte, s string) []byte {
+	for i := 0; i < len(s); {
+		if hangulSyllableAt(s, i) { // has no other case
+			key = append(key, s[i:i+3]...)
+			i += 3
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(s[i:])
+		i += size
 		smallest := r
 		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
 			if f < smallest {
 				smallest = f
 			}
 		}
-		b.WriteRune(smallest)
+		key = utf8.AppendRune(key, smallest)
 	}
-	return b.String()
+	return key
 }
 
 // prepareTurnRuneKey is string([]rune(s)): the inflection check compares

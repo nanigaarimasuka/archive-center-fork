@@ -45,6 +45,28 @@ func TestStateMentionIndexMatchesPerTokenCheck(t *testing.T) {
 				t.Fatalf("case %d subject %q tokens %q: got %v, want %v", c, subject, index.tokens, got, want)
 			}
 		}
+		// An index of only the tokens like some subjects finds the same tokens
+		// for them.
+		states := []prepareTurnPlannedState{}
+		for q := 0; q < 3; q++ {
+			states = append(states, prepareTurnPlannedState{subjectKeys: newPrepareTurnSubjectKeys(word())})
+		}
+		filtered := newPrepareTurnStateMentionIndex(prepareTurnTokensLikeSubjects(sourceTerms, states))
+		for _, state := range states {
+			// Any subject with the same keys will do; the trimmed key is one.
+			subject := state.subjectKeys.trimmed
+			names := func(index *prepareTurnStateMentionIndex) string {
+				found := []string{}
+				for _, id := range index.matchingTokensFor(subject, state.subjectKeys) {
+					found = append(found, fmt.Sprintf("%q in %v", index.tokens[id], index.sourcesByToken[id]))
+				}
+				sort.Strings(found)
+				return strings.Join(found, "; ")
+			}
+			if got, want := names(filtered), names(index); got != want {
+				t.Fatalf("case %d subject %q: filtered %s, want %s", c, subject, got, want)
+			}
+		}
 		// Postings list each fact once, in fact order.
 		for id, facts := range index.sourcesByToken {
 			for k := 1; k < len(facts); k++ {

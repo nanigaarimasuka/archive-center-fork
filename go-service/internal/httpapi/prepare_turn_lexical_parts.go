@@ -1,6 +1,8 @@
 package httpapi
 
 import (
+	"iter"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -95,6 +97,37 @@ func prepareTurnASCII(text string) bool {
 		}
 	}
 	return true
+}
+
+// unknown lists the texts of n groups that are not analyzed yet, once per
+// storage and in order. Readings repeat the same parts many times over, so
+// blocks of groups are looked through on several CPUs first.
+func (l *prepareTurnLexicalParts) unknown(n int, group func(int) iter.Seq[string]) []string {
+	const block = 256
+	found := make([][]string, (n+block-1)/block)
+	prepareTurnParallelFor(len(found), func(b int) {
+		seen := map[prepareTurnTextStorage]bool{}
+		for i := b * block; i < min((b+1)*block, n); i++ {
+			for text := range group(i) {
+				storage := prepareTurnStorageOf(text)
+				if _, known := l.byStorage[storage]; !known && !seen[storage] {
+					seen[storage] = true
+					found[b] = append(found[b], text)
+				}
+			}
+		}
+	})
+	if len(found) == 1 {
+		return found[0]
+	}
+	seen, texts := map[prepareTurnTextStorage]bool{}, []string{}
+	for _, text := range slices.Concat(found...) {
+		if storage := prepareTurnStorageOf(text); !seen[storage] {
+			seen[storage] = true
+			texts = append(texts, text)
+		}
+	}
+	return texts
 }
 
 // prime analyzes the texts that are new, on several CPUs, and gives them ids
@@ -231,23 +264,22 @@ func (p *prepareTurnRequestPreparation) primeJoinedLexicalTexts(items []prepareT
 	if p.lexParts == nil {
 		p.lexParts = newPrepareTurnLexicalParts()
 	}
-	count := 0
+	runs := []*prepareTurnLinkedRun{}
 	for _, item := range pending {
-		count += len(item.values.own)
-	}
-	texts, runs := make([]string, 0, count), []*prepareTurnLinkedRun{}
-	for _, item := range pending {
-		texts = append(texts, item.values.own...)
 		if run := item.values.linked; run != nil && p.lexParts.byRun[run] == nil && (len(runs) == 0 || runs[len(runs)-1] != run) {
 			runs = append(runs, run)
-			for _, part := range run.parts {
-				if _, ok := p.lexParts.byStorage[prepareTurnStorageOf(part.Value)]; !ok {
-					texts = append(texts, part.Value)
+		}
+	}
+	p.lexParts.prime(p.lexParts.unknown(len(pending), func(i int) iter.Seq[string] { return slices.Values(pending[i].values.own) }))
+	p.lexParts.prime(p.lexParts.unknown(len(runs), func(i int) iter.Seq[string] {
+		return func(yield func(string) bool) {
+			for _, part := range runs[i].parts {
+				if !yield(part.Value) {
+					return
 				}
 			}
 		}
-	}
-	p.lexParts.prime(texts)
+	}))
 	for _, run := range runs {
 		p.lexParts.run(run)
 	}
