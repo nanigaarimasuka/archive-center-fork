@@ -59,6 +59,18 @@ func prepareTurnRecordPrefetchedRead[T any](m *prepareTurnMeasurement, name stri
 	return rows, err
 }
 
+// startPrepareTurnRecallMemories analyzes the prefetched memories for recall
+// while the vector search runs. A memory is found again by the same strings;
+// one that is not among them is analyzed where it is needed.
+func startPrepareTurnRecallMemories(memories *prepareTurnPrefetch[[]store.Memory], currentTurnFence int) *prepareTurnPrefetch[map[prepareTurnMemoryKey]prepareTurnRecallMemory] {
+	return startPrepareTurnPrefetch(func() (map[prepareTurnMemoryKey]prepareTurnRecallMemory, error) {
+		rows, _, _ := memories.wait()
+		rows = prepareTurnHistoryBeforeCurrent(rows, currentTurnFence, func(item store.Memory) int { return item.TurnIndex })
+		general, _ := projectPrepareTurnGeneralMemories(rows)
+		return prepareTurnRecallMemories(general, nil), nil
+	})
+}
+
 // startPrepareTurnRetrievalDocuments builds the unified retrieval documents
 // beside the assembly, which needs them only at its end. The returned function
 // waits for them. The rows are only read, here and by the assembly.

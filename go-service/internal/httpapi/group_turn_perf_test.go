@@ -472,7 +472,6 @@ type prepareTurnPerfRangeStore struct {
 	legacyKGCalls            int
 	fromTurn                 int
 	toTurn                   int
-	includedMemoryIDs        []int64
 }
 
 func (s *prepareTurnPerfRangeStore) LatestSessionTurnIndex(context.Context, string) (int, error) {
@@ -495,7 +494,6 @@ func (s *prepareTurnPerfRangeStore) ListMemoriesRange(_ context.Context, sid str
 	s.memoryRangeCalls++
 	s.fromTurn = fromTurn
 	s.toTurn = toTurn
-	s.includedMemoryIDs = append([]int64(nil), includeIDs...)
 	memoryTurn := s.memoryTurn
 	if memoryTurn <= 0 {
 		memoryTurn = 25
@@ -647,9 +645,6 @@ func TestPrepareTurnReadsFullSessionAndHydratesOldVectorMemory(t *testing.T) {
 	}
 	if rangeStore.legacyMemoryCalls != 0 || rangeStore.legacyEvidenceCalls != 0 || rangeStore.legacyKGCalls != 0 {
 		t.Fatalf("legacy full reads occurred: memory=%d evidence=%d kg=%d", rangeStore.legacyMemoryCalls, rangeStore.legacyEvidenceCalls, rangeStore.legacyKGCalls)
-	}
-	if len(rangeStore.includedMemoryIDs) != 1 || rangeStore.includedMemoryIDs[0] != 25 {
-		t.Fatalf("old vector memory ids=%v, want [25]", rangeStore.includedMemoryIDs)
 	}
 	plan, _ := response["payload_application_plan"].(map[string]any)
 	if !strings.Contains(strings.ToLower(extractionStringFromAny(plan["auxiliary_text"])), "old observatory vow") {

@@ -1570,6 +1570,15 @@ func TestMemoryWorkerWaitsForWakeAndDrainsAllDueItems(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("startup wake was not drained")
 	}
+	// The startup wake claims once per lane; items added before its last claim
+	// would be taken without a wake.
+	for quiet := false; !quiet; {
+		select {
+		case <-eventStore.claimObserved:
+		case <-time.After(25 * time.Millisecond):
+			quiet = true
+		}
+	}
 	eventStore.addVectorItems(
 		&store.MemoryVectorOutboxItem{
 			ID: 21, Operation: "delete", ChatSessionID: "session",

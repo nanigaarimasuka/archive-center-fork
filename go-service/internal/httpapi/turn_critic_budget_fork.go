@@ -351,13 +351,7 @@ func (m *subjectMentions) has(subject string) bool {
 // criticMemorySelectionPreparation analyzes the memories on several CPUs
 // before the selection reads them one by one.
 func criticMemorySelectionPreparation(memories []store.Memory) *prepareTurnRequestPreparation {
-	analyzed := make([]prepareTurnRecallMemory, len(memories))
-	prepareTurnParallelFor(len(memories), func(i int) { analyzed[i] = prepareTurnPrepareRecallMemory(memories[i]) })
-	recall := make(map[prepareTurnMemoryKey]prepareTurnRecallMemory, len(memories))
-	for i, memory := range memories {
-		recall[prepareTurnMemoryKeyOf(memory)] = analyzed[i]
-	}
-	return newPrepareTurnRequestPreparation(&prepareTurnAssemblyCommon{RecallMemories: recall})
+	return newPrepareTurnRequestPreparation(&prepareTurnAssemblyCommon{RecallMemories: prepareTurnRecallMemories(memories, nil)})
 }
 
 // From this many source turns on, one range read replaces a query per turn.

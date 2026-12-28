@@ -1675,9 +1675,14 @@ func prepareTurnKGRecallEligible(query string, triple store.KGTriple) (bool, str
 
 // Keep exact spellings and add Korean particle-free forms. This only expands
 // lexical candidates; it does not alter canonical text or entity identity.
+var prepareTurnRecallTermSuffixes = []string{"에게서는", "으로부터", "에서는", "에게서", "으로는", "까지는", "처럼", "부터", "까지", "보다", "에게", "에서", "으로", "은", "는", "이", "가", "을", "를", "와", "과", "도", "만", "로"}
+
 func prepareTurnRecallTermForms(term string) []string {
 	out := []string{term}
-	for _, suffix := range []string{"에게서는", "으로부터", "에서는", "에게서", "으로는", "까지는", "처럼", "부터", "까지", "보다", "에게", "에서", "으로", "은", "는", "이", "가", "을", "를", "와", "과", "도", "만", "로"} {
+	if last, _ := utf8.DecodeLastRuneInString(term); last < '가' || last > '힣' {
+		return out // every suffix ends in Hangul
+	}
+	for _, suffix := range prepareTurnRecallTermSuffixes {
 		if !strings.HasSuffix(term, suffix) {
 			continue
 		}
@@ -1707,7 +1712,7 @@ func prepareTurnRecallTerms(text string) []string {
 	const seenWord, seenForm = 1, 2
 	seen := map[string]int{}
 	out := []string{}
-	for _, term := range strings.FieldsFunc(strings.ToLower(text), prepareTurnRecallTermBreak) {
+	for term := range strings.FieldsFuncSeq(strings.ToLower(text), prepareTurnRecallTermBreak) {
 		term = strings.TrimSpace(term)
 		if term == "" || seen[term]&seenWord != 0 {
 			continue

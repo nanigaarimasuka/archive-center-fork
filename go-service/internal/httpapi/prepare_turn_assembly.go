@@ -87,6 +87,8 @@ type prepareTurnAssemblyInput struct {
 	OverflowMinRelevance         *float64
 	// LeanItems leaves out what only debug mode shows.
 	LeanItems bool
+	// RecallMemories are analyses made ahead of the assembly, if any.
+	RecallMemories map[prepareTurnMemoryKey]prepareTurnRecallMemory `json:"-"`
 }
 
 // Immutable source projections shared only by the initial assembly and searches
@@ -104,7 +106,7 @@ type prepareTurnAssemblyCommon struct {
 
 func prepareTurnCommonAssemblySources(input prepareTurnAssemblyInput) *prepareTurnAssemblyCommon {
 	defer input.Measurement.start("assembly.source_preparation").end()
-	c := &prepareTurnAssemblyCommon{RecallMemories: map[prepareTurnMemoryKey]prepareTurnRecallMemory{}}
+	c := &prepareTurnAssemblyCommon{}
 	c.ThreadRelations = readMemoryRelations(memoryRelationInput{Threads: input.PendingThreads}).Records
 	c.KGRelations = readMemoryRelations(memoryRelationInput{Triples: input.Triples}).Records
 	c.GeneralMemories, c.PublicTrace = projectPrepareTurnGeneralMemories(input.Memories)
@@ -115,14 +117,30 @@ func prepareTurnCommonAssemblySources(input prepareTurnAssemblyInput) *prepareTu
 	for _, memory := range input.CharacterPrivateMemories {
 		c.KnownNames = append(c.KnownNames, prepareTurnMemoryOwnerLabel(memory.OwnerEntityKey, memory.OwnerEntityName))
 	}
-	recall := make([]prepareTurnRecallMemory, len(c.GeneralMemories))
-	prepareTurnParallelFor(len(recall), func(i int) { recall[i] = prepareTurnPrepareRecallMemory(c.GeneralMemories[i]) })
-	for i, memory := range c.GeneralMemories {
-		c.RecallMemories[prepareTurnMemoryKeyOf(memory)] = recall[i]
+	c.RecallMemories = prepareTurnRecallMemories(c.GeneralMemories, input.RecallMemories)
+	for _, memory := range c.GeneralMemories {
 		c.KnownNames = append(c.KnownNames, prepareTurnMemoryCharacterAnchors(memory)...)
 	}
 	c.KnownNames = append(c.KnownNames, prepareTurnCanonicalKnownCharacterNames(input.CanonicalLayers)...)
 	return c
+}
+
+// prepareTurnRecallMemories analyzes memories for recall; known holds analyses
+// made earlier in the request.
+func prepareTurnRecallMemories(memories []store.Memory, known map[prepareTurnMemoryKey]prepareTurnRecallMemory) map[prepareTurnMemoryKey]prepareTurnRecallMemory {
+	recall := make([]prepareTurnRecallMemory, len(memories))
+	prepareTurnParallelFor(len(recall), func(i int) {
+		prepared, ok := known[prepareTurnMemoryKeyOf(memories[i])]
+		if !ok {
+			prepared = prepareTurnPrepareRecallMemory(memories[i])
+		}
+		recall[i] = prepared
+	})
+	out := make(map[prepareTurnMemoryKey]prepareTurnRecallMemory, len(memories))
+	for i, memory := range memories {
+		out[prepareTurnMemoryKeyOf(memory)] = recall[i]
+	}
+	return out
 }
 
 type prepareTurnAssemblyPerspective struct {

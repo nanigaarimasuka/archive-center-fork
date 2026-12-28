@@ -262,3 +262,48 @@ func prepareTurnStorageOf(text string) prepareTurnTextStorage {
 	}
 	return prepareTurnTextStorage{unsafe.StringData(text), len(text)}
 }
+
+// prepareTurnSparseMemo remembers a value for each id asked about, where most
+// ids have the value none: those take one byte.
+type prepareTurnSparseMemo[T any] struct {
+	none   T
+	state  []prepareTurnMemoState // by id
+	values map[int32]T
+}
+
+type prepareTurnMemoState uint8
+
+const (
+	prepareTurnMemoUnknown prepareTurnMemoState = iota
+	prepareTurnMemoNone
+	prepareTurnMemoValue
+)
+
+func (m *prepareTurnSparseMemo[T]) get(id int32) (value T, known bool) {
+	if int(id) >= len(m.state) {
+		return m.none, false
+	}
+	switch m.state[id] {
+	case prepareTurnMemoNone:
+		return m.none, true
+	case prepareTurnMemoValue:
+		return m.values[id], true
+	}
+	return m.none, false
+}
+
+// set remembers value for id; some is false when it is none.
+func (m *prepareTurnSparseMemo[T]) set(id int32, value T, some bool) {
+	if grow := int(id) + 1 - len(m.state); grow > 0 {
+		m.state = append(m.state, make([]prepareTurnMemoState, grow)...)
+	}
+	if !some {
+		m.state[id] = prepareTurnMemoNone
+		return
+	}
+	m.state[id] = prepareTurnMemoValue
+	if m.values == nil {
+		m.values = map[int32]T{}
+	}
+	m.values[id] = value
+}

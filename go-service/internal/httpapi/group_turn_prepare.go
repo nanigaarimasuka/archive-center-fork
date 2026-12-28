@@ -555,6 +555,8 @@ func (s *Server) handlePrepareTurn(w http.ResponseWriter, r *http.Request) {
 	}
 	var (
 		interactionPrefetch, perspectivePrefetch *prepareTurnPrefetch[[]store.PreciseMemoryUnit]
+		memoriesPrefetch                         *prepareTurnPrefetch[[]store.Memory]
+		recallPrefetch                           *prepareTurnPrefetch[map[prepareTurnMemoryKey]prepareTurnRecallMemory]
 		kgPrefetch                               *prepareTurnPrefetch[[]store.KGTriple]
 		chatLogsPrefetch                         *prepareTurnPrefetch[[]store.ChatLog]
 		resumePackPrefetch                       *prepareTurnPrefetch[*store.ResumePack]
@@ -585,6 +587,12 @@ func (s *Server) handlePrepareTurn(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if rangeStore, ok := s.Store.(store.PrepareTurnRangeStore); ok {
+			// The segments decide which memories belong to the history; rows
+			// the vector search finds outside of them would not be used.
+			memoriesPrefetch = startPrepareTurnPrefetch(func() ([]store.Memory, error) {
+				return listPrepareTurnHistoryMemories(readsCtx, rangeStore, historyScope.Segments, nil)
+			})
+			recallPrefetch = startPrepareTurnRecallMemories(memoriesPrefetch, currentTurnFence)
 			kgPrefetch = startPrepareTurnPrefetch(func() ([]store.KGTriple, error) {
 				return listPrepareTurnHistoryKGTriples(readsCtx, rangeStore, historyScope.Segments)
 			})
@@ -772,9 +780,7 @@ func (s *Server) handlePrepareTurn(w http.ResponseWriter, r *http.Request) {
 			materializationTrace["range_store_used"] = true
 		}
 		if fullSessionRangeRead {
-			memories, memoryReadErr = prepareTurnMeasureRead(measurement, "db.listPrepareTurnHistoryMemories", func() ([]store.Memory, error) {
-				return listPrepareTurnHistoryMemories(ctx, rangeStore, historyScope.Segments, vectorMemoryIDs)
-			})
+			memories, memoryReadErr = prepareTurnRecordPrefetchedRead(measurement, "db.listPrepareTurnHistoryMemories", memoriesPrefetch)
 		} else {
 			memories, memoryReadErr = prepareTurnMeasureRead(measurement, "db.ListMemories", func() ([]store.Memory, error) { return s.Store.ListMemories(ctx, sid, 0, 0) })
 		}
@@ -1268,6 +1274,9 @@ func (s *Server) handlePrepareTurn(w http.ResponseWriter, r *http.Request) {
 			}
 			assemblyInput.Measurement = measurement
 			assemblyInput.LeanItems = queryEmbeddingCacheAllowed(r.Context())
+			if recallPrefetch != nil {
+				assemblyInput.RecallMemories, _, _ = recallPrefetch.wait()
+			}
 			assemblyInput.Common = prepareTurnCommonAssemblySources(assemblyInput)
 			assemblyTiming.addElapsed("source_preparation", assemblyStageStarted)
 			assemblyStageStarted = time.Now()

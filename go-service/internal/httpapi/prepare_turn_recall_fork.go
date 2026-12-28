@@ -100,9 +100,13 @@ func prepareTurnSupportQueryFor(query string, anchors []string) *prepareTurnSupp
 // a term passes the frequency rules whatever the anchors, and each term
 // value is excluded or not wherever it occurs.
 type prepareTurnDistinctiveQuery struct {
-	candidates []string   // first occurrences passing the frequency rules
-	forms      [][]string // each candidate's term forms
-	fallback   []string   // prepareTurnRecallTerms(text)
+	candidates []string // first occurrences passing the frequency rules
+	forms      []string // the candidates' distinct term forms
+	fallback   []string // prepareTurnRecallTerms(text)
+	// formsOf lists each candidate's forms by their index in forms; the index
+	// maps give a term's place in candidates and in forms.
+	formsOf                   [][]int
+	candidateIndex, formIndex map[string]int
 }
 
 func newPrepareTurnDistinctiveQuery(text string) *prepareTurnDistinctiveQuery {
@@ -125,19 +129,28 @@ func newPrepareTurnDistinctiveQuery(text string) *prepareTurnDistinctiveQuery {
 		medianLength = lengths[len(lengths)/2]
 		minimumLength = lengths[0]
 	}
-	query := &prepareTurnDistinctiveQuery{fallback: prepareTurnRecallTerms(text)}
-	seen := map[string]bool{}
+	query := &prepareTurnDistinctiveQuery{fallback: prepareTurnRecallTerms(text), candidateIndex: map[string]int{}, formIndex: map[string]int{}}
 	for _, term := range all {
 		term = strings.TrimSpace(term)
 		termLength := len([]rune(term))
 		lowInformationRepeat := counts[term] > 1 && termLength < medianLength
 		shortestTier := len(lengths) > 1 && termLength == minimumLength
-		if term == "" || seen[term] || lowInformationRepeat || shortestTier {
+		if _, seen := query.candidateIndex[term]; term == "" || seen || lowInformationRepeat || shortestTier {
 			continue
 		}
-		seen[term] = true
+		query.candidateIndex[term] = len(query.candidates)
 		query.candidates = append(query.candidates, term)
-		query.forms = append(query.forms, prepareTurnRecallTermForms(term))
+		formsOf := []int{}
+		for _, form := range prepareTurnRecallTermForms(term) {
+			id, ok := query.formIndex[form]
+			if !ok {
+				id = len(query.forms)
+				query.formIndex[form] = id
+				query.forms = append(query.forms, form)
+			}
+			formsOf = append(formsOf, id)
+		}
+		query.formsOf = append(query.formsOf, formsOf)
 	}
 	return query
 }
@@ -150,20 +163,29 @@ func (query *prepareTurnDistinctiveQuery) terms(anchors ...string) []string {
 			excluded[term] = true
 		}
 	}
-	kept := []int{}
-	for i, term := range query.candidates {
-		if !excluded[term] {
-			kept = append(kept, i)
+	// Few anchor terms occur in the query, so the exclusions are marked by
+	// index and no term of the query is looked up.
+	dropped, taken := make([]bool, len(query.candidates)), make([]bool, len(query.forms))
+	left := len(query.candidates)
+	for term := range excluded {
+		if i, ok := query.candidateIndex[term]; ok {
+			dropped[i] = true
+			left--
+		}
+		if i, ok := query.formIndex[term]; ok {
+			taken[i] = true
 		}
 	}
-	if len(kept) > 0 {
-		forms := []string{}
-		formSeen := map[string]bool{}
-		for _, i := range kept {
-			for _, form := range query.forms[i] {
-				if !excluded[form] && !formSeen[form] {
-					formSeen[form] = true
-					forms = append(forms, form)
+	if left > 0 {
+		forms := make([]string, 0, len(query.forms))
+		for i, formsOf := range query.formsOf {
+			if dropped[i] {
+				continue
+			}
+			for _, id := range formsOf {
+				if !taken[id] {
+					taken[id] = true
+					forms = append(forms, query.forms[id])
 				}
 			}
 		}

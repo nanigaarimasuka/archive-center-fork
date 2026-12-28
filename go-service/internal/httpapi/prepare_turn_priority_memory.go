@@ -1322,14 +1322,12 @@ func prepareTurnPriorityRelevanceScorer(queries []string, fallbackQuery string, 
 	// Distinct query terms are numbered; overlap counts distinct numbers,
 	// which is the same count as the distinct matched query-term strings.
 	type termHit struct {
-		known          bool
 		exact, shorter int
 		longer         []int
 	}
 	// What a reading part hits: the query terms it matches at all, and those
 	// it matches by inflection alone. Most parts match none.
 	type partHits struct {
-		known              bool
 		matched, inflected []int
 	}
 	// Lookups of a request's term or part in one query index are remembered
@@ -1338,11 +1336,11 @@ func prepareTurnPriorityRelevanceScorer(queries []string, fallbackQuery string, 
 		ids    map[string]int
 		longer map[string][]int
 		count  int
-		hits   *[]termHit
-		parts  *[]partHits
+		hits   *prepareTurnSparseMemo[termHit]
+		parts  *prepareTurnSparseMemo[partHits]
 	}
 	indexTerms := func(terms []string) termIndex {
-		out := termIndex{ids: map[string]int{}, longer: map[string][]int{}, count: len(terms), hits: &[]termHit{}, parts: &[]partHits{}}
+		out := termIndex{ids: map[string]int{}, longer: map[string][]int{}, count: len(terms), hits: &prepareTurnSparseMemo[termHit]{none: termHit{exact: -1, shorter: -1}}, parts: &prepareTurnSparseMemo[partHits]{}}
 		for _, term := range terms {
 			id, ok := out.ids[term]
 			if !ok {
@@ -1459,7 +1457,7 @@ func prepareTurnPriorityRelevanceScorer(queries []string, fallbackQuery string, 
 		return false
 	}
 	lookup := func(index termIndex, term prepareTurnPriorityLexicalTerm) termHit {
-		hit := termHit{known: true, exact: -1, shorter: -1}
+		hit := termHit{exact: -1, shorter: -1}
 		if id, ok := index.ids[term.value]; ok {
 			hit.exact = id
 		}
@@ -1474,34 +1472,27 @@ func prepareTurnPriorityRelevanceScorer(queries []string, fallbackQuery string, 
 		return hit
 	}
 	hitsOfPart := func(index termIndex, part *prepareTurnLexicalPart, lexicon *prepareTurnLexicon) partHits {
-		if int(part.id) >= len(*index.parts) {
-			*index.parts = append(*index.parts, make([]partHits, int(part.id)+1-len(*index.parts))...)
+		hits, known := index.parts.get(part.id)
+		if known {
+			return hits
 		}
-		known := &(*index.parts)[part.id]
-		if known.known {
-			return *known
-		}
-		// Room for every term known so far: growing term by term copied the
-		// table many times over.
-		if grow := len(lexicon.terms) - len(*index.hits); grow > 0 {
-			*index.hits = append(*index.hits, make([]termHit, grow)...)
-		}
-		known.known = true
 		for _, id := range part.termIDs {
-			hit := &(*index.hits)[id]
-			if !hit.known {
-				*hit = lookup(index, lexicon.terms[id])
+			hit, known := index.hits.get(id)
+			if !known {
+				hit = lookup(index, lexicon.terms[id])
+				index.hits.set(id, hit, hit.exact >= 0 || hit.shorter >= 0 || len(hit.longer) > 0)
 			}
 			if hit.exact >= 0 {
-				known.matched = append(known.matched, hit.exact)
+				hits.matched = append(hits.matched, hit.exact)
 			}
 			if hit.shorter >= 0 {
-				known.inflected = append(known.inflected, hit.shorter)
+				hits.inflected = append(hits.inflected, hit.shorter)
 			}
-			known.inflected = append(known.inflected, hit.longer...)
+			hits.inflected = append(hits.inflected, hit.longer...)
 		}
-		known.matched = append(known.matched, known.inflected...)
-		return *known
+		hits.matched = append(hits.matched, hits.inflected...)
+		index.parts.set(part.id, hits, len(hits.matched) > 0)
+		return hits
 	}
 	return func(text string) float64 {
 		analyzed := readText(text)

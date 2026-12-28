@@ -104,7 +104,7 @@ func prepareTurnDropRawTurnsInRequest(out *prepareTurnInjectionAssembly, facts [
 		return facts, summaries
 	}
 	dropped := 0
-	keptFacts := facts[:0:0]
+	keptFacts := make([]prepareTurnPriorityMemoryCandidate, 0, len(facts))
 	for _, fact := range facts {
 		if prepareTurnOverflowFloorSources[fact.SourceTable] && fact.SourceTurn >= from {
 			dropped++
@@ -112,7 +112,7 @@ func prepareTurnDropRawTurnsInRequest(out *prepareTurnInjectionAssembly, facts [
 		}
 		keptFacts = append(keptFacts, fact)
 	}
-	keptSummaries := summaries[:0:0]
+	keptSummaries := make([]prepareTurnPriorityTurnSummaryCandidate, 0, len(summaries))
 	for _, summary := range summaries {
 		if summary.SourceTurn >= from {
 			dropped++
