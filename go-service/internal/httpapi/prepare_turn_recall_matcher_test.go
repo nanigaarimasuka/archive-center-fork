@@ -54,15 +54,15 @@ func refMemoryRecallMatcher(query string) func(prepareTurnRecallMemory) prepareT
 				evidence.OverlapTerms = append(evidence.OverlapTerms, term)
 			}
 		}
-		for pair := range item.phrases {
+		for pair := range prepareTurnRecallPhrasePairs(item.text) {
 			if phrases[pair] {
 				evidence.ExactPhrase = true
 				break
 			}
 		}
 		required := prepareTurnDynamicOverlapRequirement(len(queryTerms))
-		if item.distinctiveCount > 0 {
-			required = minInt(required, (item.distinctiveCount+1)/2)
+		if len(item.distinctive) > 0 {
+			required = minInt(required, (len(item.distinctive)+1)/2)
 		}
 		evidence.LexicalOverlap = len(evidence.OverlapTerms) >= required
 		evidence.Eligible = evidence.ExactPhrase || evidence.LexicalOverlap || (item.protected && len(evidence.StructuredAnchors) > 0)

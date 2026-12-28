@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -733,12 +734,10 @@ func Test44PreparedRecallKeepsSourceDataAcrossConcurrentQuestions(t *testing.T) 
 	for key, value := range common.RecallMemories {
 		copyValue := value
 		copyValue.anchors = append([]string{}, value.anchors...)
-		copyValue.terms, copyValue.phrases = map[string]bool{}, map[string]bool{}
+		copyValue.terms = map[string]bool{}
+		copyValue.words, copyValue.distinctive = slices.Clone(value.words), slices.Clone(value.distinctive)
 		for k, v := range value.terms {
 			copyValue.terms[k] = v
-		}
-		for k, v := range value.phrases {
-			copyValue.phrases[k] = v
 		}
 		before[key] = copyValue
 	}
@@ -762,7 +761,7 @@ func Test44PreparedRecallKeepsSourceDataAcrossConcurrentQuestions(t *testing.T) 
 	wg.Wait()
 	for key, value := range common.RecallMemories {
 		old := before[key]
-		if strings.Join(old.anchors, "|") != strings.Join(value.anchors, "|") || !reflect.DeepEqual(old.terms, value.terms) || !reflect.DeepEqual(old.phrases, value.phrases) || old.text != value.text {
+		if strings.Join(old.anchors, "|") != strings.Join(value.anchors, "|") || !reflect.DeepEqual(old.terms, value.terms) || !slices.Equal(old.words, value.words) || !slices.Equal(old.distinctive, value.distinctive) || old.text != value.text {
 			t.Fatal("shared source mutated")
 		}
 	}

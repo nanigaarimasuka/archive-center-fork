@@ -14,8 +14,8 @@ import (
 // its phrase pairs and its distinctive terms without the anchors. Both are
 // read only once built.
 type prepareTurnSupportQuery struct {
-	pairs map[string]bool
-	terms []string
+	phrases prepareTurnRecallPhraseSet
+	terms   map[string]bool
 }
 
 type prepareTurnSupportQueryKey struct {
@@ -40,7 +40,7 @@ const (
 
 type prepareTurnAnalyzedSupportQuery struct {
 	query       string
-	pairs       map[string]bool
+	phrases     prepareTurnRecallPhraseSet
 	distinctive *prepareTurnDistinctiveQuery
 }
 
@@ -71,9 +71,12 @@ func prepareTurnSupportQueryFor(query string, anchors []string) *prepareTurnSupp
 	}
 	isNew := analyzed == nil
 	if isNew {
-		analyzed = &prepareTurnAnalyzedSupportQuery{query: query, pairs: prepareTurnRecallPhrasePairs(query), distinctive: newPrepareTurnDistinctiveQuery(query)}
+		analyzed = &prepareTurnAnalyzedSupportQuery{query: query, phrases: newPrepareTurnRecallPhraseSet(query), distinctive: newPrepareTurnDistinctiveQuery(query)}
 	}
-	prepared = &prepareTurnSupportQuery{pairs: analyzed.pairs, terms: analyzed.distinctive.terms(anchors...)}
+	prepared = &prepareTurnSupportQuery{phrases: analyzed.phrases, terms: map[string]bool{}}
+	for _, term := range analyzed.distinctive.terms(anchors...) {
+		prepared.terms[term] = true
+	}
 	cache.Lock()
 	defer cache.Unlock()
 	if isNew {
@@ -110,9 +113,7 @@ type prepareTurnDistinctiveQuery struct {
 }
 
 func newPrepareTurnDistinctiveQuery(text string) *prepareTurnDistinctiveQuery {
-	all := strings.FieldsFunc(strings.ToLower(text), func(r rune) bool {
-		return !(r == '_' || r == '-' || unicode.IsLetter(r) || unicode.IsNumber(r))
-	})
+	all := prepareTurnRecallWords(text)
 	counts := map[string]int{}
 	lengths := []int{}
 	for _, term := range all {
@@ -218,14 +219,66 @@ func prepareTurnSameFloat32s(a, b []float32) bool {
 	return true
 }
 
+// prepareTurnRecallPhraseSet is a query's phrases (prepareTurnRecallPhrasePairs)
+// with the words they start with.
+type prepareTurnRecallPhraseSet struct {
+	pairs, starts map[string]bool
+}
+
+func newPrepareTurnRecallPhraseSet(query string) prepareTurnRecallPhraseSet {
+	set := prepareTurnRecallPhraseSet{pairs: prepareTurnRecallPhrasePairs(query), starts: map[string]bool{}}
+	for pair := range set.pairs {
+		first, _, _ := strings.Cut(pair, "\x00")
+		set.starts[first] = true
+	}
+	return set
+}
+
+// sharedWith reports whether a text with these words has one of the phrases.
+// Few words start one, so the text's own phrases are not listed; distinctive
+// tells the text's distinctive terms and is asked only for a found pair.
+func (set prepareTurnRecallPhraseSet) sharedWith(words []string, distinctive func(string) bool) bool {
+	var phrase []byte
+	for i := 0; i+1 < len(words); i++ {
+		if !set.starts[words[i]] {
+			continue
+		}
+		phrase = append(append(append(phrase[:0], words[i]...), 0), words[i+1]...)
+		if words[i] != words[i+1] && set.pairs[string(phrase)] && (distinctive(words[i]) || distinctive(words[i+1])) {
+			return true
+		}
+		if i+2 < len(words) {
+			phrase = append(phrase, 0)
+			for _, last := range prepareTurnRecallPhraseEndings(words[i+2]) {
+				if set.pairs[string(append(phrase, last...))] {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// prepareTurnRecallWords are the lower case words of a text, repeats included.
+func prepareTurnRecallWords(text string) []string {
+	return strings.FieldsFunc(lowerText(text), prepareTurnRecallTermBreak)
+}
+
 // prepareTurnSupportText is the other side: one text checked against one or
-// more queries. It is analyzed once, when the first check needs it.
+// more queries. Its words, terms and distinctive terms are listed once, when
+// the first check needs them.
 type prepareTurnSupportText struct {
-	text        string
-	analyzed    bool
-	distinctive []string
-	pairs       map[string]bool
-	terms       map[string]bool // set when no phrase pair matched
+	text                     string
+	words, terms             []string
+	distinctive              []string
+	hasTerms, hasDistinctive bool
+}
+
+func (t *prepareTurnSupportText) distinctiveTerms() []string {
+	if !t.hasDistinctive {
+		t.distinctive, t.hasDistinctive = prepareTurnDistinctiveRecallTerms(t.text), true
+	}
+	return t.distinctive
 }
 
 func newPrepareTurnSupportText(text string) *prepareTurnSupportText {
@@ -239,30 +292,24 @@ func (t *prepareTurnSupportText) eligible(query string, anchors ...string) bool 
 	if query == "" || t.text == "" {
 		return query == "" && t.text != ""
 	}
-	if !t.analyzed {
-		t.analyzed = true
-		t.distinctive = prepareTurnDistinctiveRecallTerms(t.text)
-		t.pairs = prepareTurnRecallPhrasePairsWith(t.text, t.distinctive)
+	if t.words == nil {
+		t.words = prepareTurnRecallWords(t.text)
 	}
 	prepared := prepareTurnSupportQueryFor(query, anchors)
-	for pair := range t.pairs {
-		if prepared.pairs[pair] {
-			return true
-		}
+	if prepared.phrases.sharedWith(t.words, func(word string) bool { return slices.Contains(t.distinctiveTerms(), word) }) {
+		return true
 	}
-	if t.terms == nil {
-		t.terms = map[string]bool{}
-		for _, term := range prepareTurnRecallTerms(t.text) {
-			t.terms[term] = true
-		}
+	if !t.hasTerms {
+		t.terms, t.hasTerms = prepareTurnRecallTerms(t.text), true
 	}
 	overlap := 0
-	for _, term := range prepared.terms {
-		if t.terms[term] {
+	for _, term := range t.terms {
+		if prepared.terms[term] {
 			overlap++
 		}
 	}
-	return overlap >= prepareTurnRecallRequiredOverlapWith(prepared.terms, t.distinctive)
+	// At least one term is always required; most texts share none.
+	return overlap > 0 && overlap >= prepareTurnRecallRequiredOverlapWith(len(prepared.terms), len(t.distinctiveTerms()))
 }
 
 // memoryPerspectiveScopesContain reports whether a scope of the turns start to

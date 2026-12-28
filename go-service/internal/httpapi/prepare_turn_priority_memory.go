@@ -2290,16 +2290,18 @@ func renderPrepareTurnPriorityMemoryDeliveryPlan(out *prepareTurnInjectionAssemb
 	// forms is most of that work and independent of the others.
 	primeDeliveryParts := func() {
 		forms, checks := []*prepareTurnMemoryForm{}, []func() bool{}
-		for index := range resolved {
-			form := resolved[index].Minimum
-			if form == nil {
-				continue
-			}
-			if _, ok := deliveryPartsByForm[form]; !ok {
+		add := func(form *prepareTurnMemoryForm) {
+			if _, known := deliveryPartsByForm[form]; form != nil && !known {
 				var check func() bool
 				deliveryPartsByForm[form], check = form.delivery(deliveredParts)
 				forms, checks = append(forms, form), append(checks, check)
 			}
+		}
+		for index := range resolved {
+			add(resolved[index].Minimum)
+		}
+		for index := range turnSummaries {
+			add(turnSummaries[index].Minimum)
 		}
 		distinct := make([]bool, len(forms))
 		prepareTurnParallelFor(len(forms), func(i int) { distinct[i] = checks[i]() })
@@ -2404,20 +2406,14 @@ func renderPrepareTurnPriorityMemoryDeliveryPlan(out *prepareTurnInjectionAssemb
 		return delta, ""
 	}
 	// readingRoom is how much a row can add before budgetReason defers it, so
-	// that its preview can stop there. Over the lane's share the reason is
-	// certain; over the whole memory budget only for a row whose reading (nil
-	// when it has other parts) fits the lane.
-	readingRoom := func(lane, header string, reading *prepareTurnMemoryForm, guidance []string) *int {
+	// that its preview can stop there.
+	readingRoom := func(lane string, guidance []string) *int {
 		used := appendedChars(lane, 1, guidance) - 1
 		room := laneCaps[lane] - used
-		if lane == "body_tracking" || lane == "protected_secret" || reading == nil {
-			return &room
-		}
-		delta, _ := budgetReason(lane, used+1)
-		mainUsed := usedGlobal - usedByLane["body_tracking"] - usedByLane["protected_secret"]
-		mainRoom := deliveryCap - mainUsed - (delta - 1)
-		if mainRoom < room && 1+len(header)+reading.deliveredCharsAtMost() <= room {
-			room = mainRoom
+		if lane != "body_tracking" && lane != "protected_secret" {
+			delta, _ := budgetReason(lane, used+1)
+			mainUsed := usedGlobal - usedByLane["body_tracking"] - usedByLane["protected_secret"]
+			room = min(room, deliveryCap-mainUsed-(delta-1))
 		}
 		return &room
 	}
@@ -2644,16 +2640,15 @@ func renderPrepareTurnPriorityMemoryDeliveryPlan(out *prepareTurnInjectionAssemb
 		if summary.Minimum != nil {
 			form := summary.Minimum
 			row.Group, row.Header, row.Parts, row.Ref = form.Group, fmt.Sprintf("[source turn %d]", summary.SourceTurn), deliveryParts(form), preprocessingRefs[summary.SummaryID]
+			if distinctDeliveryParts[form] {
+				row.distinctParts = row.Parts
+			}
 		}
 		// Review-mode budgeting belongs to the request, even when a role keeps
 		// its original recommendation after an unavailable Jev response.
 		budgeted := out.Preprocessing == nil || out.Preprocessing.JevReview != nil || out.Preprocessing.usesJev("event_recent")
 		if budgeted {
-			reading := summary.Minimum
-			if row.Ref != "" {
-				reading = nil
-			}
-			row.room = readingRoom(lane, row.Header, reading, nil)
+			row.room = readingRoom(lane, nil)
 		}
 		edit := layoutFor(lane).preview(row)
 		newChars := appendedChars(lane, edit.delta, nil)
@@ -2773,11 +2768,7 @@ func renderPrepareTurnPriorityMemoryDeliveryPlan(out *prepareTurnInjectionAssemb
 		}
 		budgeted := out.Preprocessing == nil || out.Preprocessing.JevReview != nil || out.Preprocessing.usesJev(candidate.Lane) || lane == "body_tracking"
 		if budgeted {
-			reading := candidate.Minimum
-			if row.Ref != "" || strings.HasPrefix(row.Group, "summary-reference:") {
-				reading = nil
-			}
-			row.room = readingRoom(lane, row.Header, reading, extraGuidance)
+			row.room = readingRoom(lane, extraGuidance)
 		}
 		edit := layoutFor(lane).preview(row)
 		row.room = nil

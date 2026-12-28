@@ -392,6 +392,38 @@ func (l *prepareTurnMemoryReadingLayout) foldRowCost(row prepareTurnMemoryReadin
 	return cost
 }
 
+// addsAtLeast is a lower bound of what a grouped row adds to the layout, found
+// without building the row; it stops once the bound is over room. The row's
+// parts are distinct. Texts count without their trailing spaces, which the end
+// of a row loses, and references are left out.
+func (l *prepareTurnMemoryReadingLayout) addsAtLeast(row prepareTurnMemoryReadingRow, previous *prepareTurnMemoryReadingRow, room int) int {
+	added := 0
+	for _, part := range row.Parts {
+		text := l.measure(part.Text)
+		if !text.valid {
+			return 0
+		}
+		if text.runes == text.trailingSpaces {
+			continue
+		}
+		if shared := prepareTurnMemorySharedPartIdentity(part); shared.Key != "" && l.isCurrentPart(shared) || previous != nil && previous.hasPart(part) {
+			continue
+		}
+		if added == 0 && previous == nil {
+			header := measurePrepareTurnText(row.Header)
+			if !header.valid {
+				return 0
+			}
+			added = 1 + prepareTurnRowDash.runes + header.runes // and its line's end
+		}
+		added += prepareTurnRowNewline.runes + prepareTurnRowIndent.runes + text.runes - text.trailingSpaces
+		if added > room {
+			break
+		}
+	}
+	return added
+}
+
 // partRef is row.partRefs[{part.Key, part.Text}]. A row holds few refs, so a
 // direct comparison avoids hashing the part's (long) text for every part.
 func (row prepareTurnMemoryReadingRow) partRef(part *prepareTurnMemoryFormPart) string {

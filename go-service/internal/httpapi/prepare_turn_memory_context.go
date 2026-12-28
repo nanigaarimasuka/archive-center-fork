@@ -835,6 +835,12 @@ func (l *prepareTurnMemoryReadingLayout) preview(row prepareTurnMemoryReadingRow
 	} else {
 		incoming, ref := row.Parts, row.Ref
 		incomingDistinct := len(incoming) > 0 && len(row.distinctParts) == len(incoming) && &row.distinctParts[0] == &incoming[0]
+		if room := row.room; room != nil && incomingDistinct {
+			if delta := l.addsAtLeast(row, previous, *room); delta > max(*room, 0) {
+				return prepareTurnMemoryReadingEdit{delta: delta}
+			}
+		}
+		row.room = nil
 		row.distinctParts = nil
 		row.Parts = nil
 		row.partIndex = nil
@@ -846,20 +852,6 @@ func (l *prepareTurnMemoryReadingLayout) preview(row prepareTurnMemoryReadingRow
 		if previous != nil {
 			partCapacity += len(previous.Parts)
 			previousParts = len(previous.Parts)
-		}
-		room, base := row.room, 0
-		row.room = nil
-		if previous != nil && previous.rendered != "" {
-			base = 1 + utf8.RuneCountInString(previous.rendered)
-		}
-		// folded is the fold of row.Parts[:foldedParts].
-		var folded prepareTurnRowCost
-		foldedParts := 0
-		overRoom := func() (int, bool) {
-			folded = l.foldRowCost(row, folded, foldedParts)
-			foldedParts = len(row.Parts)
-			added, ok := folded.renderedCost(foldedParts)
-			return added - base, ok && added-base > max(*room, 0)
 		}
 		appendPart := func(part *prepareTurnMemoryFormPart) {
 			if row.Parts == nil {
@@ -891,9 +883,6 @@ func (l *prepareTurnMemoryReadingLayout) preview(row prepareTurnMemoryReadingRow
 				appendPart(part)
 			}
 			row.partRefs = previous.partRefs
-			if previous.cost.valid {
-				folded, foldedParts = previous.cost, previousParts
-			}
 		}
 		for _, part := range incoming {
 			shared := prepareTurnMemorySharedPartIdentity(part)
@@ -913,17 +902,10 @@ func (l *prepareTurnMemoryReadingLayout) preview(row prepareTurnMemoryReadingRow
 					refs[prepareTurnMemoryPartIdentity{part.Key, part.Text}], ref = ref, ""
 					row.partRefs = refs
 				}
-				if room != nil {
-					if delta, over := overRoom(); over {
-						return prepareTurnMemoryReadingEdit{delta: delta}
-					}
-				}
 			}
 		}
 		// The previous row's parts keep their refs, so its fold carries over.
-		if foldedParts > 0 && foldedParts == len(row.Parts) {
-			row.cost = folded
-		} else if previous != nil && previous.cost.valid {
+		if previous != nil && previous.cost.valid {
 			row.cost = l.foldRowCost(row, previous.cost, previousParts)
 		} else {
 			row.cost = l.foldRowCost(row, prepareTurnRowCost{}, 0)

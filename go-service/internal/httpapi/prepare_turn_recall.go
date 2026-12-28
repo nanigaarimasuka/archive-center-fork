@@ -7,12 +7,12 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/risulongmemory/archive-center-go/internal/dto"
@@ -1356,11 +1356,12 @@ type prepareTurnRecallEvidence struct {
 
 // Prepared source text is immutable and reused only within one prepare request.
 type prepareTurnRecallMemory struct {
-	text             string
-	anchors          []string
-	terms, phrases   map[string]bool
-	distinctiveCount int
-	protected        bool
+	text        string
+	anchors     []string
+	terms       map[string]bool
+	words       []string
+	distinctive []string
+	protected   bool
 }
 
 func prepareTurnPrepareRecallMemory(item store.Memory) prepareTurnRecallMemory {
@@ -1370,9 +1371,8 @@ func prepareTurnPrepareRecallMemory(item store.Memory) prepareTurnRecallMemory {
 	for _, term := range prepareTurnRecallTerms(text) {
 		terms[term] = true
 	}
-	distinctive := prepareTurnDistinctiveRecallTerms(text)
 	return prepareTurnRecallMemory{text: text, anchors: prepareTurnMemoryStructuredAnchors(item), terms: terms,
-		phrases: prepareTurnRecallPhrasePairsWith(text, distinctive), distinctiveCount: len(distinctive),
+		words: prepareTurnRecallWords(text), distinctive: prepareTurnDistinctiveRecallTerms(text),
 		protected: len(sliceFromAny(parsed["protected_secrets"])) > 0 || len(sliceFromAny(parsed["character_identity_accuracy"])) > 0}
 }
 
@@ -1380,7 +1380,7 @@ func prepareTurnPrepareRecallMemory(item store.Memory) prepareTurnRecallMemory {
 // concurrent questions never write the shared prepared memory data.
 func prepareTurnMemoryRecallMatcher(query string) func(prepareTurnRecallMemory) prepareTurnRecallEvidence {
 	query = strings.TrimSpace(query)
-	phrases := prepareTurnRecallPhrasePairs(query)
+	phrases := newPrepareTurnRecallPhraseSet(query)
 	distinctive := newPrepareTurnDistinctiveQuery(query)
 	termsByAnchors := map[string][]string{"": distinctive.terms()}
 	// The query is fixed for this matcher: normalize it once, and decide each
@@ -1420,20 +1420,10 @@ func prepareTurnMemoryRecallMatcher(query string) func(prepareTurnRecallMemory) 
 				evidence.OverlapTerms = append(evidence.OverlapTerms, term)
 			}
 		}
-		// Whether the two phrase sets meet; walk the smaller one.
-		small, large := item.phrases, phrases
-		if len(phrases) < len(item.phrases) {
-			small, large = phrases, item.phrases
-		}
-		for pair := range small {
-			if large[pair] {
-				evidence.ExactPhrase = true
-				break
-			}
-		}
+		evidence.ExactPhrase = phrases.sharedWith(item.words, func(word string) bool { return slices.Contains(item.distinctive, word) })
 		required := prepareTurnDynamicOverlapRequirement(len(queryTerms))
-		if item.distinctiveCount > 0 {
-			required = minInt(required, (item.distinctiveCount+1)/2)
+		if len(item.distinctive) > 0 {
+			required = minInt(required, (len(item.distinctive)+1)/2)
 		}
 		evidence.LexicalOverlap = len(evidence.OverlapTerms) >= required
 		evidence.Eligible = evidence.ExactPhrase || evidence.LexicalOverlap || (item.protected && len(evidence.StructuredAnchors) > 0)
@@ -1453,16 +1443,9 @@ func prepareTurnSupportRecallEligible(query, text string, anchors ...string) boo
 // language-specific stop-word list. It preserves concise phrases such as a
 // location or task name that can be lost by single-token frequency filtering.
 func prepareTurnRecallPhrasePairs(text string) map[string]bool {
-	return prepareTurnRecallPhrasePairsWith(text, prepareTurnDistinctiveRecallTerms(text))
-}
-
-// prepareTurnRecallPhrasePairsWith takes the text's own distinctive terms.
-func prepareTurnRecallPhrasePairsWith(text string, distinctiveTerms []string) map[string]bool {
-	terms := strings.FieldsFunc(strings.ToLower(text), func(r rune) bool {
-		return !(r == '_' || r == '-' || unicode.IsLetter(r) || unicode.IsNumber(r))
-	})
+	terms := prepareTurnRecallWords(text)
 	distinctive := map[string]bool{}
-	for _, term := range distinctiveTerms {
+	for _, term := range prepareTurnDistinctiveRecallTerms(text) {
 		distinctive[term] = true
 	}
 	pairs := map[string]bool{}
@@ -1475,20 +1458,24 @@ func prepareTurnRecallPhrasePairsWith(text string, distinctiveTerms []string) ma
 	// token tier. Keep it as a phrase, including the existing final-word forms
 	// (e.g. a subject/object particle), without broadening bare glue bigrams.
 	for i := 0; i+2 < len(terms); i++ {
-		lastForms := prepareTurnRecallTermForms(terms[i+2])
-		// Copular endings belong to this description match, not the shared
-		// identity/alias token normalizer (a name ending in 다 stays exact).
-		for _, ending := range []string{"이다", "다"} {
-			if stem, found := strings.CutSuffix(terms[i+2], ending); found && utf8.RuneCountInString(stem) >= 2 {
-				lastForms = append(lastForms, stem)
-				break
-			}
-		}
-		for _, last := range lastForms {
+		for _, last := range prepareTurnRecallPhraseEndings(terms[i+2]) {
 			pairs[terms[i]+"\x00"+terms[i+1]+"\x00"+last] = true
 		}
 	}
 	return pairs
+}
+
+// prepareTurnRecallPhraseEndings are the forms of a three-word phrase's last word.
+func prepareTurnRecallPhraseEndings(word string) []string {
+	forms := prepareTurnRecallTermForms(word)
+	// Copular endings belong to this description match, not the shared
+	// identity/alias token normalizer (a name ending in 다 stays exact).
+	for _, ending := range []string{"이다", "다"} {
+		if stem, found := strings.CutSuffix(word, ending); found && utf8.RuneCountInString(stem) >= 2 {
+			return append(forms, stem)
+		}
+	}
+	return forms
 }
 
 func prepareTurnSharedRecallPhrase(query, text string) bool {
@@ -1521,16 +1508,14 @@ func prepareTurnDistinctiveRecallOverlapCount(queryTerms []string, text string) 
 // from the lexical proof so a character name alone cannot reactivate every old
 // memory attached to that character.
 func prepareTurnDistinctiveRecallTerms(text string, anchors ...string) []string {
-	all := strings.FieldsFunc(strings.ToLower(text), func(r rune) bool {
-		return !(r == '_' || r == '-' || unicode.IsLetter(r) || unicode.IsNumber(r))
-	})
+	all := prepareTurnRecallWords(text)
 	counts := map[string]int{}
 	lengths := []int{}
 	for _, term := range all {
 		term = strings.TrimSpace(term)
 		if term != "" {
 			counts[term]++
-			lengths = append(lengths, len([]rune(term)))
+			lengths = append(lengths, utf8.RuneCountInString(term))
 		}
 	}
 	sort.Ints(lengths)
@@ -1550,7 +1535,7 @@ func prepareTurnDistinctiveRecallTerms(text string, anchors ...string) []string 
 	seen := map[string]bool{}
 	for _, term := range all {
 		term = strings.TrimSpace(term)
-		termLength := len([]rune(term))
+		termLength := utf8.RuneCountInString(term)
 		lowInformationRepeat := counts[term] > 1 && termLength < medianLength
 		shortestTier := len(lengths) > 1 && termLength == minimumLength
 		if term == "" || seen[term] || excluded[term] || lowInformationRepeat || shortestTier {
@@ -1592,16 +1577,16 @@ func prepareTurnDynamicOverlapRequirement(distinctiveTermCount int) int {
 }
 
 func prepareTurnRecallRequiredOverlap(queryTerms []string, candidateText string) int {
-	return prepareTurnRecallRequiredOverlapWith(queryTerms, prepareTurnDistinctiveRecallTerms(candidateText))
+	return prepareTurnRecallRequiredOverlapWith(len(queryTerms), len(prepareTurnDistinctiveRecallTerms(candidateText)))
 }
 
-// prepareTurnRecallRequiredOverlapWith takes the candidate's own distinctive terms.
-func prepareTurnRecallRequiredOverlapWith(queryTerms, candidateTerms []string) int {
-	queryRequirement := prepareTurnDynamicOverlapRequirement(len(queryTerms))
-	if len(candidateTerms) == 0 {
+// prepareTurnRecallRequiredOverlapWith takes the numbers of distinctive terms.
+func prepareTurnRecallRequiredOverlapWith(queryTerms, candidateTerms int) int {
+	queryRequirement := prepareTurnDynamicOverlapRequirement(queryTerms)
+	if candidateTerms == 0 {
 		return queryRequirement
 	}
-	candidateMajority := (len(candidateTerms) + 1) / 2
+	candidateMajority := (candidateTerms + 1) / 2
 	if candidateMajority < queryRequirement {
 		return candidateMajority
 	}
