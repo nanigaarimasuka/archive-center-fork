@@ -14,7 +14,7 @@ const names = [
   'ensureActiveChatCompletedTurnsBackfilled',
   'backfillOneActiveChatCompletedTurn','buildCompleteTurnRequestBody','buildCompleteTurnSourceAcceptanceObservation',
   'buildRisuActiveChatContextMessageObservation','buildYumiV1ArchiveReadContext','extractActiveChatOriginalMessages',
-  'readTranslationOriginalsForArchive','normalizeAssistantPersistenceCandidate','canonicalizeAssistantOutputForPersistence',
+  'readTranslationOriginalsForArchive','normalizeAssistantPersistenceCandidate','computeAssistantPersistenceCandidate','canonicalizeAssistantOutputForPersistence',
   'canonicalizeAssistantTranslationDisplayForPersistence','extractPostprocessorCanonicalAssistantText',
   'extractGigaTransCanonicalAssistantText','extractAssistantTaggedBlocks','removeAssistantTaggedBlocks',
   'attachTranslationDisplayCanonicalizationTrace','attachPostprocessorCanonicalizationTrace',

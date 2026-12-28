@@ -542,7 +542,15 @@ func extractArchiveCenterJSFunction(t *testing.T, src, name string) string {
 		t.Fatalf("Archive Center.js function %s has no following function boundary", name)
 	}
 	end := start + len(marker) + next
-	return strings.TrimSpace(src[start:end])
+	body := strings.TrimSpace(src[start:end])
+	// These two remember the answers of a second function.
+	if worker := map[string]string{
+		"normalizeAssistantPersistenceCandidate": "computeAssistantPersistenceCandidate",
+		"shouldSkipUserInputPersistence":         "decideUserInputPersistenceSkip",
+	}[name]; worker != "" {
+		body += "\n" + extractArchiveCenterJSFunction(t, src, worker)
+	}
+	return body
 }
 
 func TestDashboardNoticeTierRendersBelowWarningRuntime(t *testing.T) {

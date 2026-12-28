@@ -1,8 +1,8 @@
 //@name Archive Center Fork
-//@display-name Archive Center Fork 4.9.0.30
+//@display-name Archive Center Fork 4.9.0.31
 //@author memory-scaffold
 //@api 3.0
-//@version 4.9.0.30
+//@version 4.9.0.31
 //@update-url https://raw.githubusercontent.com/nanigaarimasuka/archive-center-fork/custom/release/Archive%20Center.js
 
 // ════════════════════════════════════════════════════════════════
@@ -39,7 +39,7 @@
   const LOG_PREFIX = "[MemOrch]";
   // The upstream release this fork is based on, then the fork revision.
   // Risu offers an update when the @version above grows.
-  const VERSION = "4.9.0.30";
+  const VERSION = "4.9.0.31";
   const BUILD_ID = VERSION;
   const BUILD_CHANNEL = "stable";
   const BUILD_TIME = "2026-09-27 KST";
@@ -18358,6 +18358,12 @@
           fetched: true,
         };
       }
+      // Outside debug mode the backend sends the plan once, in injection_pack.
+      const renderModel = result.input_transparency_model;
+      const packPlan = result.injection_pack && result.injection_pack.payload_application_plan;
+      if (renderModel && packPlan && !renderModel.payload_application_plan) {
+        renderModel.payload_application_plan = packPlan;
+      }
       return {
         source: mappedSource,
         backendInstanceId: String(result.backend_instance_id || "").trim(),
@@ -27119,9 +27125,25 @@
     return false;
   }
 
+  // Asked for every message of the open chat, like
+  // normalizeAssistantPersistenceCandidate, and remembered the same way.
   function shouldSkipUserInputPersistence(content) {
+    const text = String(content || "");
+    const self = shouldSkipUserInputPersistence;
+    const known = self.known && self.known.get(text);
+    if (known !== undefined) return known;
+    if (!self.known || self.knownChars > 12000000) {
+      self.known = new Map();
+      self.knownChars = 0;
+    }
+    const skip = decideUserInputPersistenceSkip(text);
+    self.known.set(text, skip);
+    self.knownChars += text.length;
+    return skip;
+  }
+
+  function decideUserInputPersistenceSkip(text) {
     try {
-      const text = String(content || "");
       if (!text.trim()) return true;
       if (isBoundaryOnlyUserInput(text)) return true;
       if (isRisuHistoryTrimCommandText(text)) return true;
@@ -29713,9 +29735,25 @@
     return text;
   }
 
+  // Several steps of a turn ask this for every reply of the open chat, so the
+  // answers are kept by text, on the function itself.
   function normalizeAssistantPersistenceCandidate(text) {
+    if (typeof text !== "string") return "";
+    const self = normalizeAssistantPersistenceCandidate;
+    const known = self.known && self.known.get(text);
+    if (known !== undefined) return known;
+    if (!self.known || self.knownChars > 12000000) {
+      self.known = new Map();
+      self.knownChars = 0;
+    }
+    const candidate = computeAssistantPersistenceCandidate(text);
+    self.known.set(text, candidate);
+    self.knownChars += text.length;
+    return candidate;
+  }
+
+  function computeAssistantPersistenceCandidate(text) {
     try {
-      if (typeof text !== "string") return "";
       const canonicalText = canonicalizeAssistantOutputForPersistence(text, null, "normalize_assistant_persistence");
       const clean = sanitizeNarrativeOutputForDisplay(canonicalText);
       if (!String(clean || "").trim()) return "";
@@ -48257,6 +48295,9 @@ button:disabled,input:disabled,select:disabled,textarea:disabled{opacity:.45;cur
     if (!sid || !Number.isFinite(turn) || turn <= 0) return;
     Promise.resolve().then(function completeTurnTargetedRefresh() {
         try {
+          // Opening the panel loads the timeline, and in a long chat it is
+          // over a megabyte.
+          if (!panelOpen) return;
           const selectedSid = String(_timelineState.selectedSessionId || _timelineState.sessionId || _timelineState.currentSessionId || "");
           if (selectedSid && selectedSid !== sid) return;
           debugLog("complete_turn_targeted_refresh", sid, turn);
