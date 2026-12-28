@@ -2101,6 +2101,14 @@ func prepareTurnSummaryForm(summary *prepareTurnPriorityTurnSummaryCandidate, me
 	return form
 }
 
+// prepareTurnLineKey names a delivered line for its order. A line of a form is
+// named by the form and what is written before it, so that it need not be
+// rendered to be remembered; text is the whole line otherwise.
+type prepareTurnLineKey struct {
+	text string
+	form *prepareTurnMemoryForm
+}
+
 func prepareTurnPrioritySummaryMap(candidate prepareTurnPriorityTurnSummaryCandidate) map[string]any {
 	out := map[string]any{
 		"summary_id": candidate.SummaryID, "source_ref": candidate.SourceRef,
@@ -2330,31 +2338,17 @@ func renderPrepareTurnPriorityMemoryDeliveryPlan(out *prepareTurnInjectionAssemb
 	borrowing := false
 	protectedHasGuard := strings.Contains(out.ProtectedMemoryText, prepareTurnProtectedCardGuard)
 	// A later budget pass must not change the original reading/selection order.
-	// Lines are kept by their SHA-256: equal lines share an order as before,
-	// and the long lines of deferred candidates need not be kept.
-	lineOrder := map[string]map[[sha256.Size]byte]int{}
-	rememberLineOrderHash := func(lane string, sum [sha256.Size]byte) int {
+	lineOrder := map[string]map[prepareTurnLineKey]int{}
+	rememberLineOrder := func(lane string, line prepareTurnLineKey) int {
 		if lineOrder[lane] == nil {
-			lineOrder[lane] = map[[sha256.Size]byte]int{}
+			lineOrder[lane] = map[prepareTurnLineKey]int{}
 		}
-		if _, exists := lineOrder[lane][sum]; !exists {
-			lineOrder[lane][sum] = len(lineOrder[lane])
+		order, exists := lineOrder[lane][line]
+		if !exists {
+			order = len(lineOrder[lane])
+			lineOrder[lane][line] = order
 		}
-		return lineOrder[lane][sum]
-	}
-	rememberLineOrder := func(lane, line string) int {
-		return rememberLineOrderHash(lane, sha256.Sum256([]byte(line)))
-	}
-	// The hash of a candidate's line, once per form and prefixes.
-	candidateLineHashes := map[prepareTurnCandidateLineKey][sha256.Size]byte{}
-	candidateLineHash := func(ref, turn string, form *prepareTurnMemoryForm) [sha256.Size]byte {
-		key := prepareTurnCandidateLineKey{ref, turn, form}
-		sum, ok := candidateLineHashes[key]
-		if !ok {
-			sum = key.hash()
-			candidateLineHashes[key] = sum
-		}
-		return sum
+		return order
 	}
 	// The same complete texts are collapsed several times per candidate.
 	collapsedTexts := map[prepareTurnTextStorage]string{}
@@ -2547,7 +2541,7 @@ func renderPrepareTurnPriorityMemoryDeliveryPlan(out *prepareTurnInjectionAssemb
 			if lane == "protected_secret" {
 				rendered = strings.ReplaceAll(item, prepareTurnProtectedCardGuard, "")
 			}
-			order := rememberLineOrder(lane, rendered)
+			order := rememberLineOrder(lane, prepareTurnLineKey{text: rendered})
 			edit := layoutFor(lane).preview(prepareTurnMemoryReadingRow{Order: order, Plain: rendered})
 			newChars := appendedChars(lane, edit.delta, nil)
 			delta, reason := budgetReason(lane, newChars)
@@ -2645,7 +2639,7 @@ func renderPrepareTurnPriorityMemoryDeliveryPlan(out *prepareTurnInjectionAssemb
 			line = "- [" + ref + "] " + strings.TrimPrefix(line, "- ")
 		}
 		lane := "event_recent"
-		order := rememberLineOrder(lane, line)
+		order := rememberLineOrder(lane, prepareTurnLineKey{text: line})
 		row := prepareTurnMemoryReadingRow{Order: order, Plain: line}
 		if summary.Minimum != nil {
 			form := summary.Minimum
@@ -2731,12 +2725,12 @@ func renderPrepareTurnPriorityMemoryDeliveryPlan(out *prepareTurnInjectionAssemb
 		if candidate.Minimum != nil && candidate.Minimum.partsText {
 			candidate.RenderedText = ""
 			candidate.renderedPrefix, candidate.renderedLazy = refPrefix+turnPrefix, true
-			order = rememberLineOrderHash(lane, candidateLineHash(refPrefix, turnPrefix, candidate.Minimum))
+			order = rememberLineOrder(lane, prepareTurnLineKey{text: refPrefix + turnPrefix, form: candidate.Minimum})
 		} else {
 			line = "- " + refPrefix + turnPrefix + prepareTurnMemoryReadingText(*candidate)
 			candidate.RenderedText = line[len("- "):]
 			candidate.renderedLazy = false
-			order = rememberLineOrder(lane, line)
+			order = rememberLineOrder(lane, prepareTurnLineKey{text: line})
 		}
 		renderLine := func() {
 			if candidate.renderedLazy {
@@ -2819,7 +2813,6 @@ func renderPrepareTurnPriorityMemoryDeliveryPlan(out *prepareTurnInjectionAssemb
 				enrichedDelta, enrichedReason := budgetReason(lane, enrichedChars)
 				if enrichedReason == "" {
 					candidate.RenderedText, candidate.renderedLazy = enrichedText, false
-					lineOrder[lane][sha256.Sum256([]byte("- "+enrichedText))] = order
 					candidate.IdentityMetadata = append([]string(nil), metadataText...)
 					line = "- " + enrichedText
 					newChars = enrichedChars
@@ -2944,15 +2937,6 @@ func renderPrepareTurnPriorityMemoryDeliveryPlan(out *prepareTurnInjectionAssemb
 			appendItem(item)
 		}
 	}
-	lineKeys := []prepareTurnCandidateLineKey{}
-	for index := range resolved {
-		candidate := &resolved[index]
-		if candidate.Minimum != nil && candidate.Minimum.partsText && multiAgentWants(out.Preprocessing, candidate.Lane, candidate.CanonicalFactID, false) {
-			ref, turn := linePrefixes(candidate)
-			lineKeys = append(lineKeys, prepareTurnCandidateLineKey{ref, turn, candidate.Minimum})
-		}
-	}
-	candidateLineHashes = prepareTurnCandidateLineHashes(lineKeys)
 	primeDeliveryParts()
 	selectPriorityItems()
 	if budgetMode != "custom" {

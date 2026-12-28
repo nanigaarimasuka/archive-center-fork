@@ -1,8 +1,6 @@
 package httpapi
 
 import (
-	"bytes"
-	"crypto/sha256"
 	"strings"
 	"sync"
 
@@ -61,50 +59,6 @@ func (p *prepareTurnRequestPreparation) primeReadingFingerprints(seeds []prepare
 			return digest
 		})
 	})
-}
-
-// prepareTurnCandidateLineKey names a delivered line before it is rendered:
-// "- " + ref + turn + the form's text.
-type prepareTurnCandidateLineKey struct {
-	ref, turn string
-	form      *prepareTurnMemoryForm
-}
-
-func (k prepareTurnCandidateLineKey) hash() (sum [sha256.Size]byte) {
-	if !k.form.partsText {
-		return sha256.Sum256([]byte("- " + k.ref + k.turn + k.form.Text))
-	}
-	// Tens of thousands of long lines are hashed and most are never delivered,
-	// so they are written to a reused buffer instead of rendered as strings.
-	text := candidateLineBuffers.Get().(*bytes.Buffer)
-	defer candidateLineBuffers.Put(text)
-	text.Reset()
-	prepareTurnWriteMemoryFormText(text, k.form.Heading, k.form.Parts)
-	h := sha256.New()
-	h.Write([]byte("- " + k.ref + k.turn))
-	h.Write(bytes.TrimSpace(text.Bytes())) // as the form's text is trimmed
-	h.Sum(sum[:0])
-	return sum
-}
-
-var candidateLineBuffers = sync.Pool{New: func() any { return &bytes.Buffer{} }}
-
-// prepareTurnCandidateLineHashes hashes the distinct lines among keys.
-func prepareTurnCandidateLineHashes(keys []prepareTurnCandidateLineKey) map[prepareTurnCandidateLineKey][sha256.Size]byte {
-	out := make(map[prepareTurnCandidateLineKey][sha256.Size]byte, len(keys))
-	distinct := make([]prepareTurnCandidateLineKey, 0, len(keys))
-	for _, key := range keys {
-		if _, ok := out[key]; !ok {
-			out[key] = [sha256.Size]byte{}
-			distinct = append(distinct, key)
-		}
-	}
-	sums := make([][sha256.Size]byte, len(distinct))
-	prepareTurnParallelFor(len(distinct), func(i int) { sums[i] = distinct[i].hash() })
-	for i, key := range distinct {
-		out[key] = sums[i]
-	}
-	return out
 }
 
 // prepareTurnPublicMemoryFacts is the part of publicMemorySeeds that depends

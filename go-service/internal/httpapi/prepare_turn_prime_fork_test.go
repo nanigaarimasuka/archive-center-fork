@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"crypto/sha256"
 	"fmt"
 	"math/rand"
 	"reflect"
@@ -47,32 +46,6 @@ func TestPrimeFactSeedsMatchesTheSerialKeysAndScores(t *testing.T) {
 	}
 	if (*prepareTurnRequestPreparation)(nil).primeFactSeeds(primedSeeds, queries, "lamp") != nil {
 		t.Fatal("a missing preparation should give no keys")
-	}
-}
-
-func TestPrepareTurnCandidateLineHashesHashTheRenderedLine(t *testing.T) {
-	keys := []prepareTurnCandidateLineKey{}
-	for i := 0; i < 20; i++ {
-		form := &prepareTurnMemoryForm{Heading: fmt.Sprintf("h%d", i), partsText: true, Parts: []*prepareTurnMemoryFormPart{{Key: "/a", Text: "the gate is open"}}}
-		key := prepareTurnCandidateLineKey{"[M1] ", "[source turn 3] ", form}
-		keys = append(keys, key, key, prepareTurnCandidateLineKey{"", "", form})
-	}
-	// Texts that trimming changes, and one stored whole.
-	for _, form := range []*prepareTurnMemoryForm{
-		{Heading: " \n", partsText: true, Parts: []*prepareTurnMemoryFormPart{{Text: "a \u3000"}, {Text: " b"}, {Text: "\t"}}},
-		{Heading: "", partsText: true},
-		{Heading: "unused", Text: " kept as it is "},
-	} {
-		keys = append(keys, prepareTurnCandidateLineKey{"", "", form})
-	}
-	got := prepareTurnCandidateLineHashes(keys)
-	if len(got) != 43 {
-		t.Fatalf("distinct lines = %d", len(got))
-	}
-	for key, sum := range got {
-		if sum != sha256.Sum256([]byte("- "+key.ref+key.turn+key.form.text())) {
-			t.Fatal("hash differs from the rendered line's")
-		}
 	}
 }
 
