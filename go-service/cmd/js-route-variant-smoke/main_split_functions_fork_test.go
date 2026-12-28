@@ -60,3 +60,15 @@ func extractFailedQueueDrainForTest(t *testing.T, src string) string {
 	// Their own fixtures cover when an answer asks for a new key.
 	return strings.Join(parts, "\n") + "\nfunction completeTurnNeedsFreshReconciliationRetry() { return false; }"
 }
+
+// extractPendingCompleteTurnForTest takes the turn that waits for the chat to
+// confirm it, with the steps of sending it again.
+func extractPendingCompleteTurnForTest(t *testing.T, src string) string {
+	t.Helper()
+	parts := []string{extractJSFunctionsForTest(t, src, "showPendingCompleteTurn", "endPendingCompleteTurn")}
+	for _, name := range []string{"keepPendingCompleteTurnWaiting", "pendingCompleteTurnIsStillOpen", "retryPendingReconciliation",
+		"acceptPendingCompleteTurn", "moveUnsentCompleteTurnToFailedQueue", "resumePendingCompleteTurn", "queuePendingCompleteTurnPayload"} {
+		parts = append(parts, extractArchiveCenterJSAsyncFunction(t, src, name))
+	}
+	return strings.Join(parts, "\n")
+}

@@ -1668,7 +1668,7 @@ func TestArchiveCenterJSCompleteTurnQueueSeparatesRawSaveFromDerivedRetry(t *tes
 		t.Fatal("complete-turn queue is missing backend idempotency status check")
 	}
 	for _, marker := range []string{
-		"requestStatus.raw_saved === true",
+		"known.raw_saved === true",
 		"result.derived_retry_required === true",
 		"raw saved; derived retry owned by backend",
 	} {

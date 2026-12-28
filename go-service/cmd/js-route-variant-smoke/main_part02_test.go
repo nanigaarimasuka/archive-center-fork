@@ -639,7 +639,7 @@ func TestBackendOwnedLongOperationsDoNotUsePluginRequestTimeout(t *testing.T) {
 		// tryPrepareTurn has short source-only and long full-preparation modes;
 		// TestTurnPreparationTransportAndRetryReplay executes both policies.
 		{`resendQueuedCompleteTurn`, `bridgeFetchWithRetry("/complete-turn"`},
-		{`queuePendingCompleteTurnPayload`, `result = await bridgeFetchWithRetry(`},
+		{`resumePendingCompleteTurn`, `result = await bridgeFetchWithRetry(`},
 		{`tryCompleteTurn`, `/complete-turn`},
 		{`resetArchiveDatabaseFromDebugUI`, `/admin/database-reset`},
 		{`runEpisodeBackfillOnlyForSession`, `/admin/rescan`},

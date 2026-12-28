@@ -21553,297 +21553,210 @@
     };
   }
 
-  async function queuePendingCompleteTurnPayload(payload, reason, requiredObservationChangeFrom, options = {}) {
-    const sid = String(payload && payload.chat_session_id || "").trim();
-    if (!sid || !payload) return false;
-    const requestContext = options.requestContext && typeof options.requestContext === "object"
-      ? options.requestContext
-      : null;
-    const previousRecoveryKey = String(options.previousRecoveryKey || "").trim();
-    if (options.persist !== false) {
-      const persisted = await persistPendingFinalConfirmationRecovery(
-        payload,
-        reason,
-        requiredObservationChangeFrom,
-        previousRecoveryKey
-      );
-      if (!persisted) return false;
+  function showPendingCompleteTurn(turnIndex, status, detail, failReasons, source = "backend") {
+    updateRuntimeState("lastCompleteTurnStatus", status, { turnIndex, source, detail, failReasons });
+  }
+
+  // The turn is not sent again. Returns how that was stored.
+  function endPendingCompleteTurn(pending, code) {
+    pending.state = "terminal";
+    if (pending.requestContext && pending.requestContext.state !== "superseded") {
+      pending.requestContext.state = "terminal";
     }
-    const pending = {
-      kind: "backend_observation_retry",
-      sessionId: sid,
-      requestType: "model",
-      requestContext,
-      candidateContent: String(payload.assistant_content || ""),
-      payload,
-      requiredObservationChangeFrom: String(requiredObservationChangeFrom || ""),
-      recoveryKey: pendingFinalConfirmationRecoveryKey(payload),
-      reconciliationRequired: options.reconciliationRequired === true,
-      inFlight: false,
-      resume: null,
-    };
-    pending.resume = async function resumePendingCompleteTurnPayload(observation) {
-      if (pending.reconciliationRequired) {
-        const requestKey = String(payload && payload.client_meta && payload.client_meta.idempotency_key || "").trim();
-        const requestStatus = requestKey
-          ? await bridgeFetch(
-              "/complete-turn/request-status?idempotency_key=" + encodeURIComponent(requestKey),
-              { method: "GET", timeoutMs: getRequestTimeoutSettingMs() }
-            )
-          : null;
-        const status = String(requestStatus && requestStatus.status || "");
-        if (!requestKey || !requestStatus || status === "error" || status === "processing") {
-          const reconciliationCode = !requestKey
-            ? "pending_recovery_idempotency_key_missing"
-            : status === "processing"
-              ? "pending_recovery_idempotency_processing"
-              : "pending_recovery_idempotency_reconciliation_unavailable";
-          pending.state = "terminal";
-          if (pending.requestContext && pending.requestContext.state !== "superseded") {
-            pending.requestContext.state = "terminal";
-          }
-          const transition = await markPendingFinalConfirmationRecoveryTerminal(
-            payload,
-            pending.recoveryKey,
-            reconciliationCode
-          );
-          const transitionCode = String(
-            transition && transition.plugin_persisted === false
-              ? transition.code
-              : reconciliationCode
-          );
-          updateRuntimeState("lastCompleteTurnStatus", "fail", {
-            turnIndex: payload.turn_index,
-            source: "backend",
-            detail: transitionCode,
-            failReasons: [transitionCode],
-          });
-          return;
-        }
-        if (status === "completed" && (requestStatus.raw_saved === true || requestStatus.save_ok === true)) {
-          await removePendingFinalConfirmationRecovery(
-            payload,
-            pending.recoveryKey,
-            "pending_recovery_reconciled_complete"
-          );
-          updateRuntimeState("lastCompleteTurnStatus", requestStatus.reconciliation_required === true ? "warn" : "ok", {
-            turnIndex: payload.turn_index,
-            source: "backend",
-            detail: String(requestStatus.code || "pending_recovery_reconciled_complete"),
-            failReasons: requestStatus.reconciliation_required === true
-              ? [String(requestStatus.code || "reconciliation_required")]
-              : [],
-          });
-          return;
-        }
-        if (
-          status === "completed"
-          && (requestStatus.retryable === false || requestStatus.queue_action === "discard")
-        ) {
-          await removePendingFinalConfirmationRecovery(
-            payload,
-            pending.recoveryKey,
-            String(requestStatus.code || "pending_recovery_reconciled_terminal")
-          );
-          updateRuntimeState("lastCompleteTurnStatus", "fail", {
-            turnIndex: payload.turn_index,
-            source: "backend",
-            detail: String(requestStatus.code || "pending_recovery_reconciled_terminal"),
-            failReasons: [String(requestStatus.code || "pending_recovery_reconciled_terminal")],
-          });
-          return;
-        }
-        if (status !== "unknown" && status !== "completed") {
-          pending.state = "terminal";
-          const transition = await markPendingFinalConfirmationRecoveryTerminal(
-            payload,
-            pending.recoveryKey,
-            "pending_recovery_idempotency_status_invalid"
-          );
-          const transitionCode = String(
-            transition && transition.plugin_persisted === false
-              ? transition.code
-              : "pending_recovery_idempotency_status_invalid"
-          );
-          updateRuntimeState("lastCompleteTurnStatus", "fail", {
-            turnIndex: payload.turn_index,
-            source: "backend",
-            detail: transitionCode,
-            failReasons: [transitionCode],
-          });
-          return;
-        }
-        pending.reconciliationRequired = false;
-      }
-      if (!await refreshQueuedCompleteTurnSourceObservation(payload, { allowSourceReplacement: true })) {
-        pending.inFlight = false;
-        pending.requiredObservationChangeFrom = String(observation && observation.observationKey || pending.requiredObservationChangeFrom || "");
-        await persistPendingFinalConfirmationRecovery(
-          payload,
-          reason,
-          pending.requiredObservationChangeFrom,
-          pending.recoveryKey
-        );
-        pending.recoveryKey = pendingFinalConfirmationRecoveryKey(payload);
-        queuePendingFinalConfirmation(pending);
-        return;
-      }
-      let result = null;
-      try {
-        result = await bridgeFetchWithRetry(
-          "/complete-turn",
-          { method: "POST", body: payload, timeoutMs: 0 },
-          1
-        );
-      } catch {
-        result = null;
-      }
-      if (result && result.status === "rejected" && result.queue_action === "retry_after_new_observation") {
-        const requiredKey = String(observation && observation.observationKey || completeTurnPayloadObservationKey(payload) || pending.requiredObservationChangeFrom || "");
-        const requeued = await queuePendingCompleteTurnPayload(
-          payload,
-          String(result.code || "pending_confirmation"),
-          requiredKey,
-          { previousRecoveryKey: pending.recoveryKey, requestContext: pending.requestContext || null }
-        );
-        if (!requeued) {
-          pending.inFlight = false;
-          pending.requiredObservationChangeFrom = requiredKey;
-          queuePendingFinalConfirmation(pending);
-          updateRuntimeState("lastError", "error", {
-            detail: "pending final confirmation persistence update failed",
-          });
-        }
-        return;
-      }
-      if (result && (result.queue_action === "discard"
-        || (result.retryable === false && !(result.status === "ok" && result.save_ok === true)))) {
-        await removePendingFinalConfirmationRecovery(payload, pending.recoveryKey);
-        updateRuntimeState("lastCompleteTurnStatus", result.status === "rejected" ? "skipped" : "fail", {
-          turnIndex: payload.turn_index,
-          source: "backend",
-          detail: String(result.code || "terminal_complete_turn_result"),
-          failReasons: Array.isArray(result.fail_reasons) ? result.fail_reasons : [],
-        });
-        return;
-      }
-      if (completeTurnNeedsFreshReconciliationRetry(result)) {
-        if (!applyBackendCompleteTurnReconciliationRetryKey(payload, result)) {
-          await removePendingFinalConfirmationRecovery(
-            payload,
-            pending.recoveryKey,
-            "reconciliation_retry_key_missing"
-          );
-          updateRuntimeState("lastCompleteTurnStatus", "fail", {
-            turnIndex: result.turn_index || payload.turn_index,
-            source: "backend",
-            detail: "reconciliation_retry_key_missing",
-            failReasons: ["reconciliation_retry_key_missing"],
-          });
-          return;
-        }
-        const queueResult = await persistFailedQueueAdmission(
-          "complete_turn",
-          payload,
-          enqueue("complete_turn", payload)
-        );
-        if (queueResult && queueResult.queued) {
-          await removePendingFinalConfirmationRecovery(
-            payload,
-            pending.recoveryKey,
-            "moved_to_fresh_reconciliation_retry"
-          );
-        } else {
-          pending.inFlight = false;
-          await persistPendingFinalConfirmationRecovery(
-            payload,
-            "fresh_reconciliation_retry_queue_failed",
-            "",
-            pending.recoveryKey
-          );
-          pending.recoveryKey = pendingFinalConfirmationRecoveryKey(payload);
-          queuePendingFinalConfirmation(pending);
-        }
-        updateRuntimeState("lastCompleteTurnStatus", queueResult && queueResult.queued ? "warn" : "fail", {
-          turnIndex: result.turn_index || payload.turn_index,
-          source: "backend",
-          detail: queueResult && queueResult.queued
-            ? "raw saved; reconciliation retry retained with fresh idempotency"
-            : String(queueResult && queueResult.code || "reconciliation_retry_queue_failed"),
-          failReasons: Array.isArray(result.fail_reasons) ? result.fail_reasons : ["reconciliation_required"],
-        });
-        return;
-      }
-      if (result && result.save_ok === true) {
-        await removePendingFinalConfirmationRecovery(payload, pending.recoveryKey);
-        updateRuntimeState("lastSaveStatus", "ok", {
-          turnIndex: result.turn_index || payload.turn_index,
-          detail: result.derived_retry_required === true
-            ? "raw saved; derived retry owned by backend"
-            : "saved after RisuAI final confirmation",
-        });
-        const reconciliationRequired = result.reconciliation_required === true;
-        updateRuntimeState("lastCompleteTurnStatus", result.derived_retry_required === true || reconciliationRequired ? "warn" : "ok", {
-          turnIndex: result.turn_index || payload.turn_index,
-          source: "backend",
-          detail: reconciliationRequired
-            ? String(result.code || "raw_saved_reconciliation_required")
-            : result.derived_retry_required === true ? "raw_saved_derived_retry_pending" : "accepted",
-          failReasons: Array.isArray(result.fail_reasons) ? result.fail_reasons : [],
-        });
-        return;
-      }
-      const queueResult = await persistFailedQueueAdmission(
-        "complete_turn",
-        payload,
-        enqueue("complete_turn", payload)
-      );
-      if (!queueResult || !queueResult.queued) {
-        const terminalCode = String(queueResult && queueResult.code || "failed_queue_admission_failed");
-        pending.state = "terminal";
-        if (pending.requestContext && pending.requestContext.state !== "superseded") {
-          pending.requestContext.state = "terminal";
-        }
-        const incidentTransition = await markPendingFinalConfirmationRecoveryTerminal(
-          payload,
-          pending.recoveryKey,
-          terminalCode
-        );
-        const incidentDurable = !!(incidentTransition && incidentTransition.durable);
-        const incidentDetail = incidentTransition && incidentTransition.plugin_persisted === false
-          ? String(incidentTransition.code || "pending_terminal_persistence_failed_unfenced")
-          : terminalCode;
-        updateRuntimeState("lastError", "error", {
-          detail: incidentDurable ? incidentDetail : String(
-            incidentTransition && incidentTransition.code || "pending_terminal_persistence_failed_unfenced"
-          ),
-          queueResult: queueResult || null,
-        });
-        updateRuntimeState("lastCompleteTurnStatus", "fail", {
-          turnIndex: payload.turn_index,
-          source: "local",
-          detail: incidentDurable ? incidentDetail : String(
-            incidentTransition && incidentTransition.code || "pending_terminal_persistence_failed_unfenced"
-          ),
-          failReasons: [incidentDurable ? incidentDetail : String(
-            incidentTransition && incidentTransition.code || "pending_terminal_persistence_failed_unfenced"
-          )],
-        });
-        return;
-      }
+    return markPendingFinalConfirmationRecoveryTerminal(pending.payload, pending.recoveryKey, code);
+  }
+
+  // The turn goes back to waiting, until the chat shows something new.
+  async function keepPendingCompleteTurnWaiting(pending, reason, observationKey) {
+    pending.inFlight = false;
+    await persistPendingFinalConfirmationRecovery(pending.payload, reason, observationKey, pending.recoveryKey);
+    pending.recoveryKey = pendingFinalConfirmationRecoveryKey(pending.payload);
+    queuePendingFinalConfirmation(pending);
+  }
+
+  // After a reload nobody knows how far the request got, so the backend is
+  // asked first. False when nothing is left to be sent.
+  async function pendingCompleteTurnIsStillOpen(pending) {
+    const { payload } = pending;
+    const requestKey = String(payload.client_meta && payload.client_meta.idempotency_key || "").trim();
+    const known = requestKey
+      ? await bridgeFetch(
+          "/complete-turn/request-status?idempotency_key=" + encodeURIComponent(requestKey),
+          { method: "GET", timeoutMs: getRequestTimeoutSettingMs() }
+        )
+      : null;
+    const status = String(known && known.status || "");
+    let endCode = "";
+    if (!requestKey) endCode = "pending_recovery_idempotency_key_missing";
+    else if (status === "processing") endCode = "pending_recovery_idempotency_processing";
+    else if (!known || status === "error") endCode = "pending_recovery_idempotency_reconciliation_unavailable";
+    else if (status !== "unknown" && status !== "completed") endCode = "pending_recovery_idempotency_status_invalid";
+    if (endCode) {
+      const transition = await endPendingCompleteTurn(pending, endCode);
+      const code = String(transition && transition.plugin_persisted === false ? transition.code : endCode);
+      showPendingCompleteTurn(payload.turn_index, "fail", code, [code]);
+      return false;
+    }
+    if (status === "completed" && (known.raw_saved === true || known.save_ok === true)) {
+      const reconcile = known.reconciliation_required === true;
+      await removePendingFinalConfirmationRecovery(payload, pending.recoveryKey, "pending_recovery_reconciled_complete");
+      showPendingCompleteTurn(payload.turn_index, reconcile ? "warn" : "ok",
+        String(known.code || "pending_recovery_reconciled_complete"),
+        reconcile ? [String(known.code || "reconciliation_required")] : []);
+      return false;
+    }
+    if (status === "completed" && (known.retryable === false || known.queue_action === "discard")) {
+      const code = String(known.code || "pending_recovery_reconciled_terminal");
+      await removePendingFinalConfirmationRecovery(payload, pending.recoveryKey, code);
+      showPendingCompleteTurn(payload.turn_index, "fail", code, [code]);
+      return false;
+    }
+    return true;
+  }
+
+  // The raw turn is saved, what follows from it is not: that is asked for with
+  // a new key, through the queue of failed requests.
+  async function retryPendingReconciliation(pending, result) {
+    const { payload } = pending;
+    const turnIndex = result.turn_index || payload.turn_index;
+    if (!applyBackendCompleteTurnReconciliationRetryKey(payload, result)) {
+      await removePendingFinalConfirmationRecovery(payload, pending.recoveryKey, "reconciliation_retry_key_missing");
+      showPendingCompleteTurn(turnIndex, "fail", "reconciliation_retry_key_missing", ["reconciliation_retry_key_missing"]);
+      return;
+    }
+    const admission = await persistFailedQueueAdmission("complete_turn", payload, enqueue("complete_turn", payload));
+    const queued = !!(admission && admission.queued);
+    if (queued) {
+      await removePendingFinalConfirmationRecovery(payload, pending.recoveryKey, "moved_to_fresh_reconciliation_retry");
+    } else {
+      await keepPendingCompleteTurnWaiting(pending, "fresh_reconciliation_retry_queue_failed", "");
+    }
+    showPendingCompleteTurn(turnIndex, queued ? "warn" : "fail",
+      queued
+        ? "raw saved; reconciliation retry retained with fresh idempotency"
+        : String(admission && admission.code || "reconciliation_retry_queue_failed"),
+      Array.isArray(result.fail_reasons) ? result.fail_reasons : ["reconciliation_required"]);
+  }
+
+  async function acceptPendingCompleteTurn(pending, result) {
+    const turnIndex = result.turn_index || pending.payload.turn_index;
+    const derivedLater = result.derived_retry_required === true;
+    const reconcile = result.reconciliation_required === true;
+    await removePendingFinalConfirmationRecovery(pending.payload, pending.recoveryKey);
+    updateRuntimeState("lastSaveStatus", "ok", {
+      turnIndex,
+      detail: derivedLater
+        ? "raw saved; derived retry owned by backend"
+        : "saved after RisuAI final confirmation",
+    });
+    let detail = derivedLater ? "raw_saved_derived_retry_pending" : "accepted";
+    if (reconcile) detail = String(result.code || "raw_saved_reconciliation_required");
+    showPendingCompleteTurn(turnIndex, derivedLater || reconcile ? "warn" : "ok", detail,
+      Array.isArray(result.fail_reasons) ? result.fail_reasons : []);
+  }
+
+  // The request did not get through: the queue of failed requests takes it.
+  async function moveUnsentCompleteTurnToFailedQueue(pending) {
+    const { payload } = pending;
+    const admission = await persistFailedQueueAdmission("complete_turn", payload, enqueue("complete_turn", payload));
+    if (admission && admission.queued) {
       await removePendingFinalConfirmationRecovery(payload, pending.recoveryKey);
       updateRuntimeState("lastSaveStatus", "fail", {
         turnIndex: payload.turn_index,
         detail: "complete-turn transport retry queued",
       });
+      return;
+    }
+    const code = String(admission && admission.code || "failed_queue_admission_failed");
+    const transition = await endPendingCompleteTurn(pending, code);
+    const detail = transition && transition.durable && transition.plugin_persisted !== false
+      ? code
+      : String(transition && transition.code || "pending_terminal_persistence_failed_unfenced");
+    updateRuntimeState("lastError", "error", { detail, queueResult: admission || null });
+    showPendingCompleteTurn(payload.turn_index, "fail", detail, [detail], "local");
+  }
+
+  // Sends a waiting turn again, now that the chat shows something new.
+  async function resumePendingCompleteTurn(pending, observation) {
+    const { payload } = pending;
+    const observedKey = String(observation && observation.observationKey || "");
+    if (pending.reconciliationRequired) {
+      if (!await pendingCompleteTurnIsStillOpen(pending)) return;
+      pending.reconciliationRequired = false;
+    }
+    if (!await refreshQueuedCompleteTurnSourceObservation(payload, { allowSourceReplacement: true })) {
+      pending.requiredObservationChangeFrom = observedKey || pending.requiredObservationChangeFrom;
+      await keepPendingCompleteTurnWaiting(pending, pending.reason, pending.requiredObservationChangeFrom);
+      return;
+    }
+    let result = null;
+    try {
+      result = await bridgeFetchWithRetry("/complete-turn", { method: "POST", body: payload, timeoutMs: 0 }, 1);
+    } catch {
+      result = null;
+    }
+    if (!result) {
+      await moveUnsentCompleteTurnToFailedQueue(pending);
+      return;
+    }
+    if (result.status === "rejected" && result.queue_action === "retry_after_new_observation") {
+      const requiredKey = String(observedKey || completeTurnPayloadObservationKey(payload) || pending.requiredObservationChangeFrom);
+      const requeued = await queuePendingCompleteTurnPayload(
+        payload,
+        String(result.code || "pending_confirmation"),
+        requiredKey,
+        { previousRecoveryKey: pending.recoveryKey, requestContext: pending.requestContext || null }
+      );
+      if (!requeued) {
+        pending.inFlight = false;
+        pending.requiredObservationChangeFrom = requiredKey;
+        queuePendingFinalConfirmation(pending);
+        updateRuntimeState("lastError", "error", {
+          detail: "pending final confirmation persistence update failed",
+        });
+      }
+      return;
+    }
+    if (result.queue_action === "discard"
+      || (result.retryable === false && !(result.status === "ok" && result.save_ok === true))) {
+      await removePendingFinalConfirmationRecovery(payload, pending.recoveryKey);
+      showPendingCompleteTurn(payload.turn_index, result.status === "rejected" ? "skipped" : "fail",
+        String(result.code || "terminal_complete_turn_result"),
+        Array.isArray(result.fail_reasons) ? result.fail_reasons : []);
+      return;
+    }
+    if (completeTurnNeedsFreshReconciliationRetry(result)) await retryPendingReconciliation(pending, result);
+    else if (result.save_ok === true) await acceptPendingCompleteTurn(pending, result);
+    else await moveUnsentCompleteTurnToFailedQueue(pending);
+  }
+
+  async function queuePendingCompleteTurnPayload(payload, reason, requiredObservationChangeFrom, options = {}) {
+    const sid = String(payload && payload.chat_session_id || "").trim();
+    if (!sid) return false;
+    if (options.persist !== false && !await persistPendingFinalConfirmationRecovery(
+      payload,
+      reason,
+      requiredObservationChangeFrom,
+      String(options.previousRecoveryKey || "").trim()
+    )) return false;
+    const pending = {
+      kind: "backend_observation_retry",
+      sessionId: sid,
+      requestType: "model",
+      requestContext: options.requestContext && typeof options.requestContext === "object"
+        ? options.requestContext
+        : null,
+      candidateContent: String(payload.assistant_content || ""),
+      payload,
+      reason,
+      requiredObservationChangeFrom: String(requiredObservationChangeFrom || ""),
+      recoveryKey: pendingFinalConfirmationRecoveryKey(payload),
+      reconciliationRequired: options.reconciliationRequired === true,
+      inFlight: false,
+      resume: observation => resumePendingCompleteTurn(pending, observation),
     };
     if (!queuePendingFinalConfirmation(pending)) return false;
-    updateRuntimeState("lastCompleteTurnStatus", "idle", {
-      turnIndex: payload.turn_index,
-      source: "backend",
-      detail: String(reason || "pending_confirmation"),
-      failReasons: [],
-    });
+    showPendingCompleteTurn(payload.turn_index, "idle", String(reason || "pending_confirmation"), []);
     return true;
   }
 

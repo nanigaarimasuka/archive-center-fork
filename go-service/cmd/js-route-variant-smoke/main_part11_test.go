@@ -4428,7 +4428,7 @@ func TestConfirmedPendingFinalQueueFailureBecomesTerminalIncident(t *testing.T) 
 	src := readArchiveCenterJS(t)
 	functions := extractArchiveCenterJSFunction(t, src, "completeTurnNeedsFreshReconciliationRetry") +
 		extractArchiveCenterJSFunction(t, src, "pendingFinalConfirmationRecoveryKey") +
-		extractArchiveCenterJSAsyncFunction(t, src, "queuePendingCompleteTurnPayload")
+		extractPendingCompleteTurnForTest(t, src)
 	script := functions + `
 const requestContext={state:"captured"};
 let queuedCount=0;
@@ -4753,7 +4753,7 @@ func TestRecoveredPendingRequiresIdempotencyReconciliationBeforeRetry(t *testing
 	}
 	src := readArchiveCenterJS(t)
 	functions := extractArchiveCenterJSFunction(t, src, "pendingFinalConfirmationRecoveryKey") +
-		extractArchiveCenterJSAsyncFunction(t, src, "queuePendingCompleteTurnPayload")
+		extractPendingCompleteTurnForTest(t, src)
 	script := functions + `
 const _finalConfirmationRequestBySession=new Map();
 let pending=null;
