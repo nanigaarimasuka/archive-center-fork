@@ -1163,8 +1163,8 @@ func TestArchiveCenterJSSeq04SanitizeTraceMarkers(t *testing.T) {
 		"trace._inputTransparency.sanitization = trace.sanitization",
 		`debugLog("sanitize trace:", entry.stage, "removed", entry.removedChars, "chars")`,
 		`buildSanitizeTrace("display_output", content, normalizedContent)`,
-		`buildSanitizeTrace("critic_persist_assistant", displayContent, persistedAssistantContent)`,
-		`buildSanitizeTrace("critic_user_input", criticUserInput, safeUser)`,
+		`buildSanitizeTrace("critic_persist_assistant", turn.displayContent, assistantContent)`,
+		`buildSanitizeTrace("critic_user_input", criticUserInput, sanitizeForCritic(criticUserInput))`,
 		`renderItBlockRaw("1-0. Sanitization Trace", sanHtml, false)`,
 		`rows.push(r("Sanitize", changedCount > 0 ? "ok" : "skipped"`,
 	}

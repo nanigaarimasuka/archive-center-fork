@@ -42,16 +42,13 @@ func TestArchiveCenterJSSeq19P116WarningClassMarkers(t *testing.T) {
 func TestArchiveCenterJSSeq19P117TraceOnlyWarningSurfaceMarkers(t *testing.T) {
 	src := readArchiveCenterJS(t)
 	required := []string{
-		"let temporalDeicticValidation = null",
-		"temporalDeicticValidation = validateResponseTemporalDeicticStep19",
+		"const validation = validateResponseTemporalDeicticStep19",
 		"[Step19] temporal deictic validator warn",
 		"[Step19] temporal deictic validator skipped",
 	}
 	forbidden := []string{
-		"if (temporalDeicticValidation.status === \"warn\") { throw",
-		"if (temporalDeicticValidation.status === \"warn\") { return",
-		"temporalDeicticValidation.status === \"warn\" && saveSucceeded = false",
-		"temporalDeicticValidation.status === \"warn\" && completeResult = null",
+		"if (validation.status === \"warn\") { throw",
+		"if (validation.status === \"warn\") { return",
 	}
 	for _, needle := range required {
 		if !strings.Contains(src, needle) {

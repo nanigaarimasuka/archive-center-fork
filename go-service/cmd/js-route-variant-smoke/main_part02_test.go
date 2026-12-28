@@ -736,7 +736,7 @@ func TestArchiveCenterJSOutputListenerObservesOnlyBoundedWorldlineFacts(t *testi
 		`bridgeFetch("/complete-turn"`,
 		"sourceAcceptanceFinality",
 		"_committedOutputPersistenceBySession",
-		"continueAcceptedFinalPersistence(",
+		"persistAcceptedTurn(",
 		"ensureActiveChatCompletedTurnsBackfilled(",
 		"recordRisuHookLifecycle(",
 		"updateRuntimeState(",
@@ -831,8 +831,6 @@ Promise.resolve().then(() => Promise.resolve()).then(() => {
 func TestArchiveCenterJSAppliesPreparedSectionsAndPlan(t *testing.T) {
 	src := readArchiveCenterJS(t)
 	required := []string{
-		"completeSections: ss.complete_sections",
-		`source: "prepare_turn_bundle"`,
 		"payloadApplicationPlan: result.payload_application_plan",
 		"supervisorResult:   result.supervisor_result",
 		"return applyGoPayloadApplicationPlan(payload, orchResult, emptyResult);",

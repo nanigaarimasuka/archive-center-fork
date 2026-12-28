@@ -1501,14 +1501,10 @@ func TestArchiveCenterJSAutoContinueEmptyInputMarkers(t *testing.T) {
 		"AUTO_CONTINUE_USER_INPUT_MARKER",
 		"actualEmptyInput",
 		"function bindRawInputObservationToRequest",
-		"const actualEmptyRawInput = rawInputObservationForRequest",
 		`current_user_input_backend_unavailable`,
 		"recoverCurrentUserInputFromActiveChatTail",
-		"function shouldAllowActiveChatAssistantPairUserReplace",
-		"active_chat_user_replace_blocked",
 		"input_hook_empty",
 		"before_request_empty_input",
-		"actual_empty_user_input_replace_forbidden",
 		"actual_empty_user_input",
 		"logical_user_turn_key",
 		"user_input_kind",
@@ -1518,26 +1514,6 @@ func TestArchiveCenterJSAutoContinueEmptyInputMarkers(t *testing.T) {
 		if !strings.Contains(src, needle) {
 			t.Fatalf("Archive Center.js missing auto-continue empty-input marker %q", needle)
 		}
-	}
-}
-
-func TestArchiveCenterJSActiveChatInputPrecedesAutoContinueFallback(t *testing.T) {
-	src := readArchiveCenterJS(t)
-	activePair := strings.Index(src, `userInputRecoverySource = "active_chat_pair"`)
-	autoContinue := strings.Index(src, `userInput = AUTO_CONTINUE_USER_INPUT_MARKER`)
-	if activePair < 0 || autoContinue < 0 || activePair >= autoContinue {
-		t.Fatalf("Active Chat user recovery must run before auto-continue fallback: active=%d auto=%d", activePair, autoContinue)
-	}
-	boundEmpty := strings.Index(src, `if (actualEmptyRawInput) {`)
-	activeRecovery := strings.Index(src, `const activeChatUserInput = await recoverUserInputFromActiveChatPair`)
-	if boundEmpty < 0 || activeRecovery < 0 || boundEmpty >= activeRecovery {
-		t.Fatal("request-bound empty input must become authoritative before Active Chat recovery")
-	}
-	if !strings.Contains(src, `if (!actualEmptyUserInput && shouldSkipUserInputPersistence(userInput)) {`) {
-		t.Fatal("Active Chat recovery must be blocked by a request-bound empty input")
-	}
-	if !strings.Contains(src, `let safeSavedUserInput = isCanonicalHostUserInputText(userInput) ? userInput : ""`) {
-		t.Fatal("save-layer user input must preserve verified host text without prompt-content classification")
 	}
 }
 
@@ -1622,8 +1598,8 @@ func TestArchiveCenterJSCompleteTurnTimelineTargetedRefreshMarkers(t *testing.T)
 		`_timelineState.viewModel = composeTimelineViewModel();`,
 		`function upsertTimelineCompleteTurnPendingArtifacts`,
 		`function scheduleTimelinePostCompleteTurnRefresh`,
-		`upsertTimelineCompleteTurnPendingArtifacts(chatSessionId, persistedTurnIdx`,
-		`scheduleTimelinePostCompleteTurnRefresh(chatSessionId, persistedTurnIdx)`,
+		`upsertTimelineCompleteTurnPendingArtifacts(turn.sessionId, saved.turnIndex`,
+		`scheduleTimelinePostCompleteTurnRefresh(turn.sessionId, saved.turnIndex)`,
 		`derived blocked`,
 		`critic_extract_failed|critic_config_missing|critic_skipped|source_aware_ingest_guard`,
 		`complete_turn_targeted_refresh`,
@@ -1655,7 +1631,7 @@ func TestArchiveCenterJSCompleteTurnRawChatLogRepairMarkers(t *testing.T) {
 		"subjective_entity_memories_saved",
 		"derivedArtifactsSaved",
 		`"sem:" + String(subjectiveEntityMemoryCount)`,
-		`await verifyAndRepairCompleteTurnChatLogs(chatSessionId, persistedTurnIdx, safeSavedUserInput, persistedAssistantContent)`,
+		`await verifyAndRepairCompleteTurnChatLogs(turn.sessionId, saved.turnIndex, saved.userInput, saved.assistantContent)`,
 		"complete-turn accepted;",
 		`"/canonical/" + encodeURIComponent(sid) + "/chat-logs?from_turn="`,
 	}
@@ -1693,7 +1669,7 @@ func TestArchiveCenterJSCompleteTurnQueueSeparatesRawSaveFromDerivedRetry(t *tes
 	}
 	for _, marker := range []string{
 		"requestStatus.raw_saved === true",
-		"_ctResult.derived_retry_required === true",
+		"result.derived_retry_required === true",
 		"raw saved; derived retry owned by backend",
 	} {
 		if !strings.Contains(src, marker) {

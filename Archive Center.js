@@ -8833,36 +8833,6 @@
     }
   }
 
-  function isTrustedCurrentTurnUserInputSource(source) {
-    try {
-      const s = String(source || "");
-      if (s === "input_hook" || s === "input_improvement") return true;
-      if (s === "messages.tail") return true;
-      if (s.indexOf("payload.") === 0) return true;
-      return false;
-    } catch {
-      return false;
-    }
-  }
-
-  function shouldAllowActiveChatAssistantPairUserReplace(userInputSource, recoverySource, actualEmptyUserInput, userInput) {
-    try {
-      const source = String(userInputSource || "");
-      const autoContinueMarker = String(userInput || "") === AUTO_CONTINUE_USER_INPUT_MARKER;
-      if (actualEmptyUserInput || autoContinueMarker) {
-        // actual_empty_user_input_replace_forbidden: an intentional empty turn
-        // must not inherit a previous user message during active-chat alignment.
-        return false;
-      }
-      const recovery = String(recoverySource || "");
-      if (recovery === "raw_input_cache") return false;
-      if (isTrustedCurrentTurnUserInputSource(source)) return false;
-      return true;
-    } catch {
-      return false;
-    }
-  }
-
   async function findActiveChatCompletedTurnPairForContent(sessionId, userContent, assistantContent, hostContext = null) {
     try {
       const sid = String(sessionId || "").trim();
@@ -9219,34 +9189,6 @@
     return { owned: true, started: true, reason: "previous_turn_critic_pipelined" };
   }
 
-  async function findLatestActiveChatUnsavedCompletedTurnPair(sessionId, hostContext = null) {
-    try {
-      const sid = String(sessionId || "").trim();
-      if (!sid) return null;
-      const pair = await findLatestActiveChatCompletedTurnPair(sid, hostContext);
-      if (!pair || !pair.userContent || !pair.assistantContent) return null;
-      const latestBackendTurn = await safeCall(
-        () => fetchBackendLatestTurnIndexForSession(sid),
-        0,
-        "findLatestActiveChatUnsavedCompletedTurnPair.latestTurn"
-      );
-      const turnResolution = await requestBackendSessionRoutingTurnResolution(sid, "pair", pair);
-      if (turnResolution && turnResolution.status === "skip_pre_route_visible_pair") return null;
-      const resolvedTurn = Number(turnResolution && turnResolution.turnIndex || 0);
-      if (!Number.isFinite(resolvedTurn) || resolvedTurn < 1) return null;
-      if (resolvedTurn <= Number(latestBackendTurn || 0)) return null;
-      return Object.assign({}, pair, {
-        source: "active_chat_latest_unsaved_pair",
-        turnIndex: resolvedTurn,
-        localTurnIndex: Number(turnResolution && turnResolution.localTurnIndex || 0),
-        latestBackendTurn: Number(latestBackendTurn || 0),
-        turnResolution: String(turnResolution && turnResolution.status || "normal"),
-      });
-    } catch (err) {
-      debugLog("findLatestActiveChatUnsavedCompletedTurnPair failed:", err && err.message);
-      return null;
-    }
-  }
   async function reserveAfterRequestPersistenceTurnIndex(sessionId, userContent, assistantContent, hostTurnObservation = null, hostContext = null, orchestrationResult = null) {
     try {
       const sid = String(sessionId || "").trim();
@@ -18103,30 +18045,6 @@
       // 응답이 왔으면 source 필드 보정 (backend → backend-{source})
       const rawSource = result.source || "skeleton";
       const mappedSource = "backend-" + rawSource;  // e.g. "backend-partial"
-      // M-2a: bundled reads 추출 (session_state / narrative_control / continuity_pack)
-      // session_state: backend flat dict → fetchSessionState 스타일의 sections 형식으로 정규화
-      let bundledSessionState = null;
-      const ss = result.session_state;
-      if (ss && ss.snapshot_status) {
-        bundledSessionState = {
-          contractVersion: ss.contract_version || null,
-          chatSessionId: ss.chat_session_id || chatSessionId,
-          source: "prepare_turn_bundle",
-          sections: {
-            active_states:    Array.isArray(ss.active_states)    ? ss.active_states    : [],
-            storylines:       Array.isArray(ss.storylines)       ? ss.storylines       : [],
-            characters:       Array.isArray(ss.characters)       ? ss.characters       : [],
-            world_rules:      Array.isArray(ss.world_rules)      ? ss.world_rules      : [],
-            pending_threads: Array.isArray(ss.pending_threads) ? ss.pending_threads : [],
-          },
-          section_meta:    ss.section_meta    || {},
-          completeSections: ss.complete_sections && typeof ss.complete_sections === "object" ? ss.complete_sections : {},
-          snapshot_status: ss.snapshot_status || "empty",
-          warnings:        ss.warnings        || [],
-          generated_at:    ss.generated_at    || null,
-          fetched: true,
-        };
-      }
       // Outside debug mode the backend sends the plan once, in injection_pack.
       const renderModel = result.input_transparency_model;
       const packPlan = result.injection_pack && result.injection_pack.payload_application_plan;
@@ -18153,7 +18071,7 @@
         hostContextReferenceEvidence: result.host_context_reference_evidence || null,
         // M-2a: bundled reads (null 이면 plugin이 개별 fetch로 fallback)
         bundle: {
-          sessionState:       bundledSessionState,
+          sessionState:       result.session_state && result.session_state.snapshot_status ? result.session_state : null,
           narrativeControl:   result.narrative_control    || null,
           progressionLedger:  result.progression_ledger   || null,
           generationPacket:   result.generation_packet    || null,  // O-1a
@@ -26712,31 +26630,6 @@
     }
   }
 
-  async function recoverUserInputFromActiveChatPair(chatSessionId, assistantContent, hostContext = null) {
-    try {
-      const resolvedActiveChat = await resolveCurrentActiveChatObject(chatSessionId || "", hostContext);
-      const messages = await extractActiveChatOriginalMessages(resolvedActiveChat.chat);
-      const pairs = buildCompletedTurnPairsFromActiveChatMessages(messages);
-      if (!Array.isArray(pairs) || pairs.length === 0) return "";
-
-      const wantedAssistant = normalizeAssistantPersistenceCandidate(assistantContent);
-      if (wantedAssistant) {
-        for (let i = pairs.length - 1; i >= 0; i--) {
-          const pair = pairs[i];
-          if (!pair || !pair.userContent || !pair.assistantContent) continue;
-          if (isSameAssistantComparableText(pair.assistantContent, wantedAssistant)) {
-            return isCanonicalHostUserInputText(pair.userContent) ? String(pair.userContent || "") : "";
-          }
-        }
-      }
-
-      return "";
-    } catch (err) {
-      debugLog("recoverUserInputFromActiveChatPair failed:", err && err.message);
-      return "";
-    }
-  }
-
   async function recoverCurrentUserInputFromActiveChatTail(chatSessionId, hostContext = null) {
     try {
       const resolvedActiveChat = await resolveCurrentActiveChatObject(chatSessionId || "", hostContext);
@@ -31173,6 +31066,564 @@
     };
   }
 
+  // ── Saving an answered turn ─────────────────────────────────────────────
+  // onAfterRequest hands over the accepted answer as a turn:
+  //   sessionId, type, requestType, hostContext, requestContext (of beforeRequest),
+  //   orchestration (what beforeRequest prepared, with its _trace),
+  //   finality (the accepted source observation), rawInput (what the input hook saw),
+  //   displayContent, assistantContent, displaySanitizeTrace.
+
+  // What the user wrote for the turn. `saved` is empty when nothing can be
+  // saved as their message; an empty message is saved as the marker.
+  function resolveTurnUserInput(turn) {
+    const { orchestration, finality, rawInput } = turn;
+    const rawInputEmpty = !!(rawInput && rawInput.actualEmptyInput);
+    let text = orchestration && orchestration._userInput ? String(orchestration._userInput) : "";
+    let source = "";
+    let actualEmpty = rawInputEmpty || !!(orchestration && orchestration._actualEmptyUserInput);
+    const severalMessages = Array.isArray(finality.user_message_refs) && finality.user_message_refs.length > 1;
+    if (severalMessages && String(finality.user_content || "").trim()) actualEmpty = false;
+    if (
+      !actualEmpty
+      && (severalMessages || shouldSkipUserInputPersistence(text))
+      && isCanonicalHostUserInputText(finality.user_content)
+    ) {
+      text = String(finality.user_content || "");
+      source = "before_request_host_user_anchor";
+    }
+    if (!actualEmpty && shouldSkipUserInputPersistence(text)) {
+      if (rawInput && !rawInputEmpty && isCanonicalHostUserInputText(rawInput.text)) {
+        text = String(rawInput.text || "");
+        source = "raw_input_cache";
+      } else if (rawInputEmpty) {
+        actualEmpty = true;
+      }
+    }
+    if (actualEmpty && shouldSkipUserInputPersistence(text)) {
+      text = AUTO_CONTINUE_USER_INPUT_MARKER;
+      source = rawInputEmpty ? "input_hook_empty" : "before_request_empty_input";
+    }
+    return { text, source, actualEmpty, saved: isCanonicalHostUserInputText(text) ? text : "" };
+  }
+
+  // The answer as it is saved: without translations and display-only parts.
+  function resolveTurnAssistantContent(turn, trace) {
+    const saved = canonicalizeAssistantOutputForPersistence(turn.assistantContent, trace, "assistant_persistence_initial");
+    if (typeof turn.displayContent === "string" && turn.displayContent !== saved) {
+      const translation = extractGigaTransCanonicalAssistantText(turn.displayContent);
+      if (translation && translation.applied) {
+        attachTranslationDisplayCanonicalizationTrace(
+          trace, translation, "assistant_persistence_initial", turn.displayContent, saved
+        );
+      }
+    }
+    return saved;
+  }
+
+  // Shows and records why a turn is not saved. traceFields end the turn's trace.
+  async function reportUnsavedTurn(turn, report) {
+    updateRuntimeState("lastSaveStatus", "skipped", { turnIndex: report.turnIndex, detail: report.saveDetail });
+    updateRuntimeState("lastCompleteStatus", "skipped", { turnIndex: report.turnIndex, detail: report.criticDetail || report.saveDetail });
+    updateRuntimeState("lastCompleteTurnStatus", report.state, report.stateDetails);
+    const trace = turn.orchestration && turn.orchestration._trace;
+    if (trace && report.traceFields) {
+      Object.assign(trace, report.traceFields, { endedAt: new Date().toISOString() });
+      lastTurnTrace = trace;
+      pushTurnHistory(trace);
+      syncRuntimeStateFromTurnTrace(trace);
+    }
+    debugLog("[M-4c] turn not saved:", report.saveDetail);
+    if (panelOpen) {
+      await safeCall(() => refreshOpenArchiveCenterUI(), undefined, "afterRequestRenderUnsavedTurn");
+    }
+  }
+
+  async function reportMissingUserInput(turn, input, recentContext) {
+    const turnIndex = peekNextTurnIndex(turn.sessionId);
+    recordStep23CaptureVerification(turn.sessionId, turnIndex, "afterRequest", "degraded", {
+      degradedReason: "user_input_missing",
+      assistantContent: turn.assistantContent,
+      metadata: {
+        request_type: turn.requestType,
+        source: "afterRequest_user_input_missing",
+        recovery_source: input.source,
+        raw_cache_hit: !!turn.rawInput,
+      },
+      evidence: { capture: "user_input_missing" },
+    }).catch(function() {});
+    ensureActiveChatCompletedTurnsBackfilled(turn.sessionId, {
+      reason: "after_request_user_input_missing",
+      hostContext: turn.hostContext,
+    }).catch(function(err) {
+      debugLog("active chat backfill after missing input failed:", err && err.message);
+    });
+    await reportUnsavedTurn(turn, {
+      turnIndex,
+      saveDetail: "user_input_missing; save skipped",
+      criticDetail: "critic skipped: user_input_missing",
+      state: "idle",
+      stateDetails: { source: "local", detail: "user_input_missing", failReasons: [] },
+      traceFields: {
+        userInputCapture: {
+          status: "missing",
+          safeSaveBlocked: true,
+          recentContextCount: recentContext.length,
+          rawCacheHit: !!turn.rawInput,
+        },
+      },
+    });
+  }
+
+  async function reportMissingAssistantContent(turn, userInput) {
+    const turnIndex = peekNextTurnIndex(turn.sessionId);
+    recordStep23CaptureVerification(turn.sessionId, turnIndex, "afterRequest", "degraded", {
+      degradedReason: "assistant_content_missing",
+      userInput,
+      assistantContent: turn.displayContent || "",
+      metadata: {
+        request_type: turn.requestType,
+        source: "afterRequest_assistant_missing",
+      },
+      evidence: { capture: "assistant_content_missing" },
+    }).catch(function() {});
+    await reportUnsavedTurn(turn, {
+      turnIndex,
+      saveDetail: "assistant_content_missing",
+      criticDetail: "critic skipped: assistant_content_missing",
+      state: "warn",
+      stateDetails: { source: "local", detail: "assistant_content_missing", failReasons: ["assistant_content_missing"] },
+      traceFields: {
+        assistantContentCapture: {
+          status: "missing",
+          displayContentChars: typeof turn.displayContent === "string" ? turn.displayContent.length : 0,
+        },
+      },
+    });
+  }
+
+  // 플러그인이 재초기화(채팅 전환, 새로고침)되면 턴 카운터가 0으로 돌아오므로
+  // pluginStorage에 저장된 세션별 값을 복원한다.
+  async function restoreTurnCounter(sessionId) {
+    if (loadTurnCounter(sessionId) !== 0) return;
+    try {
+      const key = turnCounterStorageKey(sessionId);
+      const stored = parseInt(await persistentGet(key), 10);
+      if (stored > 0) {
+        safeStorageSet(key, String(stored));
+        debugLog("[turnCounter] restored from pluginStorage:", stored);
+      }
+    } catch { /* non-fatal */ }
+  }
+
+  function validateTurnTemporalDeictic(turn, userInput, turnIndex) {
+    try {
+      const state = buildTemporalStateSurfaceStep19(userInput, "", {
+        sourceTurn: turnIndex,
+        sessionTemporalState: readSceneTemporalStateFromOrchResultStep19(turn.orchestration),
+      });
+      const validation = validateResponseTemporalDeicticStep19(turn.displayContent, state);
+      if (validation.status === "warn") {
+        debugLog("[Step19] temporal deictic validator warn:", (validation.violations || []).map(function(item) { return item && item.code; }).filter(Boolean).join(",") || "unknown");
+      }
+      return validation;
+    } catch (err) {
+      debugLog("[Step19] temporal deictic validator skipped:", String(err && err.message || err || "unknown"));
+      return null;
+    }
+  }
+
+  // The messages the critic reads with the turn.
+  function criticContextOfTurn(recentContext, userInput, trace) {
+    const messages = recentContext.filter(function(m) {
+      return !!m && !(m.role === "user" && isMetaUserMessage(m.content));
+    });
+    const lastUserMessage = [...messages].reverse().find(m => m.role === "user" && m.content);
+    const criticUserInput = lastUserMessage ? String(lastUserMessage.content) : userInput;
+    if (trace) {
+      attachSanitizeTrace(trace, buildSanitizeTrace("critic_user_input", criticUserInput, sanitizeForCritic(criticUserInput)));
+    }
+    return messages;
+  }
+
+  // What the backend's answer to /complete-turn means for the turn. result is
+  // null when the request could not be built or got no answer.
+  function completeTurnOutcome(result) {
+    const status = result ? result.status : "";
+    const ok = !!result && !["skeleton", "error", "processing", "rejected"].includes(status);
+    return {
+      result,
+      ok,
+      source: ok ? "backend" : "local",
+      sourceDiscarded: status === "rejected" && result.queue_action === "discard",
+      sourcePending: status === "rejected" && result.queue_action === "retry_after_new_observation",
+      terminalDiscarded: !!result && result.save_ok !== true && status !== "rejected"
+        && (result.queue_action === "discard" || result.retryable === false),
+      oocGuard: isOocTurnGuardResult(result),
+      retryQueued: false,
+      queueFailureCode: "",
+    };
+  }
+
+  async function queueCompleteTurnRetry(payload) {
+    return persistFailedQueueAdmission("complete_turn", payload, enqueue("complete_turn", payload));
+  }
+
+  function dropQueuedCompleteTurn(payload) {
+    if (payload && removeQueuedItem("complete_turn", payload)) {
+      flushQueueSave().catch(function() {});
+    }
+  }
+
+  // The backend saved the messages but asks to redo what it derives from them.
+  async function retryTurnReconciliation(outcome, saved) {
+    const { result } = outcome;
+    const keyApplied = saved.queuePayload
+      && applyBackendCompleteTurnReconciliationRetryKey(saved.queuePayload, result);
+    const queueResult = keyApplied ? await queueCompleteTurnRetry(saved.queuePayload) : null;
+    outcome.retryQueued = !!(queueResult && queueResult.queued);
+    outcome.queueFailureCode = outcome.retryQueued
+      ? ""
+      : String(
+          queueResult && queueResult.code
+          || (keyApplied ? "reconciliation_retry_queue_failed" : "reconciliation_retry_key_missing")
+        );
+    updateRuntimeState("lastCompleteTurnStatus", outcome.retryQueued ? "warn" : "fail", {
+      turnIndex: saved.turnIndex,
+      source: outcome.source,
+      detail: outcome.retryQueued
+        ? "raw saved; reconciliation retry retained with fresh idempotency"
+        : outcome.queueFailureCode,
+      failReasons: Array.isArray(result.fail_reasons) ? result.fail_reasons : ["reconciliation_required"],
+    });
+  }
+
+  // Returns how the saved messages compare with the chat.
+  async function settleSavedTurn(turn, outcome, saved) {
+    const { result } = outcome;
+    const failReasons = Array.isArray(result.fail_reasons) ? result.fail_reasons : null;
+    if (completeTurnNeedsFreshReconciliationRetry(result)) {
+      await retryTurnReconciliation(outcome, saved);
+    } else {
+      dropQueuedCompleteTurn(saved.queuePayload);
+      if (result.derived_retry_required === true) {
+        updateRuntimeState("lastCompleteTurnStatus", "warn", {
+          turnIndex: saved.turnIndex,
+          source: outcome.source,
+          detail: "raw saved; derived retry owned by backend",
+          failReasons: failReasons || ["derived_retry_required"],
+        });
+      }
+    }
+    upsertTimelineCompleteTurnPendingArtifacts(turn.sessionId, saved.turnIndex, saved.userInput, saved.assistantContent, result);
+    scheduleTimelinePostCompleteTurnRefresh(turn.sessionId, saved.turnIndex);
+    const rawVerify = await verifyAndRepairCompleteTurnChatLogs(turn.sessionId, saved.turnIndex, saved.userInput, saved.assistantContent);
+    if (outcome.oocGuard) {
+      updateRuntimeState("lastSaveStatus", "skipped", { turnIndex: saved.turnIndex, detail: "skipped (ooc turn guard)" });
+      return rawVerify;
+    }
+    promoteAssistantSnapshot(turn.sessionId, saved.assistantContent, saved.turnIndex);
+    trackTurnIndex(saved.turnIndex, turn.sessionId);
+    setTurnCounterAtLeast(turn.sessionId, saved.turnIndex);
+    const rawStatus = rawVerify && rawVerify.status || "";
+    updateRuntimeState("lastSaveStatus", "ok", {
+      turnIndex: saved.turnIndex,
+      detail: !rawStatus || rawStatus === "ok" || rawStatus === "skipped"
+        ? "saved (via complete-turn)"
+        : "saved (via complete-turn; raw " + rawStatus + ")",
+    });
+    if (rawStatus === "queued" || rawStatus === "content_conflict") {
+      updateRuntimeState("lastCompleteTurnStatus", "warn", {
+        turnIndex: saved.turnIndex,
+        source: outcome.source,
+        detail: "complete-turn " + rawStatus,
+        failReasons: [...new Set([...(failReasons || []), "raw_chat_log_" + rawStatus])],
+        ...completeTurnStateDetails(result),
+      });
+    }
+    return rawVerify;
+  }
+
+  // The backend waits until RisuAI shows the answer as final.
+  async function settlePendingTurn(turn, outcome, saved) {
+    const pendingCode = String(outcome.result.code || "pending_confirmation");
+    if (saved.queuePayload) {
+      const kept = await queuePendingCompleteTurnPayload(
+        saved.queuePayload,
+        pendingCode,
+        turn.finality.observationKey,
+        { requestContext: turn.requestContext }
+      );
+      if (kept) {
+        if (removeQueuedItem("complete_turn", saved.queuePayload)) await flushQueueSave();
+      } else {
+        const queueResult = await queueCompleteTurnRetry(saved.queuePayload);
+        if (queueResult && queueResult.queued) outcome.retryQueued = true;
+        else outcome.queueFailureCode = String(queueResult && queueResult.code || "failed_queue_admission_failed");
+      }
+    }
+    const failure = outcome.retryQueued ? "pending_confirmation_persistence_failed" : outcome.queueFailureCode;
+    updateRuntimeState("lastSaveStatus", failure ? "fail" : "idle", {
+      turnIndex: saved.turnIndex,
+      detail: outcome.retryQueued
+        ? "pending confirmation persistence failed; transport queue retained"
+        : failure || "pending RisuAI final confirmation",
+    });
+    updateRuntimeState("lastCompleteTurnStatus", failure ? "fail" : "idle", {
+      turnIndex: saved.turnIndex,
+      source: "backend",
+      detail: failure || pendingCode,
+      failReasons: failure ? [failure] : [],
+    });
+  }
+
+  // The backend refused the turn for good: it is not sent again.
+  function settleRefusedTurn(outcome, saved) {
+    const { result, sourceDiscarded } = outcome;
+    const code = String(result.code || (sourceDiscarded ? "source_acceptance_rejected" : "terminal_complete_turn_failure"));
+    dropQueuedCompleteTurn(saved.queuePayload);
+    updateRuntimeState("lastSaveStatus", sourceDiscarded ? "skipped" : "fail", {
+      turnIndex: saved.turnIndex,
+      detail: sourceDiscarded ? "inactive RisuAI source rejected" : code,
+    });
+    updateRuntimeState("lastCompleteTurnStatus", sourceDiscarded ? "skipped" : "fail", {
+      turnIndex: saved.turnIndex,
+      source: "backend",
+      detail: code,
+      failReasons: Array.isArray(result.fail_reasons)
+        ? result.fail_reasons
+        : [sourceDiscarded ? "source_acceptance_rejected" : code],
+    });
+  }
+
+  async function settleFailedTurn(outcome, saved) {
+    let source = "backend";
+    let detail = "complete-turn request build failed";
+    let saveDetail = detail;
+    let failReason = "complete_turn_request_build_failed";
+    if (saved.queuePayload) {
+      const queueResult = await queueCompleteTurnRetry(saved.queuePayload);
+      if (queueResult && queueResult.queued) {
+        outcome.retryQueued = true;
+        detail = "complete-turn failed → queued";
+        saveDetail = `complete-turn failed → queued (${_failedQueue.length})`;
+        failReason = "complete_turn_retry_queued";
+      } else {
+        source = "local";
+        detail = String(queueResult && queueResult.code || "failed_queue_admission_failed");
+        saveDetail = failReason = outcome.queueFailureCode = detail;
+      }
+    }
+    updateRuntimeState("lastSaveStatus", "fail", { turnIndex: saved.turnIndex, detail: saveDetail });
+    updateRuntimeState("lastCompleteTurnStatus", "fail", { turnIndex: saved.turnIndex, source, detail, failReasons: [failReason] });
+  }
+
+  // Shows what came of the save, and keeps the turn for a retry where it can
+  // still be saved. Fills in outcome.retryQueued and outcome.queueFailureCode.
+  async function settleCompleteTurn(turn, outcome, saved) {
+    if (outcome.ok && outcome.result.save_ok) return settleSavedTurn(turn, outcome, saved);
+    if (outcome.sourcePending) await settlePendingTurn(turn, outcome, saved);
+    else if (outcome.sourceDiscarded || outcome.terminalDiscarded) settleRefusedTurn(outcome, saved);
+    else if (outcome.oocGuard) updateRuntimeState("lastSaveStatus", "skipped", { turnIndex: saved.turnIndex, detail: "skipped (ooc turn guard)" });
+    else await settleFailedTurn(outcome, saved);
+    return null;
+  }
+
+  function recordTurnCapture(turn, outcome, saved, rawVerify) {
+    const { result } = outcome;
+    const saveOk = !!(outcome.ok && result.save_ok);
+    const rawVerifyStatus = rawVerify && rawVerify.status ? String(rawVerify.status) : "";
+    const savedCount = function(name) { return result && typeof result[name] === "number" ? result[name] : null; };
+    const { captureState, captureReason } = classifyTurnCapture({
+      saved: saveOk,
+      rawVerifyStatus,
+      retryQueued: outcome.retryQueued,
+      queueFailureCode: outcome.queueFailureCode,
+      requestBuilt: !!saved.requestBody,
+    });
+    recordStep23CaptureVerification(turn.sessionId, saved.turnIndex, "afterRequest", captureState, {
+      degradedReason: captureReason,
+      userInput: saved.userInput,
+      assistantContent: saved.assistantContent,
+      userInputPreserved: true,
+      metadata: {
+        request_type: turn.requestType,
+        source: "complete_turn_afterRequest",
+        complete_turn_status: result && result.status || "not_called",
+        save_ok: saveOk,
+        save_succeeded: saveOk || outcome.sourceDiscarded,
+        chat_logs_saved: savedCount("chat_logs_saved"),
+        world_rules_saved: savedCount("world_rules_saved"),
+        fail_reasons: result && Array.isArray(result.fail_reasons) ? result.fail_reasons.slice(0, 8) : [],
+        raw_verify_status: rawVerifyStatus,
+        payload_rewritten_observed: false,
+      },
+      evidence: {
+        capture: "complete_turn_afterRequest",
+        raw_verify_status: rawVerifyStatus,
+        save_ok: saveOk,
+      },
+    }).catch(function() {});
+  }
+
+  // Sends the turn to the backend, which saves it and derives its memories.
+  async function sendCompleteTurn(turn, turnIndex, userInput, assistantContent, criticContext) {
+    const body = await safeCall(
+      () => buildCompleteTurnRequestBody(turnIndex, userInput, assistantContent, criticContext, turn.sessionId, null, {
+        orchestrationResult: turn.orchestration,
+        sourceAcceptanceFinality: turn.finality,
+        hostContext: turn.hostContext,
+        risuRequestObservation: buildRisuRequestObservation(turn.requestType, "afterRequest", "assistant"),
+        memoryTransportObservation: turn.requestContext.memoryTransportObservation || null,
+      }),
+      null, "buildCompleteTurnRequestBody"
+    );
+    // The queue keeps its own copy, made before the request is sent.
+    const queuePayload = body ? buildCompleteTurnQueuePayload(body) : null;
+    const result = body
+      ? await safeCall(
+          () => tryCompleteTurn(turnIndex, userInput, assistantContent, criticContext, turn.sessionId, null, body),
+          null, "tryCompleteTurn"
+        )
+      : null;
+    if (result) {
+      debugLog("[M-4c] /complete-turn status:", result.status, "save_ok:", result.save_ok,
+               "critic:", result.critic_triggered, "ep:", result.episode_result?.reason);
+    }
+    const resultTurnIndex = Number(result && result.turn_index);
+    return {
+      result,
+      saved: { turnIndex: resultTurnIndex > 0 && Number.isFinite(resultTurnIndex) ? resultTurnIndex : turnIndex, userInput, assistantContent, requestBody: body, queuePayload },
+    };
+  }
+
+  function showCompleteTurnResult(outcome, saved) {
+    const { result } = outcome;
+    const failReasons = result && Array.isArray(result.fail_reasons) ? result.fail_reasons : [];
+    const state = !result ? "off"
+      : outcome.ok && failReasons.length === 0 ? "ok"
+      : outcome.ok ? "warn"
+      : "fail";
+    updateRuntimeState("lastCompleteTurnStatus", state, {
+      turnIndex: saved.turnIndex,
+      source: outcome.source,
+      detail: result ? result.status : "not_called",
+      failReasons,
+      ...completeTurnStateDetails(result),
+    });
+  }
+
+  // Runs after the answer was returned to RisuAI, so nothing here delays it.
+  async function persistAcceptedTurn(turn) {
+    const { sessionId, orchestration, finality } = turn;
+    const trace = orchestration && orchestration._trace || null;
+    if (trace) {
+      attachSanitizeTrace(trace, turn.displaySanitizeTrace);
+      applyStep13GovernorFailureBudgetTraceGv1c(trace, recordStep13GovernorTurnOutcomeGv1c(sessionId, trace));
+    }
+    await restoreTurnCounter(sessionId);
+
+    const recentContext = orchestration && Array.isArray(orchestration._recentContext) ? orchestration._recentContext : [];
+    const input = resolveTurnUserInput(turn);
+    if (!input.saved.trim()) return reportMissingUserInput(turn, input, recentContext);
+    if (input.source && trace) {
+      trace.userInputCapture = {
+        status: input.actualEmpty ? "actual_empty_input" : "recovered",
+        source: input.source,
+        chars: input.saved.length,
+        actualEmptyInput: input.actualEmpty,
+        logicalUserTurnKey: input.actualEmpty ? AUTO_CONTINUE_USER_INPUT_MARKER : "",
+        recentContextCount: recentContext.length,
+        rawCacheHit: !!turn.rawInput,
+      };
+    }
+    const assistantContent = resolveTurnAssistantContent(turn, trace);
+    const userHash = computeOrchestrationDirtyHashOr1c(input.saved.trim());
+    const assistantHash = computeOrchestrationDirtyHashOr1c(String(assistantContent || "").trim());
+    finality.user_observed_content_hash = userHash;
+    finality.user_persistence_content_hash = userHash;
+    finality.after_request_content_hash = assistantHash;
+    finality.observed_content_hash = assistantHash;
+    finality.persistence_content_hash = assistantHash;
+    if (!String(assistantContent || "").trim()) return reportMissingAssistantContent(turn, input.saved);
+    if (trace && typeof turn.displayContent === "string") {
+      attachSanitizeTrace(trace, buildSanitizeTrace("critic_persist_assistant", turn.displayContent, assistantContent));
+    }
+
+    const turnIndex = await reserveAfterRequestPersistenceTurnIndex(
+      sessionId, input.saved, assistantContent, finality, turn.hostContext, orchestration
+    );
+    if (!(Number.isFinite(Number(turnIndex)) && Number(turnIndex) >= 1)) {
+      const reason = "session_routing_turn_ownership_not_admitted";
+      return reportUnsavedTurn(turn, {
+        turnIndex: 0,
+        saveDetail: reason,
+        state: "off",
+        stateDetails: { turnIndex: 0, source: "backend", detail: reason, failReasons: [reason] },
+      });
+    }
+    const persistenceGate = buildMainNarrativePersistenceGateDecision(turn.type, {
+      assistantContent,
+      displayContent: turn.displayContent,
+      userInput: input.text,
+      recentContext,
+      chatSessionId: sessionId,
+      turnIndex,
+    });
+    if (persistenceGate && persistenceGate.allowed === false) {
+      const detail = persistenceGate.reason + (persistenceGate.marker ? ":" + persistenceGate.marker : "");
+      return reportUnsavedTurn(turn, {
+        turnIndex,
+        saveDetail: detail,
+        state: "off",
+        stateDetails: { source: "local", detail, failReasons: [persistenceGate.reason || "persistence_gate_skipped"] },
+        traceFields: { persistenceGate },
+      });
+    }
+
+    const temporalValidation = validateTurnTemporalDeictic(turn, input.text, turnIndex);
+    const criticContext = criticContextOfTurn(recentContext, input.saved, trace);
+    const { result, saved } = await sendCompleteTurn(turn, turnIndex, input.saved, assistantContent, criticContext);
+    const outcome = completeTurnOutcome(result);
+    showCompleteTurnResult(outcome, saved);
+    if (outcome.ok) {
+      await safeCall(
+        () => rememberPersonaCapsuleCandidatesFromCompleteTurn(result, sessionId, saved.turnIndex),
+        0,
+        "rememberPersonaCapsuleCandidatesFromCompleteTurn"
+      );
+    }
+    const rawVerify = await settleCompleteTurn(turn, outcome, saved);
+    const lineage = completeTurnLineageState(result);
+    if (lineage) {
+      if (trace) trace.sourceToFinalLineage = lineage;
+      if (runtimeState.lastCompleteTurnStatus) runtimeState.lastCompleteTurnStatus.sourceToFinalLineage = lineage;
+    }
+    if (!outcome.oocGuard) recordTurnCapture(turn, outcome, saved, rawVerify);
+
+    const completeResult = recordCriticOutcome(outcome, saved.turnIndex);
+    const episodeInfo = recordEpisodeOutcome(outcome, completeResult);
+    if (trace) {
+      fillSavedTurnTrace(trace, outcome, { turnIndex: saved.turnIndex, completeResult, episodeInfo, temporalValidation, requestBody: saved.requestBody });
+      lastTurnTrace = trace;
+      pushTurnHistory(trace);
+      syncRuntimeStateFromTurnTrace(trace);
+      logTurnTraceSummary();
+    }
+
+    _recentAssistantResponses.push(assistantContent.trim());
+    _recentAssistantResponses.splice(0, _recentAssistantResponses.length - 5);
+    fireMaintenancePass(saved.turnIndex, sessionId, assistantContent, lastTurnTrace, _recentAssistantResponses);
+    // 과거 전송 실패 복구는 현재 턴 저장을 앞질러 막지 않는다.
+    if (_failedQueue.length > 0) {
+      drainFailedQueue().catch(function(err) {
+        warnLog("drainFailedQueue after current turn failed:", err && err.message);
+      });
+    }
+    if (panelOpen) {
+      await safeCall(() => refreshOpenArchiveCenterUI(), undefined, "afterRequestRender");
+    }
+  }
+
   function onAfterRequest(content, type) {
     try {
       recordRisuHookLifecycle("afterRequest", "callback_observed");
@@ -31199,7 +31650,6 @@
       const persistenceRequestType = String(persistenceRequestContext.requestType || "model");
       const persistenceHostContext = persistenceRequestContext.hostContext || null;
       const persistenceOrchResult = persistenceRequestContext.orchestrationResult || null;
-      const rawInputObservationForRequest = persistenceRequestContext.rawInputObservation || null;
       const rawAfterRequestText = typeof content === "string" ? content : "";
       const responseReceivedAt = Date.now();
       let responseReturnContent = content;
@@ -31236,7 +31686,7 @@
       const displaySanitizeTrace = typeof content === "string" && typeof normalizedContent === "string"
         ? buildSanitizeTrace("display_output", content, normalizedContent)
         : null;
-      let displayContent = typeof normalizedContent === "string"
+      const displayContent = typeof normalizedContent === "string"
         ? stripAssistantPrefillFromResponse(normalizedContent, assistantPrefillSeed)
         : normalizedContent;
       let recoveredAssistantContent = typeof displayContent === "string"
@@ -31299,9 +31749,7 @@
           });
           return responseReturnContent;
         }
-        const sourceAcceptanceFinality = finalObservation.accepted === true
-          ? finalObservation.observation
-          : null;
+        const sourceAcceptanceFinality = finalObservation.observation;
         observeTurnWorkflowHUDTiming(persistenceRequestContext.requestId, "response_received", responseReceivedAt);
         const goFinalizationPolicy = persistenceOrchResult && (
           persistenceOrchResult.turnFinalizationPolicy
@@ -31342,7 +31790,19 @@
           promptMemoryAvailability: "same_turn",
         });
         Promise.resolve().then(function persistAfterRequestContent() {
-          return continueAcceptedFinalPersistence(persistenceOrchResult, sourceAcceptanceFinality);
+          return persistAcceptedTurn({
+            sessionId: chatSessionId,
+            type,
+            requestType: persistenceRequestType,
+            hostContext: persistenceHostContext,
+            requestContext: persistenceRequestContext,
+            orchestration: persistenceOrchResult,
+            finality: sourceAcceptanceFinality,
+            rawInput: persistenceRequestContext.rawInputObservation || null,
+            displayContent,
+            assistantContent: finalContent,
+            displaySanitizeTrace,
+          });
         }).catch(function(err) {
           warnLog("afterRequest persistence failed:", err && err.message);
           updateRuntimeState("lastError", "error", {
@@ -31350,796 +31810,6 @@
           });
         });
         return responseReturnContent;
-      }
-
-      async function continueAcceptedFinalPersistence(requestOrchResult = persistenceOrchResult, sourceAcceptanceFinality = null) {
-        const hostFinalityAccepted = !!(
-          sourceAcceptanceFinality
-          && sourceAcceptanceFinality.accepted === true
-          && (
-            sourceAcceptanceFinality.finality_source === "risu_next_host_signal_active_chat"
-            || sourceAcceptanceFinality.finality_source === "risu_afterRequest"
-          )
-        );
-        if (requestOrchResult && requestOrchResult._trace) {
-          attachSanitizeTrace(requestOrchResult._trace, displaySanitizeTrace);
-        }
-
-
-        // 비용이 이미 발생한 경우 응답 본문을 유지하고 정상 저장 경로로 복구한다.
-      const hasAfterRequestAssistantCandidate = !!(
-        recoveredAssistantContent ||
-        (typeof displayContent === "string" && normalizeAssistantPersistenceCandidate(displayContent))
-      );
-      if ((content == null || typeof content !== "string" || !content.trim()) && !hasAfterRequestAssistantCandidate) {
-        return responseReturnContent ?? "";
-      }
-
-      if (requestOrchResult && requestOrchResult._trace) {
-        const failureBudgetState = recordStep13GovernorTurnOutcomeGv1c(chatSessionId, requestOrchResult._trace);
-        applyStep13GovernorFailureBudgetTraceGv1c(requestOrchResult._trace, failureBudgetState);
-      }
-
-      // 세션별 turn counter lazy-restore:
-      // 플러그인이 재초기화(채팅 전환, 새로고침)되면 localStorage/_mem이 초기화되어
-      // 카운터가 0으로 돌아온다. pluginStorage에 저장된 세션별 값을 복원한다.
-      if (loadTurnCounter(chatSessionId) === 0) {
-        try {
-          const _ctrKey = turnCounterStorageKey(chatSessionId);
-          const _stored = await persistentGet(_ctrKey);
-          if (_stored != null) {
-            const _sv = parseInt(_stored, 10);
-            if (!isNaN(_sv) && _sv > 0) {
-              safeStorageSet(_ctrKey, String(_sv));
-              debugLog("[turnCounter] restored from pluginStorage:", _sv);
-            }
-          }
-        } catch { /* non-fatal */ }
-      }
-
-      const recentCtx = (requestOrchResult && Array.isArray(requestOrchResult._recentContext)) ? requestOrchResult._recentContext : [];
-      let userInput = (requestOrchResult && requestOrchResult._userInput) ? String(requestOrchResult._userInput) : "";
-      let userInputRecoverySource = "";
-      let activeChatLatestSavePair = null;
-      let actualEmptyUserInput = !!(requestOrchResult && requestOrchResult._actualEmptyUserInput);
-      const actualEmptyRawInput = rawInputObservationForRequest && rawInputObservationForRequest.actualEmptyInput
-        ? rawInputObservationForRequest
-        : null;
-      if (actualEmptyRawInput) {
-        actualEmptyUserInput = true;
-      }
-      const observedInputGroup = hostFinalityAccepted
-        && Array.isArray(sourceAcceptanceFinality.user_message_refs)
-        && sourceAcceptanceFinality.user_message_refs.length > 1;
-      if (observedInputGroup && String(sourceAcceptanceFinality.user_content || "").trim()) {
-        actualEmptyUserInput = false;
-      }
-      if (
-        hostFinalityAccepted
-        && !actualEmptyUserInput
-        && (observedInputGroup || shouldSkipUserInputPersistence(userInput))
-        && isCanonicalHostUserInputText(sourceAcceptanceFinality.user_content)
-      ) {
-        userInput = String(sourceAcceptanceFinality.user_content || "");
-        userInputRecoverySource = "before_request_host_user_anchor";
-      }
-      if (!hostFinalityAccepted && !actualEmptyUserInput && shouldSkipUserInputPersistence(userInput)) {
-        const activeChatUserInput = await recoverUserInputFromActiveChatPair(
-          chatSessionId,
-          recoveredAssistantContent || displayContent,
-          persistenceRequestContext ? {
-            sessionId: chatSessionId,
-            charIdx: Number(persistenceRequestContext.characterIndex),
-            chatIdx: Number(persistenceRequestContext.chatIndex),
-            hostChatId: String(persistenceRequestContext.hostChatId || ""),
-          } : null
-        );
-        if (isCanonicalHostUserInputText(activeChatUserInput)) {
-          userInput = String(activeChatUserInput || "");
-          userInputRecoverySource = "active_chat_pair";
-          actualEmptyUserInput = false;
-        }
-      }
-      if (!actualEmptyUserInput && shouldSkipUserInputPersistence(userInput)) {
-        const cachedRawInput = rawInputObservationForRequest;
-        if (cachedRawInput && !cachedRawInput.actualEmptyInput && isCanonicalHostUserInputText(cachedRawInput.text)) {
-          userInput = String(cachedRawInput.text || "");
-          userInputRecoverySource = "raw_input_cache";
-        }
-      }
-      if (!hostFinalityAccepted && !actualEmptyUserInput && shouldSkipUserInputPersistence(userInput)) {
-        activeChatLatestSavePair = await findLatestActiveChatUnsavedCompletedTurnPair(chatSessionId, persistenceHostContext);
-        if (activeChatLatestSavePair && isCanonicalHostUserInputText(activeChatLatestSavePair.userContent)) {
-          userInput = String(activeChatLatestSavePair.userContent || "");
-          userInputRecoverySource = "active_chat_latest_unsaved_pair";
-          if (activeChatLatestSavePair.assistantContent) {
-            recoveredAssistantContent = String(activeChatLatestSavePair.assistantContent || "");
-          }
-        }
-      }
-      if (!actualEmptyUserInput && shouldSkipUserInputPersistence(userInput)
-        && actualEmptyRawInput) {
-        actualEmptyUserInput = true;
-      }
-      if (actualEmptyUserInput && shouldSkipUserInputPersistence(userInput)) {
-        userInput = AUTO_CONTINUE_USER_INPUT_MARKER;
-        userInputRecoverySource = actualEmptyRawInput ? "input_hook_empty" : "before_request_empty_input";
-      }
-      let safeSavedUserInput = isCanonicalHostUserInputText(userInput) ? userInput : "";
-      if (userInputRecoverySource && requestOrchResult && requestOrchResult._trace) {
-        requestOrchResult._trace.userInputCapture = {
-          status: actualEmptyUserInput ? "actual_empty_input" : "recovered",
-          source: userInputRecoverySource,
-          chars: String(safeSavedUserInput || "").length,
-          actualEmptyInput: !!actualEmptyUserInput,
-          logicalUserTurnKey: actualEmptyUserInput ? AUTO_CONTINUE_USER_INPUT_MARKER : "",
-          recentContextCount: recentCtx.length,
-          rawCacheHit: !!rawInputObservationForRequest,
-        };
-      }
-      if (!String(safeSavedUserInput || "").trim()) {
-        const skippedTurnIdx = peekNextTurnIndex(chatSessionId);
-        const userInputMissingDetail = "user_input_missing; save skipped";
-        updateRuntimeState("lastSaveStatus", "skipped", { turnIndex: skippedTurnIdx, detail: userInputMissingDetail });
-        updateRuntimeState("lastCompleteStatus", "skipped", { turnIndex: skippedTurnIdx, detail: "critic skipped: user_input_missing" });
-        updateRuntimeState("lastCompleteTurnStatus", "idle", {
-          source: "local",
-          detail: "user_input_missing",
-          failReasons: [],
-        });
-        if (requestOrchResult && requestOrchResult._trace) {
-          requestOrchResult._trace.userInputCapture = {
-            status: "missing",
-            safeSaveBlocked: true,
-            recentContextCount: recentCtx.length,
-            rawCacheHit: !!rawInputObservationForRequest,
-          };
-          requestOrchResult._trace.endedAt = new Date().toISOString();
-          lastTurnTrace = requestOrchResult._trace;
-          pushTurnHistory(lastTurnTrace);
-          syncRuntimeStateFromTurnTrace(lastTurnTrace);
-        }
-        recordStep23CaptureVerification(chatSessionId, skippedTurnIdx, "afterRequest", "degraded", {
-          degradedReason: "user_input_missing",
-          assistantContent: recoveredAssistantContent || displayContent || "",
-          metadata: {
-            request_type: persistenceRequestType,
-            source: "afterRequest_user_input_missing",
-            recovery_source: userInputRecoverySource || "",
-            raw_cache_hit: !!rawInputObservationForRequest,
-          },
-          evidence: { capture: "user_input_missing" },
-        }).catch(function() {});
-        requestOrchResult = null;
-        ensureActiveChatCompletedTurnsBackfilled(chatSessionId, {
-          reason: "after_request_user_input_missing",
-          hostContext: persistenceHostContext,
-        }).catch(function(err) {
-          debugLog("active chat backfill after missing input failed:", err && err.message);
-        });
-        if (panelOpen) {
-          await safeCall(() => refreshOpenArchiveCenterUI(), undefined, "afterRequestRenderUserInputMissing");
-        }
-        debugLog("[M-4c] user input missing; skip complete-turn before advancing turn counter");
-        return responseReturnContent ?? "";
-      }
-      let turnIdx = peekNextTurnIndex(chatSessionId);
-      let persistedAssistantContent = recoveredAssistantContent || normalizeAssistantPersistenceCandidate(displayContent);
-      if (typeof persistedAssistantContent === "string" && persistedAssistantContent.trim()) {
-        const beforeOutputCanonical = persistedAssistantContent;
-        persistedAssistantContent = canonicalizeAssistantOutputForPersistence(
-          persistedAssistantContent,
-          requestOrchResult && requestOrchResult._trace,
-          "assistant_persistence_initial"
-        );
-        if (persistedAssistantContent !== beforeOutputCanonical) {
-          recoveredAssistantContent = persistedAssistantContent;
-        }
-        if (typeof displayContent === "string" && displayContent !== persistedAssistantContent) {
-          const displayTranslationDecision = extractGigaTransCanonicalAssistantText(displayContent);
-          if (displayTranslationDecision && displayTranslationDecision.applied) {
-            attachTranslationDisplayCanonicalizationTrace(
-              requestOrchResult && requestOrchResult._trace,
-              displayTranslationDecision,
-              "assistant_persistence_initial",
-              displayContent,
-              persistedAssistantContent
-            );
-          }
-        }
-      }
-      if (hostFinalityAccepted) {
-        const acceptedUserHash = computeOrchestrationDirtyHashOr1c(String(safeSavedUserInput || "").trim());
-        const acceptedAssistantHash = computeOrchestrationDirtyHashOr1c(String(persistedAssistantContent || "").trim());
-        sourceAcceptanceFinality.user_observed_content_hash = acceptedUserHash;
-        sourceAcceptanceFinality.user_persistence_content_hash = acceptedUserHash;
-        sourceAcceptanceFinality.after_request_content_hash = acceptedAssistantHash;
-        sourceAcceptanceFinality.observed_content_hash = acceptedAssistantHash;
-        sourceAcceptanceFinality.persistence_content_hash = acceptedAssistantHash;
-      }
-      let activeChatPairAlignment = hostFinalityAccepted ? null : (activeChatLatestSavePair || null);
-      if (!hostFinalityAccepted && typeof persistedAssistantContent === "string" && persistedAssistantContent.trim()) {
-        const currentUserComparableForAssistantLookup = normalizeTurnPairCompareText(safeSavedUserInput);
-        const currentUserIsAutoContinueForAssistantLookup =
-          currentUserComparableForAssistantLookup
-          && currentUserComparableForAssistantLookup === normalizeTurnPairCompareText(AUTO_CONTINUE_USER_INPUT_MARKER);
-        const shouldRequireCurrentUserForAssistantLookup =
-          !!currentUserComparableForAssistantLookup
-          && !actualEmptyUserInput
-          && !currentUserIsAutoContinueForAssistantLookup;
-        const activePairByAssistant = await findActiveChatCompletedTurnPairForContent(
-          chatSessionId,
-          shouldRequireCurrentUserForAssistantLookup ? safeSavedUserInput : "",
-          persistedAssistantContent,
-          persistenceHostContext
-        );
-        if (activePairByAssistant && activePairByAssistant.userContent && !shouldSkipUserInputPersistence(activePairByAssistant.userContent)) {
-          const activeUserContent = String(activePairByAssistant.userContent || "");
-          const activeUserComparable = normalizeTurnPairCompareText(activeUserContent);
-          const currentUserComparable = normalizeTurnPairCompareText(safeSavedUserInput);
-          const activeUserIsAutoContinue = activeUserComparable === normalizeTurnPairCompareText(AUTO_CONTINUE_USER_INPUT_MARKER);
-          const currentUserIsAutoContinue = currentUserComparable === normalizeTurnPairCompareText(AUTO_CONTINUE_USER_INPUT_MARKER);
-          const activeChatHasConcreteUser = !!activeUserComparable && !activeUserIsAutoContinue;
-          const autoContinueCameFromStaleCapture = activeChatHasConcreteUser && (
-            ((actualEmptyUserInput || currentUserIsAutoContinue)
-              && /^(?:input_hook_empty|messages\.assistant_tail_auto_continue)$/.test(String(requestOrchResult && requestOrchResult._userInputSource || "")))
-            || (currentUserIsAutoContinue
-              && /^(?:input_hook_empty|before_request_empty_input)$/.test(String(userInputRecoverySource || "")))
-          );
-          let allowActiveChatUserReplace = shouldAllowActiveChatAssistantPairUserReplace(
-            requestOrchResult && requestOrchResult._userInputSource,
-            userInputRecoverySource,
-            actualEmptyUserInput,
-            safeSavedUserInput
-          );
-          if (!allowActiveChatUserReplace && autoContinueCameFromStaleCapture) {
-            allowActiveChatUserReplace = true;
-          }
-          if (allowActiveChatUserReplace && activeUserComparable && activeUserComparable !== currentUserComparable) {
-            userInput = activeUserContent;
-            safeSavedUserInput = activeUserContent;
-            actualEmptyUserInput = false;
-            userInputRecoverySource = autoContinueCameFromStaleCapture
-              ? "active_chat_assistant_pair_user_replace_after_stale_auto_continue"
-              : "active_chat_assistant_pair_user_replace";
-            if (requestOrchResult && requestOrchResult._trace) {
-              requestOrchResult._trace.userInputCapture = {
-                status: "replaced_stale",
-                source: userInputRecoverySource,
-                chars: String(safeSavedUserInput || "").length,
-                previousChars: currentUserComparable.length,
-                activeChatTurnIndex: activePairByAssistant.turnIndex,
-                activeChatPairCount: activePairByAssistant.pairCount,
-                rawCacheHit: !!rawInputObservationForRequest,
-              };
-            }
-          } else if (!allowActiveChatUserReplace && activeUserComparable && activeUserComparable !== currentUserComparable && requestOrchResult && requestOrchResult._trace) {
-            requestOrchResult._trace.userInputCapture = {
-              status: "active_chat_user_replace_blocked",
-              source: String((requestOrchResult && requestOrchResult._userInputSource) || userInputRecoverySource || "unknown"),
-              chars: String(safeSavedUserInput || "").length,
-              activeChatTurnIndex: activePairByAssistant.turnIndex,
-              activeChatPairCount: activePairByAssistant.pairCount,
-              actualEmptyInput: !!actualEmptyUserInput,
-              logicalUserTurnKey: actualEmptyUserInput ? AUTO_CONTINUE_USER_INPUT_MARKER : "",
-              rawCacheHit: !!rawInputObservationForRequest,
-            };
-          }
-          activeChatPairAlignment = activePairByAssistant;
-        }
-      }
-      if (!hostFinalityAccepted && String(safeSavedUserInput || "").trim()) {
-        const allowUserOnlyAssistantRecovery = !normalizeTurnPairCompareText(persistedAssistantContent);
-        activeChatPairAlignment = activeChatPairAlignment || (allowUserOnlyAssistantRecovery
-          ? await findActiveChatCompletedTurnPairForUserContent(chatSessionId, safeSavedUserInput, persistenceHostContext)
-          : null);
-        if (activeChatPairAlignment && activeChatPairAlignment.assistantContent) {
-          const activeAssistantComparable = normalizeTurnPairCompareText(normalizeAssistantPersistenceCandidate(activeChatPairAlignment.assistantContent));
-          const currentAssistantComparable = normalizeTurnPairCompareText(normalizeAssistantPersistenceCandidate(persistedAssistantContent));
-          if (activeAssistantComparable && (!currentAssistantComparable || activeAssistantComparable !== currentAssistantComparable)) {
-            persistedAssistantContent = canonicalizeAssistantOutputForPersistence(
-              activeChatPairAlignment.assistantContent,
-              requestOrchResult && requestOrchResult._trace,
-              "active_chat_pair_assistant"
-            );
-            recoveredAssistantContent = persistedAssistantContent;
-            if (typeof displayContent === "string") {
-              displayContent = activeChatPairAlignment.assistantContent;
-            }
-            if (requestOrchResult && requestOrchResult._trace) {
-              requestOrchResult._trace.activeChatPairAlignment = {
-                status: "assistant_replaced_from_active_chat",
-                source: activeChatPairAlignment.source,
-                turnIndex: activeChatPairAlignment.turnIndex,
-                pairCount: activeChatPairAlignment.pairCount,
-              };
-            }
-          } else if (requestOrchResult && requestOrchResult._trace) {
-            requestOrchResult._trace.activeChatPairAlignment = {
-              status: "matched",
-              source: activeChatPairAlignment.source,
-              turnIndex: activeChatPairAlignment.turnIndex,
-              pairCount: activeChatPairAlignment.pairCount,
-            };
-          }
-        }
-      }
-      if (requestOrchResult && requestOrchResult._trace) {
-        attachSanitizeTrace(
-          requestOrchResult._trace,
-          typeof displayContent === "string" && typeof persistedAssistantContent === "string"
-            ? buildSanitizeTrace("critic_persist_assistant", displayContent, persistedAssistantContent)
-            : null
-        );
-      }
-      let hasPersistedAssistantContent = typeof persistedAssistantContent === "string" && !!persistedAssistantContent.trim();
-      if (!hasPersistedAssistantContent) {
-        updateRuntimeState("lastSaveStatus", "skipped", { turnIndex: turnIdx, detail: "assistant_content_missing" });
-        updateRuntimeState("lastCompleteStatus", "skipped", { turnIndex: turnIdx, detail: "critic skipped: assistant_content_missing" });
-        updateRuntimeState("lastCompleteTurnStatus", "warn", {
-          source: "local",
-          detail: "assistant_content_missing",
-          failReasons: ["assistant_content_missing"],
-        });
-        if (requestOrchResult && requestOrchResult._trace) {
-          requestOrchResult._trace.assistantContentCapture = {
-            status: "missing",
-            rawContentType: typeof content,
-            rawContentChars: typeof content === "string" ? content.length : 0,
-            displayContentChars: typeof displayContent === "string" ? displayContent.length : 0,
-            activeChatFallback: "miss",
-          };
-          requestOrchResult._trace.endedAt = new Date().toISOString();
-          lastTurnTrace = requestOrchResult._trace;
-          pushTurnHistory(lastTurnTrace);
-          syncRuntimeStateFromTurnTrace(lastTurnTrace);
-        }
-        requestOrchResult = null;
-        recordStep23CaptureVerification(chatSessionId, turnIdx, "afterRequest", "degraded", {
-          degradedReason: "assistant_content_missing",
-          userInput: safeSavedUserInput,
-          assistantContent: displayContent || "",
-          metadata: {
-            request_type: persistenceRequestType,
-            source: "afterRequest_assistant_missing",
-          },
-          evidence: { capture: "assistant_content_missing" },
-        }).catch(function() {});
-        if (panelOpen) {
-          await safeCall(() => refreshOpenArchiveCenterUI(), undefined, "afterRequestRenderAssistantMissing");
-        }
-        debugLog("[M-4c] assistant content missing; skip empty assistant persistence and complete fallback");
-        return responseReturnContent ?? "";
-      }
-      turnIdx = await reserveAfterRequestPersistenceTurnIndex(
-        chatSessionId,
-        safeSavedUserInput,
-        persistedAssistantContent,
-        sourceAcceptanceFinality,
-        persistenceHostContext,
-        requestOrchResult,
-      );
-      if (!Number.isFinite(Number(turnIdx)) || Number(turnIdx) < 1) {
-        const routingSkipReason = "session_routing_turn_ownership_not_admitted";
-        updateRuntimeState("lastSaveStatus", "skipped", { turnIndex: 0, detail: routingSkipReason });
-        updateRuntimeState("lastCompleteStatus", "skipped", { turnIndex: 0, detail: routingSkipReason });
-        updateRuntimeState("lastCompleteTurnStatus", "off", {
-          turnIndex: 0,
-          source: "backend",
-          detail: routingSkipReason,
-          failReasons: [routingSkipReason],
-        });
-        requestOrchResult = null;
-        if (panelOpen) {
-          await safeCall(() => refreshOpenArchiveCenterUI(), undefined, "afterRequestRenderRoutingOwnershipSkip");
-        }
-        debugLog("[M-4c] complete-turn skipped by backend turn ownership");
-        return responseReturnContent ?? "";
-      }
-      const persistenceGate = buildMainNarrativePersistenceGateDecision(type, {
-        assistantContent: persistedAssistantContent,
-        displayContent,
-        userInput,
-        recentContext: recentCtx,
-        chatSessionId,
-        turnIndex: turnIdx,
-      });
-      if (persistenceGate && persistenceGate.allowed === false) {
-        const gateDetail = persistenceGate.reason + (persistenceGate.marker ? ":" + persistenceGate.marker : "");
-        updateRuntimeState("lastSaveStatus", "skipped", { turnIndex: turnIdx, detail: gateDetail });
-        updateRuntimeState("lastCompleteStatus", "skipped", { turnIndex: turnIdx, detail: gateDetail });
-        updateRuntimeState("lastCompleteTurnStatus", "off", {
-          source: "local",
-          detail: gateDetail,
-          failReasons: [persistenceGate.reason || "persistence_gate_skipped"],
-        });
-        if (requestOrchResult && requestOrchResult._trace) {
-          requestOrchResult._trace.persistenceGate = persistenceGate;
-          requestOrchResult._trace.endedAt = new Date().toISOString();
-          lastTurnTrace = requestOrchResult._trace;
-          pushTurnHistory(lastTurnTrace);
-          syncRuntimeStateFromTurnTrace(lastTurnTrace);
-        }
-        requestOrchResult = null;
-        if (panelOpen) {
-          await safeCall(() => refreshOpenArchiveCenterUI(), undefined, "afterRequestRenderPersistenceGate");
-        }
-        debugLog("[persistence-gate] skip auxiliary/non-main output:", gateDetail, "type:", type);
-        return responseReturnContent ?? "";
-      }
-      let temporalDeicticValidation = null;
-      try {
-        const temporalValidatorState = buildTemporalStateSurfaceStep19(userInput, "", {
-          sourceTurn: turnIdx,
-          sessionTemporalState: readSceneTemporalStateFromOrchResultStep19(requestOrchResult),
-        });
-        temporalDeicticValidation = validateResponseTemporalDeicticStep19(displayContent, temporalValidatorState);
-        if (temporalDeicticValidation.status === "warn") {
-          debugLog("[Step19] temporal deictic validator warn:", (temporalDeicticValidation.violations || []).map(function(item) { return item && item.code; }).filter(Boolean).join(",") || "unknown");
-        }
-      } catch (temporalValidatorError) {
-        debugLog("[Step19] temporal deictic validator skipped:", temporalValidatorError && temporalValidatorError.message ? temporalValidatorError.message : String(temporalValidatorError || "unknown"));
-      }
-
-      // critic 컨텍스트 조립 (M-4c: tryCompleteTurn에 전달하기 위해 save 전으로 이동)
-      const criticCtx = recentCtx.filter(function(m) {
-        if (!m) return false;
-        if (m.role === "user" && isMetaUserMessage(m.content)) return false;
-        return true;
-      });
-      const realUserMsg = [...criticCtx].reverse().find(m => m.role === "user" && m.content);
-      const criticUserInput = realUserMsg ? String(realUserMsg.content) : safeSavedUserInput;
-      const safeUser = sanitizeForCritic(typeof criticUserInput === "string" ? criticUserInput : "");
-      if (requestOrchResult && requestOrchResult._trace) {
-        attachSanitizeTrace(
-          requestOrchResult._trace,
-          typeof criticUserInput === "string" && typeof safeUser === "string"
-            ? buildSanitizeTrace("critic_user_input", criticUserInput, safeUser)
-          : null
-        );
-      }
-      // M-4c: /complete-turn 통합 호출 (save + critic + episode)
-      // 성공 시 local 경로 skip; 실패/skeleton 시 complete-turn 재시도 큐에 보관.
-      const _ctBody = await safeCall(
-            () => buildCompleteTurnRequestBody(
-              turnIdx,
-              safeSavedUserInput,
-              persistedAssistantContent,
-              criticCtx,
-              chatSessionId,
-              null,
-              {
-                orchestrationResult: requestOrchResult,
-                sourceAcceptanceFinality,
-                hostContext: persistenceHostContext,
-                risuRequestObservation: buildRisuRequestObservation(persistenceRequestType, "afterRequest", "assistant"),
-                memoryTransportObservation: persistenceRequestContext.memoryTransportObservation || null,
-              }
-            ),
-            null, "buildCompleteTurnRequestBody"
-          );
-      const _ctQueuedPayload = _ctBody ? buildCompleteTurnQueuePayload(_ctBody) : null;
-      const _ctResult = !_ctBody
-        ? null
-        : await safeCall(
-            () => tryCompleteTurn(turnIdx, safeSavedUserInput, persistedAssistantContent, criticCtx, chatSessionId, null, _ctBody),
-            null, "tryCompleteTurn"
-          );
-      const _ctOk = !!(_ctResult && _ctResult.status !== "skeleton" && _ctResult.status !== "error" && _ctResult.status !== "processing" && _ctResult.status !== "rejected");
-      const _ctSourceDiscarded = !!(_ctResult && _ctResult.status === "rejected" && _ctResult.queue_action === "discard");
-      const _ctSourcePending = !!(_ctResult && _ctResult.status === "rejected" && _ctResult.queue_action === "retry_after_new_observation");
-      const _ctTerminalDiscarded = !!(
-        _ctResult
-        && _ctResult.save_ok !== true
-        && _ctResult.status !== "rejected"
-        && (_ctResult.queue_action === "discard" || _ctResult.retryable === false)
-      );
-      const effectiveTurnOocGuardApplied = isOocTurnGuardResult(_ctResult);
-      const _ctSource = _ctOk ? "backend" : "local";
-      if (_ctResult) {
-        debugLog("[M-4c] /complete-turn status:", _ctResult.status, "save_ok:", _ctResult.save_ok,
-                 "critic:", _ctResult.critic_triggered, "ep:", _ctResult.episode_result?.reason);
-      }
-      const persistedTurnIdx = _ctResult && Number.isFinite(Number(_ctResult.turn_index)) && Number(_ctResult.turn_index) > 0
-        ? Number(_ctResult.turn_index)
-        : turnIdx;
-      const ctSourceToFinalRuntime = completeTurnLineageState(_ctResult);
-      if (ctSourceToFinalRuntime && requestOrchResult && requestOrchResult._trace) {
-        requestOrchResult._trace.sourceToFinalLineage = ctSourceToFinalRuntime;
-      }
-      // M-4d: runtimeState 업데이트 — complete-turn 결과 기록
-      {
-        const ctStatus = _ctResult ? _ctResult.status : "not_called";
-        const ctFail = (_ctResult && Array.isArray(_ctResult.fail_reasons)) ? _ctResult.fail_reasons : [];
-        const ctRsStatus = !_ctResult ? "off"
-          : _ctOk && ctFail.length === 0 ? "ok"
-          : _ctOk ? "warn"
-          : "fail";
-        updateRuntimeState("lastCompleteTurnStatus", ctRsStatus, {
-          turnIndex: persistedTurnIdx,
-          source: _ctSource,
-          detail: ctStatus,
-          failReasons: ctFail,
-          ...completeTurnStateDetails(_ctResult),
-        });
-      }
-      if (_ctOk && _ctResult) {
-        await safeCall(
-          () => rememberPersonaCapsuleCandidatesFromCompleteTurn(_ctResult, chatSessionId, persistedTurnIdx),
-          0,
-          "rememberPersonaCapsuleCandidatesFromCompleteTurn"
-        );
-      }
-
-      // ── save ──────────────────────────────────────────────────────────────
-      let saveSucceeded;
-      let completeTurnRetryQueued = false;
-      let completeTurnQueueFailureCode = "";
-      let rawVerify = null;
-      if (_ctOk && _ctResult.save_ok) {
-        saveSucceeded = true;
-        if (completeTurnNeedsFreshReconciliationRetry(_ctResult)) {
-          const retryKeyApplied = _ctQueuedPayload
-            && applyBackendCompleteTurnReconciliationRetryKey(_ctQueuedPayload, _ctResult);
-          const queueResult = retryKeyApplied
-            ? await persistFailedQueueAdmission(
-                "complete_turn",
-                _ctQueuedPayload,
-                enqueue("complete_turn", _ctQueuedPayload)
-              )
-            : null;
-          completeTurnRetryQueued = !!(queueResult && queueResult.queued);
-          completeTurnQueueFailureCode = completeTurnRetryQueued
-            ? ""
-            : String(
-                queueResult && queueResult.code
-                || (retryKeyApplied ? "reconciliation_retry_queue_failed" : "reconciliation_retry_key_missing")
-              );
-          updateRuntimeState("lastCompleteTurnStatus", completeTurnRetryQueued ? "warn" : "fail", {
-            turnIndex: persistedTurnIdx,
-            source: _ctSource,
-            detail: completeTurnRetryQueued
-              ? "raw saved; reconciliation retry retained with fresh idempotency"
-              : completeTurnQueueFailureCode,
-            failReasons: Array.isArray(_ctResult.fail_reasons)
-              ? _ctResult.fail_reasons
-              : ["reconciliation_required"],
-          });
-        } else if (_ctResult.derived_retry_required === true) {
-          if (_ctQueuedPayload && removeQueuedItem("complete_turn", _ctQueuedPayload)) {
-            flushQueueSave().catch(function() {});
-          }
-          completeTurnRetryQueued = false;
-          updateRuntimeState("lastCompleteTurnStatus", "warn", {
-            turnIndex: persistedTurnIdx,
-            source: _ctSource,
-            detail: "raw saved; derived retry owned by backend",
-            failReasons: Array.isArray(_ctResult.fail_reasons) ? _ctResult.fail_reasons : ["derived_retry_required"],
-          });
-        } else if (_ctQueuedPayload && removeQueuedItem("complete_turn", _ctQueuedPayload)) {
-          flushQueueSave().catch(function() {});
-        }
-        upsertTimelineCompleteTurnPendingArtifacts(chatSessionId, persistedTurnIdx, safeSavedUserInput, persistedAssistantContent, _ctResult);
-        scheduleTimelinePostCompleteTurnRefresh(chatSessionId, persistedTurnIdx);
-        rawVerify = await verifyAndRepairCompleteTurnChatLogs(chatSessionId, persistedTurnIdx, safeSavedUserInput, persistedAssistantContent);
-        if (!effectiveTurnOocGuardApplied && hasPersistedAssistantContent) {
-          promoteAssistantSnapshot(chatSessionId, persistedAssistantContent, persistedTurnIdx);
-        }
-        if (effectiveTurnOocGuardApplied) {
-          updateRuntimeState("lastSaveStatus", "skipped", { turnIndex: persistedTurnIdx, detail: "skipped (ooc turn guard)" });
-        } else {
-          trackTurnIndex(persistedTurnIdx, chatSessionId);
-          setTurnCounterAtLeast(chatSessionId, persistedTurnIdx);
-          const rawVerifyDetail = rawVerify && rawVerify.status && rawVerify.status !== "ok" && rawVerify.status !== "skipped"
-            ? "saved (via complete-turn; raw " + rawVerify.status + ")"
-            : "saved (via complete-turn)";
-          const rawVerifyMismatch = !!(rawVerify && (rawVerify.status === "queued" || rawVerify.status === "content_conflict"));
-          updateRuntimeState("lastSaveStatus", "ok", { turnIndex: persistedTurnIdx, detail: rawVerifyDetail });
-          if (rawVerifyMismatch) {
-            const reason = "raw_chat_log_" + rawVerify.status;
-            const currentFailReasons = (_ctResult && Array.isArray(_ctResult.fail_reasons)) ? _ctResult.fail_reasons.slice() : [];
-            if (currentFailReasons.indexOf(reason) < 0) currentFailReasons.push(reason);
-            updateRuntimeState("lastCompleteTurnStatus", "warn", {
-              turnIndex: persistedTurnIdx,
-              source: _ctSource,
-              detail: "complete-turn " + rawVerify.status,
-              failReasons: currentFailReasons,
-              ...completeTurnStateDetails(_ctResult),
-            });
-          }
-          debugLog("[M-4c] save via complete-turn OK (turn", turnIdx, ")");
-        }
-      } else if (_ctSourcePending) {
-        saveSucceeded = false;
-        completeTurnRetryQueued = false;
-        if (_ctQueuedPayload) {
-          const pendingPersisted = await queuePendingCompleteTurnPayload(
-            _ctQueuedPayload,
-            String(_ctResult.code || "pending_confirmation"),
-            sourceAcceptanceFinality && sourceAcceptanceFinality.observationKey,
-            { requestContext: persistenceRequestContext }
-          );
-          if (pendingPersisted) {
-            if (removeQueuedItem("complete_turn", _ctQueuedPayload)) await flushQueueSave();
-          } else {
-            const queueResult = await persistFailedQueueAdmission(
-              "complete_turn",
-              _ctQueuedPayload,
-              enqueue("complete_turn", _ctQueuedPayload)
-            );
-            if (queueResult && queueResult.queued) {
-              completeTurnRetryQueued = true;
-            } else {
-              completeTurnQueueFailureCode = String(queueResult && queueResult.code || "failed_queue_admission_failed");
-            }
-          }
-        }
-        updateRuntimeState("lastSaveStatus", completeTurnRetryQueued || completeTurnQueueFailureCode ? "fail" : "idle", {
-          turnIndex: persistedTurnIdx,
-          detail: completeTurnRetryQueued
-            ? "pending confirmation persistence failed; transport queue retained"
-            : completeTurnQueueFailureCode || "pending RisuAI final confirmation",
-        });
-        updateRuntimeState("lastCompleteTurnStatus", completeTurnRetryQueued || completeTurnQueueFailureCode ? "fail" : "idle", {
-          turnIndex: persistedTurnIdx,
-          source: "backend",
-          detail: completeTurnRetryQueued
-            ? "pending_confirmation_persistence_failed"
-            : completeTurnQueueFailureCode || String(_ctResult.code || "pending_confirmation"),
-          failReasons: completeTurnRetryQueued
-            ? ["pending_confirmation_persistence_failed"]
-            : completeTurnQueueFailureCode ? [completeTurnQueueFailureCode] : [],
-        });
-      } else if (_ctSourceDiscarded) {
-        saveSucceeded = true;
-        if (_ctQueuedPayload && removeQueuedItem("complete_turn", _ctQueuedPayload)) {
-          flushQueueSave().catch(function() {});
-        }
-        updateRuntimeState("lastSaveStatus", "skipped", { turnIndex: persistedTurnIdx, detail: "inactive RisuAI source rejected" });
-        updateRuntimeState("lastCompleteTurnStatus", "skipped", {
-          turnIndex: persistedTurnIdx,
-          source: "backend",
-          detail: String(_ctResult.code || "source_acceptance_rejected"),
-          failReasons: Array.isArray(_ctResult.fail_reasons) ? _ctResult.fail_reasons : ["source_acceptance_rejected"],
-        });
-      } else if (_ctTerminalDiscarded) {
-        saveSucceeded = false;
-        if (_ctQueuedPayload && removeQueuedItem("complete_turn", _ctQueuedPayload)) {
-          flushQueueSave().catch(function() {});
-        }
-        updateRuntimeState("lastSaveStatus", "fail", {
-          turnIndex: persistedTurnIdx,
-          detail: String(_ctResult.code || "terminal_complete_turn_failure"),
-        });
-        updateRuntimeState("lastCompleteTurnStatus", "fail", {
-          turnIndex: persistedTurnIdx,
-          source: "backend",
-          detail: String(_ctResult.code || "terminal_complete_turn_failure"),
-          failReasons: Array.isArray(_ctResult.fail_reasons)
-            ? _ctResult.fail_reasons
-            : [String(_ctResult.code || "terminal_complete_turn_failure")],
-        });
-      } else if (effectiveTurnOocGuardApplied) {
-        saveSucceeded = true;
-        updateRuntimeState("lastSaveStatus", "skipped", { turnIndex: persistedTurnIdx, detail: "skipped (ooc turn guard)" });
-      } else {
-        saveSucceeded = false;
-        if (_ctQueuedPayload) {
-          const queueResult = await persistFailedQueueAdmission(
-            "complete_turn",
-            _ctQueuedPayload,
-            enqueue("complete_turn", _ctQueuedPayload)
-          );
-          if (queueResult && queueResult.queued) {
-            completeTurnRetryQueued = true;
-            updateRuntimeState("lastSaveStatus", "fail", { turnIndex: persistedTurnIdx, detail: `complete-turn failed → queued (${_failedQueue.length})` });
-            updateRuntimeState("lastCompleteTurnStatus", "fail", { turnIndex: persistedTurnIdx, source: "backend", detail: "complete-turn failed → queued", failReasons: ["complete_turn_retry_queued"] });
-          } else {
-            completeTurnQueueFailureCode = String(queueResult && queueResult.code || "failed_queue_admission_failed");
-            updateRuntimeState("lastSaveStatus", "fail", { turnIndex: persistedTurnIdx, detail: completeTurnQueueFailureCode });
-            updateRuntimeState("lastCompleteTurnStatus", "fail", {
-              turnIndex: persistedTurnIdx,
-              source: "local",
-              detail: completeTurnQueueFailureCode,
-              failReasons: [completeTurnQueueFailureCode],
-            });
-          }
-        } else {
-          updateRuntimeState("lastSaveStatus", "fail", { turnIndex: persistedTurnIdx, detail: "complete-turn request build failed" });
-          updateRuntimeState("lastCompleteTurnStatus", "fail", { turnIndex: persistedTurnIdx, source: "backend", detail: "complete-turn request build failed", failReasons: ["complete_turn_request_build_failed"] });
-        }
-      }
-      if (ctSourceToFinalRuntime && runtimeState.lastCompleteTurnStatus) {
-        runtimeState.lastCompleteTurnStatus.sourceToFinalLineage = ctSourceToFinalRuntime;
-      }
-
-      // ── critic complete ────────────────────────────────────────────────────
-      if (!effectiveTurnOocGuardApplied) {
-        const rawVerifyStatus = rawVerify && rawVerify.status ? String(rawVerify.status) : "";
-        const { captureState, captureReason } = classifyTurnCapture({
-          saved: !!(_ctOk && _ctResult && _ctResult.save_ok),
-          rawVerifyStatus,
-          retryQueued: completeTurnRetryQueued,
-          queueFailureCode: completeTurnQueueFailureCode,
-          requestBuilt: !!_ctBody,
-        });
-        recordStep23CaptureVerification(chatSessionId, persistedTurnIdx, "afterRequest", captureState, {
-          degradedReason: captureReason,
-          userInput: safeSavedUserInput,
-          assistantContent: persistedAssistantContent,
-          userInputPreserved: true,
-          metadata: {
-            request_type: persistenceRequestType,
-            source: "complete_turn_afterRequest",
-            complete_turn_status: _ctResult && _ctResult.status || "not_called",
-            save_ok: !!(_ctOk && _ctResult && _ctResult.save_ok),
-            save_succeeded: !!saveSucceeded,
-            chat_logs_saved: _ctResult && typeof _ctResult.chat_logs_saved === "number" ? _ctResult.chat_logs_saved : null,
-            world_rules_saved: _ctResult && typeof _ctResult.world_rules_saved === "number" ? _ctResult.world_rules_saved : null,
-            fail_reasons: _ctResult && Array.isArray(_ctResult.fail_reasons) ? _ctResult.fail_reasons.slice(0, 8) : [],
-            raw_verify_status: rawVerifyStatus,
-            payload_rewritten_observed: false,
-          },
-          evidence: {
-            capture: "complete_turn_afterRequest",
-            raw_verify_status: rawVerifyStatus,
-            save_ok: !!(_ctOk && _ctResult && _ctResult.save_ok),
-          },
-        }).catch(function() {});
-      }
-
-      const outcome = {
-        result: _ctResult,
-        ok: _ctOk,
-        source: _ctSource,
-        sourceDiscarded: _ctSourceDiscarded,
-        sourcePending: _ctSourcePending,
-        terminalDiscarded: _ctTerminalDiscarded,
-        oocGuard: effectiveTurnOocGuardApplied,
-        retryQueued: completeTurnRetryQueued,
-        queueFailureCode: completeTurnQueueFailureCode,
-      };
-      const completeResult = recordCriticOutcome(outcome, persistedTurnIdx);
-
-      // ── episode ───────────────────────────────────────────────────────────
-      const episodeInfo = recordEpisodeOutcome(outcome, completeResult);
-
-      // E2E trace 완성 — model(save) 타입에서만 lastTurnTrace를 갱신
-      const trace = requestOrchResult?._trace;
-      if (trace) {
-        fillSavedTurnTrace(trace, outcome, { turnIndex: persistedTurnIdx, completeResult, episodeInfo, temporalValidation: temporalDeicticValidation, requestBody: _ctBody });
-        lastTurnTrace = trace;
-        pushTurnHistory(trace);
-        syncRuntimeStateFromTurnTrace(trace);
-        logTurnTraceSummary();
-      }
-
-      requestOrchResult = null;
-
-      // L-1d: maintenance pass — fire-and-forget (non-blocking)
-      // turn 저장 + trace 완성 이후에 실행하므로 이번 턴 응답을 절대 막지 않는다.
-      // shadow_only=true: guidance state 미변경, 관찰 + 제안만 수행
-      // L-2f: 이번 응답을 버퍼에 추가 후 전달 (최대 5개 유지)
-      try {
-        if (hasPersistedAssistantContent) {
-          _recentAssistantResponses.push(persistedAssistantContent.trim());
-        }
-      } catch { /* 버퍼 업데이트 실패는 무시 */ }
-      fireMaintenancePass(persistedTurnIdx, chatSessionId, persistedAssistantContent, lastTurnTrace, _recentAssistantResponses);
-
-      // 과거 전송 실패 복구는 현재 턴 저장을 앞질러 막지 않는다.
-      if (_failedQueue.length > 0) {
-        Promise.resolve().then(function drainHistoricalFailuresAfterCurrentTurn() {
-          return drainFailedQueue();
-        }).catch(function(err) {
-          warnLog("drainFailedQueue after current turn failed:", err && err.message);
-        });
-      }
-
-      if (panelOpen) {
-        await safeCall(() => refreshOpenArchiveCenterUI(), undefined, "afterRequestRender");
-      }
-      return responseReturnContent;
       }
     } catch (err) {
       warnLog("onAfterRequest error:", err.message);

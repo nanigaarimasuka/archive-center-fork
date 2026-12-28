@@ -21,7 +21,7 @@ func TestArchiveCenter42PriorityMemoryAndFinalizationWiringMarkers(t *testing.T)
 		`return backfillOneActiveChatCompletedTurn(sid, pair, {`,
 		`goFinalizationPolicy.owner === "go"`,
 		`goFinalizationMode === "next_user_input"`,
-		`return continueAcceptedFinalPersistence(persistenceOrchResult, sourceAcceptanceFinality);`,
+		`return persistAcceptedTurn({`,
 		`await loadNextInputFinalizationsFromStorage()`,
 	} {
 		if !strings.Contains(src, marker) {
@@ -38,7 +38,7 @@ func TestArchiveCenter42PriorityMemoryAndFinalizationWiringMarkers(t *testing.T)
 
 	afterRequest := extractJSFunctionBlockForTest(t, src, "function onAfterRequest(content, type)")
 	delayedIndex := strings.Index(afterRequest, `goFinalizationMode === "next_user_input"`)
-	immediateIndex := strings.Index(afterRequest, `return continueAcceptedFinalPersistence(persistenceOrchResult, sourceAcceptanceFinality);`)
+	immediateIndex := strings.Index(afterRequest, `return persistAcceptedTurn({`)
 	if delayedIndex < 0 || immediateIndex < 0 || delayedIndex >= immediateIndex {
 		t.Fatal("delayed finalization must branch before the unchanged immediate 4.1 persistence call")
 	}
@@ -77,13 +77,13 @@ func TestArchiveCenter42PrimarySettingsPlaceRecentConversationAndLifecycleContro
 
 func TestArchiveCenter42AfterRequestLetsGoResolveRawOnlyAndCompletedReplays(t *testing.T) {
 	src := readArchiveCenterJS(t)
-	afterRequest := extractJSFunctionBlockForTest(t, src, "function onAfterRequest(content, type)")
+	afterRequest := extractJSFunctionBlockForTest(t, src, "async function persistAcceptedTurn(turn)")
 	if strings.Contains(afterRequest, `findRecentPersistedCompleteTurnPairForContent(`) ||
 		strings.Contains(afterRequest, `skipped_duplicate_complete_turn`) {
 		t.Fatal("afterRequest must not treat an existing raw pair as a completed turn before Go checks derived artifacts")
 	}
-	reserveIndex := strings.Index(afterRequest, `turnIdx = await reserveAfterRequestPersistenceTurnIndex(`)
-	completeIndex := strings.Index(afterRequest, `() => tryCompleteTurn(turnIdx`)
+	reserveIndex := strings.Index(afterRequest, `const turnIndex = await reserveAfterRequestPersistenceTurnIndex(`)
+	completeIndex := strings.Index(afterRequest, `await sendCompleteTurn(turn, turnIndex`)
 	if reserveIndex < 0 || completeIndex < 0 || reserveIndex >= completeIndex {
 		t.Fatal("afterRequest no longer routes the accepted pair through Go-owned turn resolution and /complete-turn")
 	}

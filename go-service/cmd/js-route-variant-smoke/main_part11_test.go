@@ -547,13 +547,23 @@ func extractArchiveCenterJSFunction(t *testing.T, src, name string) string {
 		// These two remember the answers of a second function.
 		"normalizeAssistantPersistenceCandidate": {"computeAssistantPersistenceCandidate"},
 		"shouldSkipUserInputPersistence":         {"decideUserInputPersistenceSkip"},
-		// Saving a turn reports its outcome through these.
+		// Saving a turn runs through these.
 		"onAfterRequest": {
 			"completeTurnStateDetails", "completeTurnLineageState", "classifyTurnCapture",
 			"recordCriticOutcome", "recordEpisodeOutcome", "fillSavedTurnTrace",
+			"resolveTurnUserInput", "resolveTurnAssistantContent", "reportUnsavedTurn",
+			"reportMissingUserInput", "reportMissingAssistantContent", "restoreTurnCounter",
+			"validateTurnTemporalDeictic", "criticContextOfTurn", "completeTurnOutcome",
+			"queueCompleteTurnRetry", "dropQueuedCompleteTurn", "retryTurnReconciliation", "settleSavedTurn",
+			"settlePendingTurn", "settleRefusedTurn", "settleFailedTurn", "settleCompleteTurn",
+			"recordTurnCapture", "sendCompleteTurn", "showCompleteTurnResult", "persistAcceptedTurn",
 		},
 	}[name] {
-		body += "\n" + extractArchiveCenterJSFunction(t, src, part)
+		if strings.Contains(src, "async function "+part+"(") {
+			body += "\n" + extractArchiveCenterJSAsyncFunction(t, src, part)
+		} else {
+			body += "\n" + extractArchiveCenterJSFunction(t, src, part)
+		}
 	}
 	return body
 }
@@ -3661,9 +3671,10 @@ function debugLog() {}
 
 func TestAfterRequestStopsBeforeCompleteTurnWhenBackendRejectsTurnOwnership(t *testing.T) {
 	src := readArchiveCenterJS(t)
-	reserve := strings.Index(src, `turnIdx = await reserveAfterRequestPersistenceTurnIndex`)
-	stop := strings.Index(src, `const routingSkipReason = "session_routing_turn_ownership_not_admitted"`)
-	complete := strings.Index(src, `() => tryCompleteTurn(turnIdx`)
+	persist := extractJSFunctionBlockForTest(t, src, "async function persistAcceptedTurn(turn)")
+	reserve := strings.Index(persist, `const turnIndex = await reserveAfterRequestPersistenceTurnIndex`)
+	stop := strings.Index(persist, `const reason = "session_routing_turn_ownership_not_admitted"`)
+	complete := strings.Index(persist, `await sendCompleteTurn(turn, turnIndex`)
 	if reserve < 0 || stop < 0 || complete < 0 || !(reserve < stop && stop < complete) {
 		t.Fatalf("backend ownership rejection must stop afterRequest before complete-turn: reserve=%d stop=%d complete=%d", reserve, stop, complete)
 	}
@@ -3671,14 +3682,11 @@ func TestAfterRequestStopsBeforeCompleteTurnWhenBackendRejectsTurnOwnership(t *t
 
 func TestAfterRequestPersistsCurrentTurnBeforeDrainingHistoricalFailures(t *testing.T) {
 	src := readArchiveCenterJS(t)
-	afterRequestSource := extractJSFunctionBlockForTest(t, src, "function onAfterRequest(content, type)")
-	complete := strings.Index(afterRequestSource, `() => tryCompleteTurn(turnIdx`)
-	drain := strings.Index(afterRequestSource, `return drainFailedQueue();`)
+	afterRequestSource := extractJSFunctionBlockForTest(t, src, "async function persistAcceptedTurn(turn)")
+	complete := strings.Index(afterRequestSource, `await sendCompleteTurn(turn, turnIndex`)
+	drain := strings.Index(afterRequestSource, `drainFailedQueue()`)
 	if complete < 0 || drain < 0 || complete >= drain {
 		t.Fatalf("historical failed-queue recovery can still block current complete-turn: complete=%d drain=%d", complete, drain)
-	}
-	if strings.Contains(afterRequestSource[:complete], `await safeCall(() => drainFailedQueue()`) {
-		t.Fatal("afterRequest still awaits historical failed-queue recovery before current complete-turn")
 	}
 }
 

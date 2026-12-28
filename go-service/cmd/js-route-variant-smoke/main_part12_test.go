@@ -24,10 +24,10 @@ func TestPluginStartupDoesNotRequireOpeningArchiveCenterAndHUDIsPrimed(t *testin
 	if !strings.Contains(beforeRequestSource, `primeTurnWorkflowHUD(orchRequestId)`) {
 		t.Fatal("beforeRequest does not render a host-observed HUD state immediately")
 	}
-	afterRequestSource := extractJSFunctionBlockForTest(t, src, "function onAfterRequest(content, type)")
-	if !strings.Contains(afterRequestSource, `ensureActiveChatCompletedTurnsBackfilled(chatSessionId, {`) ||
-		!strings.Contains(afterRequestSource, `reason: "after_request_user_input_missing"`) ||
-		!strings.Contains(afterRequestSource, `hostContext: persistenceHostContext`) {
+	missingInputSource := extractJSFunctionBlockForTest(t, src, "async function reportMissingUserInput(turn, input, recentContext)")
+	if !strings.Contains(missingInputSource, `ensureActiveChatCompletedTurnsBackfilled(turn.sessionId, {`) ||
+		!strings.Contains(missingInputSource, `reason: "after_request_user_input_missing"`) ||
+		!strings.Contains(missingInputSource, `hostContext: turn.hostContext`) {
 		t.Fatal("missing startup input capture is not handed to the existing active-chat recovery owner")
 	}
 	primeSource := extractJSFunctionBlockForTest(t, src, "function primeTurnWorkflowHUD(requestId)")
