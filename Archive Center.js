@@ -1,8 +1,8 @@
 //@name Archive Center Fork
-//@display-name Archive Center Fork 4.9.0.33
+//@display-name Archive Center Fork 4.9.0.34
 //@author memory-scaffold
 //@api 3.0
-//@version 4.9.0.33
+//@version 4.9.0.34
 //@update-url https://raw.githubusercontent.com/nanigaarimasuka/archive-center-fork/custom/release/Archive%20Center.js
 
 // ════════════════════════════════════════════════════════════════
@@ -39,7 +39,7 @@
   const LOG_PREFIX = "[MemOrch]";
   // The upstream release this fork is based on, then the fork revision.
   // Risu offers an update when the @version above grows.
-  const VERSION = "4.9.0.33";
+  const VERSION = "4.9.0.34";
   const BUILD_ID = VERSION;
   const BUILD_CHANNEL = "stable";
   const BUILD_TIME = "2026-09-27 KST";
@@ -75,7 +75,7 @@
   const TURN_FINALIZATION_MODE_OPTIONS = Object.freeze(["immediate_after_response", "next_user_input"]);
   const VERTEX_FLEX_MODE_OPTIONS = Object.freeze(["off", "provisioned_then_flex", "flex_only"]);
     // J-3a: Plugin Main apply mode 허용값
-  const PLUGIN_MAIN_APPLY_MODES = Object.freeze(["off", "shadow", "reviewed_apply"]);
+  const PLUGIN_MAIN_APPLY_MODES = Object.freeze(["off", "reviewed_apply"]);
   const UI_LANGUAGE_OPTIONS = Object.freeze(["ko", "en", "ja"]);
   const LANGUAGE_MEMORY_CONTRACT_VERSION = "language_memory.v1";
   const LANGUAGE_MEMORY_SEARCH_TEXT_POLICY = "summary_plus_raw_plus_aliases";
@@ -238,7 +238,7 @@
     // off          → shadow call 자체를 실행하지 않음 (J-track 완전 비활성)
     // shadow       → shadow call 실행, trace·preview만 기록, 실제 userInput은 변경하지 않음
     // reviewed_apply → merge verdict(approve/partial/first-pass-only)가 허용되면 userInput 교체
-    pluginMainApplyMode: "shadow",
+    pluginMainApplyMode: "off",
     pluginMainRewriteOptIn: false,
     // ── 18.5-3b: operator-gated Chroma live limited cutover ──
     // ── I-1d: Aggregate read (experimental) — true 시 3개 개별 fetch 대신 단일 GET /session-state 사용 ──
@@ -400,9 +400,8 @@
       "settings.publisherGuidanceFormat.explicit": "명시형",
       "settings.label.pluginMainApplyMode": "입력 개선 LLM (선택)",
       "settings.applyMode.off": "꺼짐 (입력 개선 호출 안 함)",
-      "settings.applyMode.shadow": "검토만 (유저 입력 유지)",
       "settings.applyMode.reviewed_apply": "검토 후 입력 재작성",
-      "settings.hint.pluginMainApplyMode": "입력 재작성은 승인된 개선 결과를 메인 모델 요청의 마지막 사용자 메시지에 적용합니다. RisuAI에 저장된 원문 채팅은 변경하지 않습니다.",
+      "settings.hint.pluginMainApplyMode": "출판사 LLM이 불러온 기억을 참고해 입력문을 다듬고, 평론가 LLM이 승인하면 메인 모델에는 다듬은 문장을 보냅니다. 턴마다 LLM을 두 번 더 호출하므로 답변이 늦어집니다. 호출이나 검토에 실패하면 원래 입력을 보냅니다. RisuAI 채팅과 저장되는 기억에는 원문이 그대로 남습니다.",
                                                             "settings.label.takeoverMode": "Takeover 모드 (generation packet 적용 수준)",
       "settings.takeoverMode.off": "Off (backend 패킷 무시)",
       "settings.takeoverMode.shadow_compare": "Shadow Compare (비교 기록, 채팅 미적용)",
@@ -2212,9 +2211,8 @@
       "settings.publisherGuidanceFormat.explicit": "Explicit",
       "settings.label.pluginMainApplyMode": "Input Improvement LLM (Optional)",
       "settings.applyMode.off": "Off (do not call input improvement)",
-      "settings.applyMode.shadow": "Review only (keep user input)",
       "settings.applyMode.reviewed_apply": "Rewrite after review",
-      "settings.hint.pluginMainApplyMode": "Rewrite applies the approved improvement to the final user message sent to the main model. The original chat stored in RisuAI is not changed.",
+      "settings.hint.pluginMainApplyMode": "The Publisher LLM refines your message using the recalled memories, and once the Critic LLM approves, the main model receives the refined text. This adds two LLM calls per turn, so replies take longer. If a call or the review fails, your original message is sent. The RisuAI chat and the saved memories keep the original.",
                                                             "settings.label.takeoverMode": "Takeover Mode (generation packet apply level)",
       "settings.takeoverMode.off": "Off (ignore backend packet)",
       "settings.takeoverMode.shadow_compare": "Shadow Compare (log only, no chat change)",
@@ -3758,9 +3756,8 @@
       "settings.publisherGuidanceFormat.explicit": "Explicit",
       "settings.label.pluginMainApplyMode": "入力改善LLM（任意）",
       "settings.applyMode.off": "オフ（入力改善を呼び出さない）",
-      "settings.applyMode.shadow": "レビューのみ（ユーザー入力維持）",
       "settings.applyMode.reviewed_apply": "レビュー後に入力を書き換える",
-      "settings.hint.pluginMainApplyMode": "承認された改善結果をメインモデルへ送る最後のユーザーメッセージに適用します。RisuAIに保存された元のチャット本文は変更しません。",
+      "settings.hint.pluginMainApplyMode": "出版社LLMが呼び出した記憶を参考に入力文を整え、評論家LLMが承認すると、メインモデルには整えた文を送ります。ターンごとにLLMを2回多く呼び出すため、返答が遅くなります。呼び出しやレビューに失敗した場合は元の入力を送ります。RisuAIのチャットと保存される記憶には原文がそのまま残ります。",
                                                             "settings.label.takeoverMode": "Takeoverモード (generation packet適用水準)",
       "settings.takeoverMode.off": "Off（backendパケット無視）",
       "settings.takeoverMode.shadow_compare": "Shadow Compare（比較記録、チャット未適用）",
@@ -18000,7 +17997,7 @@
         settings: {
           guide_mode: requestedGuideMode,
           guide_strength: settings.narrativeGuideStrength || "weak",
-          apply_mode: settings.pluginMainApplyMode || "shadow",
+          apply_mode: settings.pluginMainApplyMode || "off",
           takeover_mode: "off",  // 사용자 경로 단순화: takeover 비활성 고정
           injection_enabled: settings.injectionEnabled !== false,
           max_injection_chars: freshFirstTurnLightMode ? 0 : prepareInjectionBudget.configuredBudgetChars,
@@ -20944,9 +20941,13 @@
     if (!finalConfirmationRequestContextHasReusablePayloadPlan(context)) {
       return { payload, reused: false, reason: "retry_payload_plan_unavailable" };
     }
+    const improvedInput = context.orchestrationResult && context.orchestrationResult._improvedInput;
+    if (improvedInput) {
+      payload = replaceUserInputInPayload(payload, improvedInput.original, improvedInput.text) || payload;
+    }
     const applied = context.payloadInjectionReplayAllowed === true
       ? applyContextInjection(payload, context.orchestrationResult)
-      : { payload: payload, injectionResult: null };
+      : { payload, injectionResult: null };
     return {
       payload: applied && Object.prototype.hasOwnProperty.call(applied, "payload") ? applied.payload : payload,
       reused: true,
@@ -22767,7 +22768,7 @@
       subLlmReview: { status: "pending", called: false, verdict: null, elapsed_ms: null, reasoningSummary: "" },
       inputImprovement: { status: "pending", applied: false, verdict: null, was_improved: false, keepCount: 0, dropCount: 0, preview: "" },
       // J-3c: apply mode 기록 (trace에서 현재 모드와 실제 적용 여부를 구분 표시)
-      applyMode: { mode: "shadow", payloadReplaced: false },
+      applyMode: { mode: "off", payloadReplaced: false },
       deliveryGate: { status: "pending", code: "", reason: "" },
       orchestrationFallback: { policyVersion: null, route: "pending", reason: "", payloadAction: "", cachedResultUsed: false, blocked: false },
       orchestrationDirtySignals: { policyVersion: null, evaluationMode: null, shouldRecompute: true, previousSnapshotSeen: false, stableReuseEligible: false, preferredStableReuseRoute: "direct_result", runtimeExecutionMode: null, signals: [] },
@@ -23673,7 +23674,7 @@
       if (pm.status && pm.status !== "pending") {
         let pmDetail;
         if (pm.status === "skip") {
-          pmDetail = "not configured";
+          pmDetail = pm.reasoningSummary || "not configured";
         } else if (pm.status === "error") {
           pmDetail = "error — original input preserved" + (pm.reasoningSummary ? " · " + truncPreview(pm.reasoningSummary, 100) : "");
         } else if (pm.called && pm.improved) {
@@ -23691,9 +23692,9 @@
       if (sr.status && sr.status !== "pending") {
         let srDetail;
         if (sr.status === "skip") {
-          srDetail = "not configured";
+          srDetail = sr.reasoningSummary || "not configured";
         } else if (sr.status === "error") {
-          srDetail = "error — review skipped";
+          srDetail = "error — original input preserved";
         } else if (sr.called) {
           srDetail = "verdict: " + (sr.verdict || "?") + " · " + (sr.elapsed_ms != null ? sr.elapsed_ms + "ms" : "?ms");
           if (sr.reasoningSummary) srDetail += " · " + truncPreview(sr.reasoningSummary, 40);
@@ -23721,7 +23722,7 @@
       const am = tr.applyMode || {};
       if (am.mode) {
         const amClass = am.payloadReplaced ? "ok" : (am.mode === "off" ? "skipped" : "empty");
-        const amDetail = am.mode + (am.payloadReplaced ? " · payload replaced" : " · trace only");
+        const amDetail = am.mode + (am.payloadReplaced ? " · payload replaced" : "");
         rows.push(r("Apply Mode", amClass, amDetail));
       }
       // Sprint 3-B: injection status
@@ -24366,7 +24367,7 @@
       const effectiveUserInput = String((meta && meta.effectiveUserInput) || "");
 	  const payloadUserRoleTail = afterUser ? String(getPayloadMessageRoleAndText(afterUser).text || "") : "";
       const payloadMutated = !!(meta && meta.payloadMutated);
-      const applyModeName = String(applyMode.mode || settings.pluginMainApplyMode || "shadow");
+      const applyModeName = String(applyMode.mode || settings.pluginMainApplyMode || "off");
       const payloadRewritten = !!(applyMode && applyMode.payloadReplaced);
       const normalizedOutboundMessages = afterMessages.map(function(message) {
         const parsed = getPayloadMessageRoleAndText(message);
@@ -30640,6 +30641,13 @@
         contextInjectionGate.allowed &&
         contextInjectionGate.writablePayloadMessages
       );
+      if (contextInjectionAllowedForRequest && !freshFirstTurnLightMode && !userInputInfo.actualEmptyInput) {
+        const improvedPayload = await applyInputImprovement(outgoingPayload, lastOrchResult, userInput);
+        if (improvedPayload) {
+          outgoingPayload = improvedPayload;
+          payloadMutated = true;
+        }
+      }
       if (contextInjectionAllowedForRequest) {
         try {
           // E-6: inject stage 타이밍 측정
@@ -48485,8 +48493,7 @@ button:disabled,input:disabled,select:disabled,textarea:disabled{opacity:.45;cur
       <div class="mo-row">
         <label>${t('settings.label.pluginMainApplyMode')}</label>
         <select id="mo-pluginMainApplyMode">
-          <option value="off"${s.pluginMainApplyMode === "off" ? " selected" : ""}>${t('settings.applyMode.off')}</option>
-          <option value="shadow"${s.pluginMainApplyMode === "shadow" || !s.pluginMainApplyMode ? " selected" : ""}>${t('settings.applyMode.shadow')}</option>
+          <option value="off"${s.pluginMainApplyMode !== "reviewed_apply" ? " selected" : ""}>${t('settings.applyMode.off')}</option>
           <option value="reviewed_apply"${s.pluginMainApplyMode === "reviewed_apply" ? " selected" : ""}>${t('settings.applyMode.reviewed_apply')}</option>
         </select>
         <small>${t('settings.hint.pluginMainApplyMode')}</small>
@@ -50751,6 +50758,214 @@ ${renderDebugTabPanel(s, settingsDatabaseResetButtonHtml, rs)}
   // Functions this fork adds. They are declarations, so they are hoisted
   // and their place in the file does not matter.
   // ──────────────────────────────────────────────────────────────
+
+  // ── Input improvement ─────────────────────────────────────────
+  // Optional: the Publisher LLM refines the user's message with the recalled
+  // memories, and the Critic LLM reviews the result. Only what goes to the
+  // main model changes. The chat and the saved turn keep the original, or
+  // every improved turn would later look like an edited one.
+
+  function improvementLlmConfigured(role) {
+    const provider = String(settings[role + "Provider"] || "").trim().toLowerCase();
+    const model = String(settings[role + "Model"] || "").trim();
+    const apiKey = String(settings[role + "ApiKey"] || "").trim();
+    return !!(provider && model && (apiKey || provider === "ollama" || provider === "risu"));
+  }
+
+  // role is the prefix of the LLM's settings: "pluginMain" (Publisher) or
+  // "subLlm" (Critic). Returns the JSON object of the answer, or throws.
+  async function callImprovementLlm(role, sessionId, systemPrompt, userContent) {
+    const isPublisher = role === "pluginMain";
+    const provider = isPublisher ? getPluginMainProviderSetting() : getSubLlmProviderSetting();
+    const timeoutMs = isPublisher ? getPluginMainTimeoutSettingMs() : getSubLlmTimeoutSettingMs();
+    const maxTokens = isPublisher ? getPluginMainMaxCompletionTokensSetting() : getSubLlmMaxCompletionTokensSetting();
+    const body = {
+      messages: [
+        { role: "system", content: systemPrompt },
+        { role: "user", content: userContent },
+      ],
+      model: String(settings[role + "Model"]).trim(),
+      max_tokens: maxTokens,
+      temperature: isPublisher ? getPluginMainTemperatureSetting() : getSubLlmTemperatureSetting(),
+      endpoint: String(settings[role + "Endpoint"] || "").trim().replace(/\/$/, ""),
+      api_key: String(settings[role + "ApiKey"] || "").trim(),
+      provider,
+      timeout_ms: timeoutMs,
+    };
+    if (maxTokens !== DEFAULT_SETTINGS[role + "MaxCompletionTokens"]) body.max_completion_tokens = maxTokens;
+    applyReasoningFieldsToPayload(
+      body,
+      isPublisher ? getPluginMainReasoningPresetSetting() : getSubLlmReasoningPresetSetting(),
+      isPublisher ? getPluginMainReasoningEffortSetting() : getSubLlmReasoningEffortSetting(),
+      isPublisher ? getPluginMainReasoningBudgetTokensSetting() : getSubLlmReasoningBudgetTokensSetting(),
+    );
+    const serviceTier = normalizeLlmGatewayServiceTierSetting(settings[role + "LlmGatewayServiceTier"]);
+    if (serviceTier !== "standard") body.llm_gateway_service_tier = serviceTier;
+    if (provider === "claude") {
+      body.claude_prompt_cache_mode = normalizeClaudePromptCacheModeSetting(settings[role + "ClaudePromptCacheMode"]);
+    }
+    if (provider === "vertex") {
+      const flexMode = normalizeVertexFlexModeSetting(settings[role + "VertexFlexMode"]);
+      if (flexMode && flexMode !== "off") body.vertex_flex_mode = flexMode;
+    }
+    const extraHeaders = sanitizeProviderOverrideJsonSetting(settings[role + "ExtraHeadersJson"]);
+    const extraBody = forkExtraBodyWithProviderRoute(
+      sanitizeProviderOverrideJsonSetting(settings[role + "ExtraBodyJson"]),
+      settings[role + "OpenRouterProviderRoute"],
+      provider,
+    );
+    if (extraHeaders) body.extra_headers_json = extraHeaders;
+    if (extraBody) body.extra_body_json = extraBody;
+
+    const data = await bridgeFetch(
+      "/proxy/plugin-main?chat_session_id=" + encodeURIComponent(sessionId)
+        + "&backup_role=" + (isPublisher ? "publisher" : "critic"),
+      { method: "POST", body, timeoutMs },
+    );
+    if (!data) throw new Error("no answer from the backend");
+    if (data.error) throw new Error(String(data.error));
+    const content = String(data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content || "");
+    const answer = JSON.parse(content.trim().replace(/^```(?:json)?\s*/i, "").replace(/```\s*$/, ""));
+    if (!answer || typeof answer !== "object") throw new Error("the answer is not a JSON object");
+    return answer;
+  }
+
+  // The refined message, or "" when it is no plain user message: a pasted
+  // context block, or something far longer than what the user wrote.
+  function acceptableImprovedInput(candidate, original) {
+    const text = String(candidate || "").trim();
+    const contextHeaders = text.match(/━━|\[(?:Memory|Past Chat|Entity|Characters|Turn|Archive)\b/gi) || [];
+    if (contextHeaders.length >= 2) return "";
+    if (text.length > Math.max(300, original.length * 3)) return "";
+    return text;
+  }
+
+  // Replaces the user's text in the last user message that has it, keeping
+  // whatever a prompt template put around it. Returns null if it is not there.
+  function replaceUserInputInPayload(payload, original, improved) {
+    const { messages, rebuild } = extractMessages(payload);
+    if (!original || !Array.isArray(messages)) return null;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const { role, text } = getPayloadMessageRoleAndText(messages[i]);
+      const at = role === "user" ? String(text || "").lastIndexOf(original) : -1;
+      if (at < 0) continue;
+      const field = ["content", "text"].find(key => messages[i][key] === text);
+      if (!field) return null;
+      const changed = messages.slice();
+      changed[i] = { ...messages[i], [field]: text.slice(0, at) + improved + text.slice(at + original.length) };
+      return rebuild(changed);
+    }
+    return null;
+  }
+
+  // Asks both LLMs and records their steps in trace. Returns the text to send
+  // instead of userInput, or "" to send userInput as it is.
+  async function requestImprovedInput(trace, sessionId, userInput, plan) {
+    const laneText = (key, limit) => {
+      const lane = (plan && Array.isArray(plan.lanes) ? plan.lanes : []).find(item => item && item.key === key && item.applied);
+      return String(lane && lane.text || "").slice(0, limit);
+    };
+    const context = "Recalled memories:\n" + (laneText("long_term_memory", 4000) || "(none)")
+      + "\n\nStory guidance:\n" + (laneText("output_guidance", 1500) || "(none)");
+    const ask = async (role, traceKey, systemPrompt, userContent) => {
+      const startedAt = Date.now();
+      try {
+        const answer = await callImprovementLlm(role, sessionId, systemPrompt, userContent);
+        trace[traceKey] = {
+          status: "ok",
+          called: true,
+          elapsed_ms: Date.now() - startedAt,
+          reasoningSummary: String(answer.reasoning_summary || ""),
+        };
+        return answer;
+      } catch (err) {
+        const reason = String(err && err.message || err);
+        warnLog("Input improvement: " + traceKey + " failed, the original input is sent:", reason);
+        trace[traceKey] = { status: "error", called: true, elapsed_ms: Date.now() - startedAt, reasoningSummary: reason };
+        return null;
+      }
+    };
+
+    const first = await ask("pluginMain", "pluginMain", [
+      "You refine the user's message of a role-play story before it goes to the story's author.",
+      "Weave in the one to three recalled facts that matter most for it, if any do.",
+      "",
+      "Rules:",
+      "  - Add no events, actions or facts that are in neither the message nor the context.",
+      "  - Keep the message's language, point of view, tone, formatting and line breaks.",
+      "  - Write a natural user message. Never paste lists, headers or context blocks.",
+      "  - If nothing needs to change, return the message unchanged.",
+      "",
+      "Output only JSON: {\"improved_input\": string, \"reasoning_summary\": string}",
+    ].join("\n"), "User message:\n" + userInput + "\n\n" + context);
+    if (!first) return "";
+    const improved = acceptableImprovedInput(first.improved_input, userInput);
+    trace.pluginMain.improved = !!improved && improved !== userInput.trim();
+    if (!trace.pluginMain.improved) return "";
+    trace.pluginMain.preview = truncPreview(improved, 80);
+
+    const review = await ask("subLlm", "subLlmReview", [
+      "You review a rewritten user message of a role-play story.",
+      "Reject it if it changes what the user meant, does or says, adds events, forces in too many facts, or contradicts the context.",
+      "",
+      "Output only JSON: {\"verdict\": \"approve\" | \"partial\" | \"reject\", \"final_input\": string, \"reasoning_summary\": string}",
+      "  approve: the rewrite is good; final_input repeats it.",
+      "  partial: final_input is your corrected version, same language and formatting.",
+      "  reject: the original will be used; final_input is empty.",
+    ].join("\n"), "Original message:\n" + userInput + "\n\nRewritten message:\n" + improved + "\n\n" + context);
+    if (!review) return "";
+    trace.subLlmReview.verdict = String(review.verdict || "");
+    if (review.verdict === "approve") return improved;
+    if (review.verdict === "partial") return acceptableImprovedInput(review.final_input, userInput);
+    return "";
+  }
+
+  // Returns the payload with the improved message, or null if the original
+  // message is to be sent. Failures never hold back the user's message.
+  async function applyInputImprovement(payload, orchResult, userInput) {
+    const trace = orchResult._trace;
+    const mode = settings.pluginMainApplyMode === "reviewed_apply" ? "reviewed_apply" : "off";
+    trace.applyMode = { mode, payloadReplaced: false };
+    if (mode === "off" || !String(userInput || "").trim()) return null;
+    try {
+      const missing = ["pluginMain", "subLlm"].find(role => !improvementLlmConfigured(role));
+      if (missing) {
+        trace[missing === "subLlm" ? "subLlmReview" : "pluginMain"] = { status: "skip", called: false, reasoningSummary: "not configured" };
+        return null;
+      }
+      // Without the user's text in the payload there is nothing to replace,
+      // so do not ask at all.
+      if (!replaceUserInputInPayload(payload, userInput, userInput)) {
+        trace.inputImprovement = { status: "ok", applied: false, was_improved: false, verdict: "user_input_not_in_payload" };
+        return null;
+      }
+      const plan = orchResult._injectionPack && orchResult._injectionPack.payload_application_plan;
+      const improved = await requestImprovedInput(trace, orchResult._chatSessionId, userInput, plan);
+      const applied = !!improved && improved !== userInput;
+      trace.inputImprovement = {
+        status: "ok",
+        applied,
+        was_improved: applied,
+        verdict: trace.subLlmReview && trace.subLlmReview.verdict || "none",
+        preview: applied ? truncPreview(improved, 80) : "",
+        finalInput: applied ? improved.slice(0, 4000) : "",
+      };
+      if (!applied) return null;
+
+      orchResult._improvedInput = { original: userInput, text: improved };
+      orchResult._recomposerBridgeInputCandidates.push(improved);
+      trace.applyMode.payloadReplaced = true;
+      // The record of what was sent has to name the improved text.
+      const transparency = trace._inputTransparency;
+      if (transparency && isBackendEffectiveInputPreview(transparency.backendEffectiveInputPreview)) {
+        transparency.backendEffectiveInputPreview = { ...transparency.backendEffectiveInputPreview, final_user_text: improved };
+      }
+      return replaceUserInputInPayload(payload, userInput, improved);
+    } catch (err) {
+      warnLog("Input improvement failed, the original input is sent:", err && err.message);
+      return null;
+    }
+  }
 
   // Puts Archive Center into Risu's settings and chat menu. This runs at the
   // start of loading, so the button is there while settings and queues are

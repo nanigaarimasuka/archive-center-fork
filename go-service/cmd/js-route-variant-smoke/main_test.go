@@ -762,7 +762,7 @@ func TestSeq01ContextInjectionToggleRemovedAndSyncedToInputImprovement(t *testin
 		`"settings.section.common.desc": "The previous completed turn is included as continuity context by default. The optional input-improvement LLM is independent from narrative guidance."`,
 		`"settings.label.pluginMainApplyMode": "Input Improvement LLM (Optional)"`,
 		`"settings.applyMode.reviewed_apply": "Rewrite after review"`,
-		`"settings.hint.pluginMainApplyMode": "Rewrite applies the approved improvement to the final user message sent to the main model. The original chat stored in RisuAI is not changed."`,
+		`"settings.hint.pluginMainApplyMode": "The Publisher LLM refines your message using the recalled memories, and once the Critic LLM approves, the main model receives the refined text.`,
 		`merged.dbEnabled = true;`,
 		`merged.supervisorEnabled = true;`,
 		`merged.pluginMainRewriteOptIn = merged.pluginMainApplyMode === "reviewed_apply";`,

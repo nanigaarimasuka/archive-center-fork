@@ -207,7 +207,7 @@ const close = server => new Promise(resolve => server.close(resolve));
       assert.equal(await page.locator('#mo-pluginMainApiKey').inputValue(),'synthetic-publisher-key');
       assert.ok(!warnings.slice(warningStart).some(x=>x.includes('runtime_config_incomplete:main')),'restart of UI produced sync warning');
       const enabledWarningStart=warnings.length;
-      await saveAndCheck('shadow',true);
+      await saveAndCheck('reviewed_apply',true);
       assert.ok(warnings.slice(enabledWarningStart).some(x=>x.includes('runtime_config_incomplete:main[model];supervisor[model]')),'enabled incomplete Publisher warning disappeared');
       const disabledAgainStart=warnings.length;
       await saveAndCheck('off',false);

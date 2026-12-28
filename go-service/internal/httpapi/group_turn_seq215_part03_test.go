@@ -1066,9 +1066,8 @@ func TestSeq215P776PrepareTurnBundleNormalUse(t *testing.T) {
 	}
 	source := seq215ArchiveCenterJSSource(t)
 	seq215RequireJSSourceContains(t, source,
-		"preparedBundle && preparedBundle.continuityPack",
-		"preparedBundle && preparedBundle.recallResult",
-		"preparedBundle && preparedBundle.injectionPack",
+		"preparedBundle.injectionPack",
+		"preparedBundle.payloadApplicationPlan",
 	)
 	if s["mode"] != "seq215_prepare_turn_bundle_normal_use_definition" {
 		t.Fatalf("mode=%v, want seq215_prepare_turn_bundle_normal_use_definition", s["mode"])
