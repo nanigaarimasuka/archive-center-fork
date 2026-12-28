@@ -3,7 +3,6 @@ package archive
 import (
 	"context"
 	"fmt"
-	"math"
 	"sort"
 	"strings"
 
@@ -63,56 +62,6 @@ type ScopedVerbatimItem struct {
 	Turns        string `json:"turns"`
 	AnchorTurn   any    `json:"anchor_turn"`
 	EvidenceKind string `json:"evidence_kind"`
-}
-
-// Cosine mirrors Python ArchiveBridge._cosine: invalid vectors return 0.
-func Cosine(vec1, vec2 []float64) float64 {
-	if len(vec1) == 0 || len(vec2) == 0 || len(vec1) != len(vec2) {
-		return 0
-	}
-	var dot, normA, normB float64
-	for i := range vec1 {
-		dot += vec1[i] * vec2[i]
-		normA += vec1[i] * vec1[i]
-		normB += vec2[i] * vec2[i]
-	}
-	if normA == 0 || normB == 0 {
-		return 0
-	}
-	score := dot / (math.Sqrt(normA) * math.Sqrt(normB))
-	if math.IsNaN(score) || math.IsInf(score, 0) {
-		return 0
-	}
-	return score
-}
-
-func (b *Bridge) GetVerbatimByTurn(ctx context.Context, turnIndex int, chatSessionID string) (*VerbatimTurn, error) {
-	if b == nil || b.store == nil {
-		return nil, store.ErrNotEnabled
-	}
-	rows, err := b.store.ListChatLogs(ctx, strings.TrimSpace(chatSessionID), turnIndex, turnIndex)
-	if err != nil {
-		return nil, err
-	}
-	messages := make([]VerbatimMessage, 0, len(rows))
-	for _, row := range rows {
-		if row.TurnIndex != turnIndex {
-			continue
-		}
-		content := strings.TrimSpace(row.Content)
-		if content == "" {
-			continue
-		}
-		role := strings.TrimSpace(row.Role)
-		if role == "" {
-			role = "unknown"
-		}
-		messages = append(messages, VerbatimMessage{Role: role, Content: content})
-	}
-	if len(messages) == 0 {
-		return nil, nil
-	}
-	return &VerbatimTurn{TurnIndex: turnIndex, Messages: messages}, nil
 }
 
 func BuildScopedVerbatimSupport(evidence []store.DirectEvidence) ScopedVerbatimSupport {

@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"encoding/json"
-	"reflect"
 	"strings"
 	"testing"
 
@@ -116,56 +115,6 @@ func TestPrepareTurnRisuHostContextRejectsMalformedHashWithoutBlockingMainLane(t
 func TestPrepareTurnOfficialRisuInspectionBaseline(t *testing.T) {
 	if prepareOfficialRisuInspectionCommit != "7bd1120a6ad6ef8e2e8d52fcd7c8a325b4b896af" || prepareOfficialRisuInspectionDate != "2026-07-23" {
 		t.Fatalf("official RisuAI inspection baseline changed without an explicit review")
-	}
-}
-
-func TestResponseExecutionSourceRulesAreDeterministicAndDoNotCopyNativeText(t *testing.T) {
-	role, nativeText, algorithm := "system", "Arbitrary native constraint text without a known template.", "or1c_utf16_djb2.v1"
-	request := dto.PrepareTurnContractRequest{HostObservations: &dto.PrepareTurnHostObservationsV1{
-		ContractVersion:         prepareHostObservationsVersion,
-		SessionID:               "session-rules",
-		RequestID:               "request-rules",
-		PayloadObservationStage: "before_request_replacer",
-		FinalPayloadObservation: "observed",
-		Payload: []dto.PrepareTurnMessageObservationV1{
-			prepareHostContextTestObservation("payload:0", role, nativeText, algorithm, nil),
-		},
-	}}
-	evidence := buildPrepareTurnHostContextReferenceEvidence(buildPrepareTurnRisuHostContextSnapshot(request, "session-rules"))
-	currentRef := "input-hook:7"
-	current := dto.PrepareTurnCurrentInputDecisionV1{SelectedObservationRef: &currentRef}
-
-	first := buildResponseExecutionSourceRules(current, evidence)
-	second := buildResponseExecutionSourceRules(current, evidence)
-	if !reflect.DeepEqual(first, second) {
-		t.Fatalf("same source snapshot produced different rules:\nfirst=%#v\nsecond=%#v", first, second)
-	}
-
-	assertRule := func(name string, wantCount int, wantRef string) {
-		t.Helper()
-		section := mapFromAny(first[name])
-		if intFromAny(section["count"], -1) != wantCount {
-			t.Fatalf("%s count=%v, want %d", name, section["count"], wantCount)
-		}
-		items, ok := section["items"].([]map[string]any)
-		if !ok || len(items) != wantCount {
-			t.Fatalf("%s items=%#v", name, section["items"])
-		}
-		if wantCount > 0 && !containsString(stringSliceFromAny(items[0]["source_refs"]), wantRef) {
-			t.Fatalf("%s source refs=%#v, want %q", name, items[0]["source_refs"], wantRef)
-		}
-	}
-	assertRule("must_preserve", 1, "host-context:payload:0")
-	assertRule("must_respond", 1, currentRef)
-	assertRule("must_account", 1, currentRef)
-	assertRule("must_not_assert", 1, "host-context:payload:0")
-
-	encoded, err := json.Marshal(first)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(encoded), nativeText) {
-		t.Fatalf("compiled contract duplicated native payload text: %s", encoded)
 	}
 }
 

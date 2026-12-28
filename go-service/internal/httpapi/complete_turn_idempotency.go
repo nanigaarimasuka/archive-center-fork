@@ -200,17 +200,6 @@ func writeCompleteTurnRecordedResponse(w http.ResponseWriter, response completeT
 	_, _ = w.Write(response.body)
 }
 
-func completeTurnRecordedResponseHasFailedSave(response completeTurnRecordedResponse) bool {
-	if response.status < http.StatusOK || response.status >= http.StatusMultipleChoices {
-		return false
-	}
-	payload, ok := parseCompleteTurnRecordedResponseState(response)
-	if !ok {
-		return false
-	}
-	return payload.SaveOK != nil && !*payload.SaveOK
-}
-
 func completeTurnRecordedResponseAllowsWholeRequestRetry(response completeTurnRecordedResponse) bool {
 	payload, ok := parseCompleteTurnRecordedResponseState(response)
 	if ok {

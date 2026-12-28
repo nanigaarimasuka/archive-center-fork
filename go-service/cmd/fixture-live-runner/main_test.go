@@ -95,35 +95,6 @@ func TestCopy08ToTemp(t *testing.T) {
 	}
 }
 
-func TestMakeJunction(t *testing.T) {
-	if runtime.GOOS != "windows" {
-		t.Skip("directory junctions are Windows-only")
-	}
-	src, err := os.MkdirTemp("", "junction-src-*")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.RemoveAll(src)
-	dst, err := os.MkdirTemp("", "junction-dst-*")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer os.RemoveAll(dst)
-
-	junctionDir := filepath.Join(dst, "link")
-	if err := makeJunction(junctionDir, src); err != nil {
-		t.Fatalf("makeJunction failed: %v", err)
-	}
-
-	info, err := os.Stat(junctionDir)
-	if err != nil {
-		t.Fatalf("stat junction failed: %v", err)
-	}
-	if !info.IsDir() {
-		t.Error("junction should be a directory")
-	}
-}
-
 func TestGoBackendEnvCarriesChromaShadowPersistDir(t *testing.T) {
 	root := t.TempDir()
 	env := strings.Join(goBackendEnv(28293, "fixture", root), "\n")

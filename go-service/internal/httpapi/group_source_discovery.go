@@ -1517,18 +1517,6 @@ func addOllamaSearchAgentDiagnostics(diagnostics map[string]any, provider string
 	diagnostics["agent_termination_policy"] = "frontier_exhaustion_and_query_dedupe"
 }
 
-func applySourceSearchTermination(result map[string]any, input store.SourceDiscoveryInput, diagnostics map[string]any) {
-	if len(input.Sources) != 0 || result == nil {
-		return
-	}
-	switch diagnostics["status"] {
-	case "failed":
-		result["termination_reason"] = "search_provider_failed"
-	case "completed_no_results":
-		result["termination_reason"] = "search_provider_no_cited_results"
-	}
-}
-
 func sourceDiscoverySearchQuery(input store.SourceDiscoveryInput) string {
 	query := strings.TrimSpace(input.WorkTitle)
 	if query == "" {
@@ -3179,62 +3167,6 @@ func validateSourceDiscoveryInput(input store.SourceDiscoveryInput) error {
 	return nil
 }
 
-func runSourceDiscovery(ctx context.Context, input store.SourceDiscoveryInput) (map[string]any, map[string]any, string) {
-	domains := normalizedDiscoveryDomains(input.RequestedDomains)
-	frontier := make([]map[string]any, 0, len(domains))
-	for _, domain := range domains {
-		frontier = append(frontier, map[string]any{
-			"query":  strings.TrimSpace(input.WorkQuery) + " " + domain,
-			"domain": domain, "generated_by": "deterministic_scope_frontier",
-		})
-	}
-	result := map[string]any{
-		"contract": "source-discovery-result.v1", "query_frontier": frontier,
-		"observations": []any{}, "section_candidates": []any{}, "exceptions": []any{},
-		"admission_status": "pending",
-	}
-	if len(input.Sources) == 0 {
-		result["termination_reason"] = "search_provider_required"
-		coverage := discoveryCoverage(domains, 0, 0, "No approved source URL or configured search-provider result was supplied.")
-		return result, coverage, "insufficient_source_coverage"
-	}
-
-	observations := []any{}
-	sectionCandidates := []any{}
-	exceptions := []any{}
-	successful := 0
-	for _, source := range input.Sources {
-		if !source.PolicyConfirmed {
-			exceptions = append(exceptions, map[string]any{"url": source.URL, "code": "manual_source_policy_confirmation_required"})
-			continue
-		}
-		observation, sections, err := fetchDiscoverySource(ctx, source)
-		if err != nil {
-			exceptions = append(exceptions, map[string]any{"url": source.URL, "code": discoveryFetchErrorCode(err), "message": err.Error()})
-			continue
-		}
-		delete(observation, "_raw_body")
-		successful++
-		observations = append(observations, observation)
-		for _, section := range sections {
-			section["source_url"] = source.URL
-			section["source_type"] = source.SourceType
-			section["review_state"] = "pending"
-			sectionCandidates = append(sectionCandidates, section)
-		}
-	}
-	result["observations"] = observations
-	result["section_candidates"] = sectionCandidates
-	result["exceptions"] = exceptions
-	coverage := discoveryCoverage(domains, successful, len(sectionCandidates), "Fact extraction and independent-source reconciliation are still required.")
-	if successful == 0 {
-		result["termination_reason"] = "all_sources_blocked_or_failed"
-		return result, coverage, "blocked_by_access_policy"
-	}
-	result["termination_reason"] = "insufficient_source_coverage"
-	return result, coverage, "insufficient_source_coverage"
-}
-
 func fetchDiscoverySource(ctx context.Context, source store.SourceDiscoverySource) (map[string]any, []map[string]any, error) {
 	parsed, err := validateDiscoveryURL(ctx, source.URL)
 	if err != nil {
@@ -3968,22 +3900,6 @@ func normalizedDiscoveryDomains(values []string) []string {
 	}
 	sort.Strings(result)
 	return result
-}
-
-func discoveryCoverage(domains []string, successfulSources, sectionCount int, note string) map[string]any {
-	items := make([]map[string]any, 0, len(domains))
-	for _, domain := range domains {
-		status := "missing"
-		if successfulSources > 0 && domain == "identity" {
-			status = "partial"
-		}
-		items = append(items, map[string]any{"domain": domain, "status": status, "missing_topics": []string{"fact extraction and evidence reconciliation"}})
-	}
-	return map[string]any{
-		"contract": "source_discovery_coverage.v1", "saturation": "insufficient_source_coverage",
-		"successful_sources": successfulSources, "section_candidates": sectionCount,
-		"domains": items, "note": note,
-	}
 }
 
 func discoveryFetchErrorCode(err error) string {

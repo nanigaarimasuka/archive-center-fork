@@ -3086,16 +3086,6 @@ func sessionMigrationUniqueSortedIDs(ids []string) []string {
 	return out
 }
 
-func sessionMigrationCompareVectorIDs(
-	migrationID int64,
-	targetSessionID string,
-	expectedIDs, actualIDs []string,
-) *SessionMigrationVectorParityResult {
-	return sessionMigrationCompareVectorIDsWithPolicy(
-		migrationID, targetSessionID, expectedIDs, actualIDs, false,
-	)
-}
-
 func sessionMigrationCompareVectorIDsWithPolicy(
 	migrationID int64,
 	targetSessionID string,

@@ -174,15 +174,6 @@ func copy08ToTemp(src, dst string) error {
 	return nil
 }
 
-func makeJunction(dst, src string) error {
-	cmd := exec.Command("cmd", "/c", "mklink", "/J", dst, src)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("mklink /J failed: %w: %s", err, string(out))
-	}
-	return nil
-}
-
 func startPythonBackend(tempDir string, port int) (*managedProcess, error) {
 	cmd := exec.Command("python", "-m", "uvicorn", "--app-dir", tempDir, "backend.main:app", "--host", "127.0.0.1", "--port", fmt.Sprintf("%d", port))
 	cmd.Env = append(os.Environ(), "PYTHONDONTWRITEBYTECODE=1")

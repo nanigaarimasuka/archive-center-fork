@@ -1290,17 +1290,6 @@ func appendUniqueStringValues(base []string, values ...string) []string {
 	return base
 }
 
-func formatMomentumSuffix(packet *map[string]any) string {
-	if packet == nil || len(*packet) == 0 {
-		return ""
-	}
-	status := strings.TrimSpace(stringFromAny((*packet)["packet_status"]))
-	if status != "ready" && status != "partial" {
-		return ""
-	}
-	return "[Story Momentum Packet]\n" + compactJSONForShadow(*packet, 1000)
-}
-
 // handleProxyPluginMain validates the DTO and endpoint, then performs the
 // bounded upstream call used by the RisuAI JS bridge.
 func (s *Server) handleProxyPluginMain(w http.ResponseWriter, r *http.Request) {

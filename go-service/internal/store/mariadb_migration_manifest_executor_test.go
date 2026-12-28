@@ -619,27 +619,6 @@ func TestSessionMigrationInsertCreatesRowMapAndDefersSelfFK(t *testing.T) {
 	}
 }
 
-func TestSessionMigrationExactVectorIDComparisonRejectsSameCountWrongIDs(t *testing.T) {
-	result := sessionMigrationCompareVectorIDs(
-		42,
-		"target",
-		[]string{"memory:target:1", "episode:target:2"},
-		[]string{"memory:target:1", "episode:target:wrong"},
-	)
-	if result.Verified {
-		t.Fatal("same vector count with different IDs must not verify")
-	}
-	if len(result.MissingIDs) != 1 || result.MissingIDs[0] != "episode:target:2" {
-		t.Fatalf("missing IDs = %v", result.MissingIDs)
-	}
-	if len(result.UnexpectedIDs) != 1 || result.UnexpectedIDs[0] != "episode:target:wrong" {
-		t.Fatalf("unexpected IDs = %v", result.UnexpectedIDs)
-	}
-	if result.ExpectedIDHash == result.ActualIDHash {
-		t.Fatal("different exact IDs produced the same canonical hash")
-	}
-}
-
 func TestSessionMigrationPostCutoverVectorParityAllowsAdditionsButNeverMissingMigratedIDs(t *testing.T) {
 	expected := []string{"memory:target:1"}
 	actualWithLiveAddition := []string{"memory:target:1", "memory:target:live-2"}

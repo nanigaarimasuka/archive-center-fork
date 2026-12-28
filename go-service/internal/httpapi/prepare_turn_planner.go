@@ -357,10 +357,6 @@ func buildPrepareTurnPlannerLanguageContract(languageContext map[string]any) map
 	}
 }
 
-func buildResponseExecutionSourceRules(currentInput dto.PrepareTurnCurrentInputDecisionV1, hostEvidence dto.PrepareTurnHostContextReferenceEvidenceV1) map[string]any {
-	return buildResponseExecutionSourceRulesWithMemory(currentInput, hostEvidence, "", nil, "", nil, nil)
-}
-
 func buildResponseExecutionSourceRulesWithMemory(currentInput dto.PrepareTurnCurrentInputDecisionV1, hostEvidence dto.PrepareTurnHostContextReferenceEvidenceV1, sessionID string, memoryDeliveryLineage map[string]any, inputContextText string, characterMemorySupport, memoryDeliveryPlan map[string]any) map[string]any {
 	currentInputRefs := []string{}
 	if currentInput.SelectedObservationRef != nil && strings.TrimSpace(*currentInput.SelectedObservationRef) != "" {
@@ -469,10 +465,6 @@ func buildResponseExecutionSourceRulesWithMemory(currentInput dto.PrepareTurnCur
 			"all":               allRefs,
 		},
 	}
-}
-
-func buildResponseExecutionContract(inputAnchorGovernor map[string]any, selectedStorylines []store.Storyline, pendingThreads []store.PendingThread, activeStates []store.ActiveState, canonicalLayers []store.CanonicalStateLayer, worldRules []store.WorldRule, assembly prepareTurnInjectionAssembly, languageContext map[string]any, currentInput dto.PrepareTurnCurrentInputDecisionV1, hostEvidence dto.PrepareTurnHostContextReferenceEvidenceV1) map[string]any {
-	return buildResponseExecutionContractWithMemoryLineage("", inputAnchorGovernor, selectedStorylines, pendingThreads, activeStates, canonicalLayers, worldRules, assembly, languageContext, currentInput, hostEvidence)
 }
 
 func buildPrepareTurnGuideEligibility(guideMode, guideStrength string, injectionEnabled bool, narrativeSupportMaxChars int, responseExecutionContract map[string]any) map[string]any {

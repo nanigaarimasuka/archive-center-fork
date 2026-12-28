@@ -27,38 +27,6 @@ func (b bridgeStore) ListChatLogs(ctx context.Context, sid string, fromTurn, toT
 	return out, nil
 }
 
-func TestCosineMirrorsArchiveBridgeInvalidAndValidInputs(t *testing.T) {
-	if got := Cosine([]float64{1, 0}, []float64{0, 1}); got != 0 {
-		t.Fatalf("orthogonal cosine = %v, want 0", got)
-	}
-	if got := Cosine([]float64{1, 1}, []float64{1, 1}); got < 0.999 || got > 1.001 {
-		t.Fatalf("matching cosine = %v, want ~1", got)
-	}
-	if got := Cosine([]float64{1}, []float64{1, 2}); got != 0 {
-		t.Fatalf("mismatched cosine = %v, want 0", got)
-	}
-}
-
-func TestBridgeGetVerbatimByTurnUsesSessionScopedChatLogs(t *testing.T) {
-	br := &Bridge{store: bridgeStore{logs: []store.ChatLog{
-		{ID: 1, ChatSessionID: "s1", TurnIndex: 7, Role: "user", Content: "Where is the key?"},
-		{ID: 2, ChatSessionID: "s1", TurnIndex: 7, Role: "assistant", Content: "Under the blue tile."},
-		{ID: 3, ChatSessionID: "s2", TurnIndex: 7, Role: "assistant", Content: "wrong session"},
-		{ID: 4, ChatSessionID: "s1", TurnIndex: 8, Role: "assistant", Content: "wrong turn"},
-	}}}
-
-	got, err := br.GetVerbatimByTurn(context.Background(), 7, "s1")
-	if err != nil {
-		t.Fatalf("GetVerbatimByTurn: %v", err)
-	}
-	if got == nil || got.TurnIndex != 7 || len(got.Messages) != 2 {
-		t.Fatalf("verbatim = %#v, want two scoped messages", got)
-	}
-	if got.Messages[0].Role != "user" || got.Messages[1].Content != "Under the blue tile." {
-		t.Fatalf("messages = %#v", got.Messages)
-	}
-}
-
 func TestBuildScopedVerbatimSupportMatchesVR18Surface(t *testing.T) {
 	now := time.Now().UTC()
 	longEvidence := "Turn 12 confirms east bell roof breach. " + longText("E", 220) + " scoped-verbatim-tail"

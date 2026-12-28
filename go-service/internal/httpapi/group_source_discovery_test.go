@@ -738,21 +738,6 @@ func TestSourceDiscoveryImageInventoryIsBoundedAndKeepsNoRawBytes(t *testing.T) 
 	}
 }
 
-func TestSourceDiscoveryWithoutProviderOrSourcesIsExplicitlyInsufficient(t *testing.T) {
-	result, coverage, state := runSourceDiscovery(context.Background(), store.SourceDiscoveryInput{
-		WorkQuery: "Neutral Work", AllowedSourceTypes: []string{"official_primary"},
-	})
-	if state != "insufficient_source_coverage" || result["termination_reason"] != "search_provider_required" {
-		t.Fatalf("state=%q result=%#v", state, result)
-	}
-	if coverage["saturation"] != "insufficient_source_coverage" {
-		t.Fatalf("coverage=%#v", coverage)
-	}
-	if result["admission_status"] != "pending" {
-		t.Fatalf("provider-free result was promoted: %#v", result)
-	}
-}
-
 func TestSearchProviderResultsRequireApprovedDomainPolicy(t *testing.T) {
 	input := store.SourceDiscoveryInput{DomainPolicies: []store.SourceDiscoveryDomainPolicy{{
 		Domain: "reference.wiki", SourceType: "community_wiki", AccessClass: "open", PolicyConfirmed: true,
@@ -1112,34 +1097,6 @@ func TestNativeSourceSearchEndpointRejectsChatCompletionsPath(t *testing.T) {
 	}
 	if err := validateNativeSourceSearchEndpoint("ollama", "https://ollama.com/api/chat"); err == nil || !strings.Contains(err.Error(), "API base endpoint") {
 		t.Fatalf("Ollama chat endpoint error=%v", err)
-	}
-}
-
-func TestSourceSearchNoCitedResultsHasDistinctTermination(t *testing.T) {
-	oldClient := proxyHTTPClient
-	proxyHTTPClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		return &http.Response{
-			StatusCode: http.StatusOK,
-			Header:     http.Header{"Content-Type": []string{"application/json"}},
-			Body:       io.NopCloser(strings.NewReader(`{"output":[{"type":"message","content":[{"type":"output_text","text":"No cited sources"}]}]}`)),
-		}, nil
-	})}
-	defer func() { proxyHTTPClient = oldClient }()
-
-	srv := NewServer(config.Default())
-	srv.updateRuntimeConfig(map[string]any{
-		"sourceSearchPlannerProvider": "openai", "sourceSearchPlannerApiKey": "fixture-key",
-		"sourceSearchPlannerEndpoint": "https://provider.example/v1", "sourceSearchPlannerModel": "fixture",
-	})
-	input := store.SourceDiscoveryInput{WorkQuery: "Neutral Work", AllowedSourceTypes: []string{"official_primary"}}
-	sources, diagnostics, err := srv.discoverSourcesWithSearchLLM(context.Background(), input)
-	if err != nil || len(sources) != 0 || diagnostics["status"] != "completed_no_results" {
-		t.Fatalf("sources=%#v diagnostics=%#v err=%v", sources, diagnostics, err)
-	}
-	result := map[string]any{"termination_reason": "search_provider_required"}
-	applySourceSearchTermination(result, input, diagnostics)
-	if result["termination_reason"] != "search_provider_no_cited_results" {
-		t.Fatalf("result=%#v", result)
 	}
 }
 

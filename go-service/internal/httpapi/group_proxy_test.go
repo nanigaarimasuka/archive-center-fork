@@ -654,22 +654,6 @@ func TestProxyLocalRequestErrorsAreTypedSeparatelyFromUpstreamHTTP(t *testing.T)
 	})
 }
 
-func TestFormatMomentumSuffixOnlyForReadyOrPartialPackets(t *testing.T) {
-	ready := map[string]any{
-		"packet_status":    "ready",
-		"next_pressure":    []any{map[string]any{"label": "answer the confession"}},
-		"tension_to_reuse": []any{map[string]any{"label": "old promise"}},
-	}
-	suffix := formatMomentumSuffix(&ready)
-	if !strings.Contains(suffix, "[Story Momentum Packet]") || !strings.Contains(suffix, "answer the confession") {
-		t.Fatalf("ready suffix missing packet content: %q", suffix)
-	}
-	empty := map[string]any{"packet_status": "empty"}
-	if got := formatMomentumSuffix(&empty); got != "" {
-		t.Fatalf("empty packet suffix = %q, want empty", got)
-	}
-}
-
 func TestHandleProxyPluginMainValidEndpointCallsUpstream(t *testing.T) {
 	mux := http.NewServeMux()
 	srv := setupTestServer()

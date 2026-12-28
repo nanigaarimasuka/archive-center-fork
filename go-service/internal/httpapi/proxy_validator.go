@@ -82,14 +82,3 @@ func ValidateProxyEndpointForProvider(endpoint, provider string) error {
 	}
 	return nil
 }
-
-// RedactSecrets scrubs API keys and bearer tokens from error detail strings.
-func RedactSecrets(detail string, apiKey string) string {
-	text := detail
-	if apiKey != "" {
-		text = strings.ReplaceAll(text, apiKey, "***")
-	}
-	text = authHeaderRegex.ReplaceAllString(text, "Authorization: Bearer ***")
-	text = bearerRegex.ReplaceAllString(text, "Bearer ***")
-	return text
-}

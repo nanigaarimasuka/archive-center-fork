@@ -379,16 +379,3 @@ func TestCompleteTurnReconciliationRetryIdempotencyKeyIsBackendOwnedAndStable(t 
 		t.Fatalf("missing original idempotency must not synthesize a key: %q", got)
 	}
 }
-
-func TestCompleteTurnRejectedRawSavedIsNotSemanticSuccess(t *testing.T) {
-	response := completeTurnRecordedResponse{
-		status: http.StatusOK,
-		body:   []byte(`{"status":"rejected","save_ok":true,"queue_action":"discard"}`),
-	}
-	if completeTurnRecordedResponseSuccessful(response) {
-		t.Fatal("rejected response must not be reported as semantic success")
-	}
-	if completeTurnRecordedResponseHasFailedSave(response) {
-		t.Fatal("save_ok=true must preserve raw-save truth even when semantic result is rejected")
-	}
-}

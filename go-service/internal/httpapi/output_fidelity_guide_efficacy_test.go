@@ -549,18 +549,6 @@ func TestOutputFidelity35CWeakGuideCallsConfiguredSupervisorOnce(t *testing.T) {
 	}
 }
 
-func TestResponseExecutionContractDoesNotControlStoryComposition(t *testing.T) {
-	contract := buildResponseExecutionContract(
-		nil, nil, nil, nil, nil, nil, prepareTurnInjectionAssembly{}, nil,
-		dto.PrepareTurnCurrentInputDecisionV1{}, dto.PrepareTurnHostContextReferenceEvidenceV1{},
-	)
-	for _, key := range []string{"scene_mandate", "required_outcome", "forbidden_move", "pacing_pressure", "ending_requirement", "role_lens_consumption"} {
-		if _, exists := contract[key]; exists {
-			t.Fatalf("response execution contract controls story composition through %q: %#v", key, contract[key])
-		}
-	}
-}
-
 func TestOutputFidelity36FVisibleGuideOmitsRefsWhileTraceRetainsThem(t *testing.T) {
 	const memoryRef = "memory:output-fidelity-35c:77"
 	pack := supervisorBoundaryTestPack("weak")

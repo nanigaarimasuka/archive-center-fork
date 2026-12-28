@@ -716,27 +716,6 @@ func prepareTurnEntityMentionPosition(rawUserInput, ownerName string, aliases ma
 	return best
 }
 
-func mergePrepareTurnEntityMemories(priority, fallback []store.ProtagonistEntityMemory) []store.ProtagonistEntityMemory {
-	out := make([]store.ProtagonistEntityMemory, 0, len(priority)+len(fallback))
-	seen := map[int64]bool{}
-	add := func(item store.ProtagonistEntityMemory) {
-		if item.ID > 0 {
-			if seen[item.ID] {
-				return
-			}
-			seen[item.ID] = true
-		}
-		out = append(out, item)
-	}
-	for _, item := range priority {
-		add(item)
-	}
-	for _, item := range fallback {
-		add(item)
-	}
-	return out
-}
-
 func filterPrepareTurnEntityRecollections(rawUserInput string, memories []store.Memory, activeStates []store.ActiveState, canonicalLayers []store.CanonicalStateLayer, pendingThreads []store.PendingThread, personaEntries []store.PersonaMemoryEntry, characterPrivateMemories *[]store.ProtagonistEntityMemory, chatLogGroups ...[]store.ChatLog) map[string]any {
 	return filterPrepareTurnEntityRecollectionsWithAliases(rawUserInput, memories, activeStates, canonicalLayers, pendingThreads, personaEntries, characterPrivateMemories, nil, chatLogGroups...)
 }

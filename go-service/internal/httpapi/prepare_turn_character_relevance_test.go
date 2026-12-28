@@ -384,15 +384,6 @@ func TestPrepareTurnDirectPairProtectedEventNeverBecomesActualMemory(t *testing.
 	}
 }
 
-func TestMergePrepareTurnEntityMemoriesKeepsDirectOwnerFirst(t *testing.T) {
-	direct := []store.ProtagonistEntityMemory{{ID: 30, OwnerEntityName: "현재 인물"}}
-	recent := []store.ProtagonistEntityMemory{{ID: 10, OwnerEntityName: "최근 인물"}, {ID: 30, OwnerEntityName: "현재 인물"}}
-	merged := mergePrepareTurnEntityMemories(direct, recent)
-	if len(merged) != 2 || merged[0].ID != 30 || merged[1].ID != 10 {
-		t.Fatalf("merged = %#v, want direct owner first with duplicate removed", merged)
-	}
-}
-
 func TestPrepareTurnPrivateRecollectionDoesNotLetRecencyOverrideDurableEmotion(t *testing.T) {
 	items := []store.ProtagonistEntityMemory{
 		{ID: 2, OwnerEntityKey: "owner", OwnerEntityName: "가나다", OwnerEntityRole: "npc", SourceTurn: 90, MemoryText: "최근의 평범한 관찰", Importance10: 5, EmotionalWeight: 0.1},
