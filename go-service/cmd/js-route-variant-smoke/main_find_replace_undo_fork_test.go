@@ -145,7 +145,8 @@ const A = rule("Mira", "Mina"), B = rule("Rook", "Rock"), C = rule("tea", "coffe
 
 // A streamed reply never reaches afterRequest, so its request context stays
 // until the next input; the output listener marks the reply committed and a
-// find and replace is no longer refused as racing a reply.
+// find and replace is no longer refused as racing a reply; nor once Risu says a
+// cancelled reply is no longer generated.
 func TestFindReplaceAllowedOnceAStreamedReplyIsCommitted(t *testing.T) {
 	nodePath := strings.TrimSpace(os.Getenv("ARCHIVE_CENTER_NODE_BINARY"))
 	if nodePath == "" {
@@ -157,7 +158,7 @@ func TestFindReplaceAllowedOnceAStreamedReplyIsCommitted(t *testing.T) {
 	}
 	src := readArchiveCenterJS(t)
 	for _, want := range []string{
-		`if (forkResponseBeingGenerated()) {
+		`if (await forkResponseBeingGenerated()) {
       return { error: t("findReplace.busy") };`,
 		`if (chat) forkOnRisuOutputCommitted(chat.id);`,
 	} {
@@ -168,22 +169,32 @@ func TestFindReplaceAllowedOnceAStreamedReplyIsCommitted(t *testing.T) {
 	script := `
 function assert(condition, message) { if (!condition) throw new Error(message); }
 let _activeFinalConfirmationRequestContext = null;
+const R = {};
 ` + extractArchiveCenterJSFunction(t, src, "finalConfirmationRequestContextOwnsPendingResponse") + "\n" +
 		extractArchiveCenterJSFunction(t, src, "forkMarkRequestOutputCommitted") + "\n" +
-		extractArchiveCenterJSFunction(t, src, "forkResponseBeingGenerated") + `
-assert(!forkResponseBeingGenerated(), "no request");
+		extractArchiveCenterJSAsyncFunction(t, src, "forkResponseBeingGenerated") + `
+(async function() {
+assert(!(await forkResponseBeingGenerated()), "no request");
 _activeFinalConfirmationRequestContext = {state: "captured", hostChatId: "chat-a"};
-assert(forkResponseBeingGenerated(), "generating");
+assert(await forkResponseBeingGenerated(), "generating");
 forkMarkRequestOutputCommitted("chat-b");
-assert(forkResponseBeingGenerated(), "another chat's output does not count");
+assert(await forkResponseBeingGenerated(), "another chat's output does not count");
 forkMarkRequestOutputCommitted("chat-a");
-assert(!forkResponseBeingGenerated(), "committed");
+assert(!(await forkResponseBeingGenerated()), "committed");
 assert(_activeFinalConfirmationRequestContext.state === "captured", "the context is kept for saving the turn");
 _activeFinalConfirmationRequestContext = {state: "captured", hostChatId: "chat-a"};
-assert(forkResponseBeingGenerated(), "a new request is generating again");
+assert(await forkResponseBeingGenerated(), "a new request is generating again");
 _activeFinalConfirmationRequestContext = {state: "accepted"};
-assert(!forkResponseBeingGenerated(), "accepted");
+assert(!(await forkResponseBeingGenerated()), "accepted");
+_activeFinalConfirmationRequestContext = {state: "captured", hostChatId: "chat-a"};
+R.isResponseGenerating = async function() { return true; };
+assert(await forkResponseBeingGenerated(), "Risu still generates");
+R.isResponseGenerating = async function() { return false; };
+assert(!(await forkResponseBeingGenerated()), "a cancelled reply is not being generated");
+R.isResponseGenerating = async function() { throw new Error("unavailable"); };
+assert(await forkResponseBeingGenerated(), "an unknown state counts as generating");
 process.stdout.write("ok");
+})().catch(function(err) { console.error(err); process.exit(1); });
 `
 	cmd := exec.Command(nodePath, "-")
 	cmd.Stdin = strings.NewReader(script)

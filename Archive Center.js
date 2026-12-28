@@ -56997,9 +56997,18 @@ button:disabled,input:disabled,select:disabled,textarea:disabled{opacity:.45;cur
   }
 
   // Whether a reply is still being generated, which would race a chat edit.
-  function forkResponseBeingGenerated() {
+  // Risu reports a finished reply but not a cancelled one, whose request
+  // context stays until the next input; the Risu fork is asked whether it
+  // still generates. Without that API the context alone decides.
+  async function forkResponseBeingGenerated() {
     const active = _activeFinalConfirmationRequestContext;
-    return finalConfirmationRequestContextOwnsPendingResponse(active) && active.forkOutputCommitted !== true;
+    if (!finalConfirmationRequestContextOwnsPendingResponse(active) || active.forkOutputCommitted === true) return false;
+    if (typeof R.isResponseGenerating !== "function") return true;
+    try {
+      return await R.isResponseGenerating() !== false;
+    } catch {
+      return true;
+    }
   }
 
   // An undo takes back the latest apply, so that apply's rule leaves the
@@ -58746,7 +58755,7 @@ button:disabled,input:disabled,select:disabled,textarea:disabled{opacity:.45;cur
   // then runs session normalize so the stored turns and what was derived from
   // them follow.
   async function writeFindReplaceEntries(target, entries, direction) {
-    if (forkResponseBeingGenerated()) {
+    if (await forkResponseBeingGenerated()) {
       return { error: t("findReplace.busy") };
     }
     const where = await resolveFindReplaceChat();
