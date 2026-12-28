@@ -127,4 +127,24 @@ INSERT INTO character_states (id, chat_session_id, character_name, personality_j
 	check("states before turn 3", stateIDs(before), err, []int64{5, 4, 8})
 	all, err := m.ListCharacterStatesCurrentBefore(ctx, "s1", 0)
 	check("states with no limit", stateIDs(all), err, []int64{3, 5, 8})
+
+	if _, err := db.ExecContext(ctx, `SET FOREIGN_KEY_CHECKS = 0;
+INSERT INTO status_change_events (id, chat_session_id, registry_id, status_key, owner_scope, owner_id, event_kind, evidence_json) VALUES
+ (1,'s1',1,'narrative','entity','a','set','{"source_revision":"r1"}'),
+ (2,'s1',1,'narrative','entity','a','set','{}'),
+ (3,'s1',1,'narrative','entity','a','set','{"source_revision":" "}'),
+ (4,'s1',1,'narrative','entity','a','set','{"nested":{"source_revision":"r1"}}'),
+ (5,'s1',1,'narrative','entity','a','set','{"source_revision":null}'),
+ (6,'s1',1,'narrative','entity','a','set','[]'),
+ (7,'s1',1,'clock','entity','a','set','{}'),
+ (8,'s2',1,'narrative','entity','a','set','{}');
+SET FOREIGN_KEY_CHECKS = 1;`); err != nil {
+		t.Fatal(err)
+	}
+	events, err := m.ListUnsourcedStatusChangeEvents(ctx, "s1", "narrative")
+	eventIDs := map[int64]bool{}
+	for _, event := range events {
+		eventIDs[event.ID] = true
+	}
+	check("events without a revision", eventIDs, err, map[int64]bool{2: true, 3: true, 4: true, 5: true, 6: true})
 }

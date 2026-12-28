@@ -364,22 +364,13 @@ func (m *mariadbStore) SaveStatusCurrentValue(ctx context.Context, value StatusC
 }
 
 func (m *mariadbStore) ListStatusChangeEvents(ctx context.Context, chatSessionID, ownerScope, ownerID, statusKey string, limit int) ([]StatusChangeEvent, error) {
-	if err := m.ensureDB(); err != nil {
-		return nil, err
-	}
 	if limit <= 0 && limit != -1 {
 		limit = 100
 	}
 	if limit > 1000 {
 		limit = 1000
 	}
-	query := `
-		SELECT id, chat_session_id, registry_id, status_value_id, status_key, owner_scope, owner_id,
-		       event_kind, previous_value_json, new_value_json, evidence_json, source_turn,
-		       story_clock_json, event_state, created_at
-		FROM status_change_events
-		WHERE chat_session_id = ?
-	`
+	query := ""
 	args := []any{chatSessionID}
 	if strings.TrimSpace(ownerScope) != "" {
 		query += ` AND owner_scope = ?`
@@ -398,7 +389,22 @@ func (m *mariadbStore) ListStatusChangeEvents(ctx context.Context, chatSessionID
 		query += ` LIMIT ?`
 		args = append(args, limit)
 	}
-	rows, err := m.db.QueryContext(ctx, query, args...)
+	return m.queryStatusChangeEvents(ctx, query, args...)
+}
+
+// queryStatusChangeEvents lists the events of a session, the first of args,
+// that rest narrows and orders.
+func (m *mariadbStore) queryStatusChangeEvents(ctx context.Context, rest string, args ...any) ([]StatusChangeEvent, error) {
+	if err := m.ensureDB(); err != nil {
+		return nil, err
+	}
+	rows, err := m.db.QueryContext(ctx, `
+		SELECT id, chat_session_id, registry_id, status_value_id, status_key, owner_scope, owner_id,
+		       event_kind, previous_value_json, new_value_json, evidence_json, source_turn,
+		       story_clock_json, event_state, created_at
+		FROM status_change_events
+		WHERE chat_session_id = ?
+	`+rest, args...)
 	if err != nil {
 		return nil, err
 	}

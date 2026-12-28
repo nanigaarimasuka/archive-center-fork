@@ -847,6 +847,15 @@ func restoreNarrativeManualTrust(ctx context.Context, st store.Store, sid string
 	return nil
 }
 
+// listUnsourcedNarrativeEvents lists at least the narrative events that name no
+// source revision.
+func listUnsourcedNarrativeEvents(ctx context.Context, st store.Store, lifecycle store.StatusLifecycleStore, sid string) ([]store.StatusChangeEvent, error) {
+	if lister, ok := st.(store.UnsourcedStatusEventLister); ok {
+		return lister.ListUnsourcedStatusChangeEvents(ctx, sid, narrativeStateStatusKey)
+	}
+	return lifecycle.ListStatusChangeEvents(ctx, sid, "", "", narrativeStateStatusKey, -1)
+}
+
 func restoreNarrativeCurrentStatesAfterRollback(ctx context.Context, st store.Store, sid string, maxSourceTurn int, priorTrust ...narrativeManualTrustSnapshot) (int, error) {
 	var before narrativeManualTrustSnapshot
 	if len(priorTrust) > 0 {
@@ -862,7 +871,7 @@ func restoreNarrativeCurrentStatesAfterRollback(ctx context.Context, st store.St
 	if reversible, ok := st.(store.ReversibleStatusTransitionStore); ok {
 		events, err = reversible.ListLatestReversibleCurrentProjectionEvents(ctx, sid, []string{narrativeStateStatusKey})
 		if err == nil {
-			legacyEvents, legacyErr := lifecycle.ListStatusChangeEvents(ctx, sid, "", "", narrativeStateStatusKey, -1)
+			legacyEvents, legacyErr := listUnsourcedNarrativeEvents(ctx, st, lifecycle, sid)
 			if legacyErr != nil {
 				return 0, legacyErr
 			}
