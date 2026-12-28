@@ -1,9 +1,6 @@
 package httpapi
 
 import (
-	"context"
-	"errors"
-
 	"github.com/risulongmemory/archive-center-go/internal/store"
 )
 
@@ -24,94 +21,6 @@ type narrativeEvidence struct {
 	AuditLogs            []store.AuditLog
 	CriticFeedback       []store.CriticFeedback
 	Disabled             bool
-}
-
-func (s *Server) collectNarrativeEvidence(ctx context.Context, chatSessionID string) narrativeEvidence {
-	var ev narrativeEvidence
-	if s.Store == nil {
-		ev.Disabled = true
-		return ev
-	}
-	disabled := false
-
-	mark := func(err error) {
-		if err != nil && errors.Is(err, store.ErrNotEnabled) {
-			disabled = true
-		}
-	}
-
-	if v, err := s.Store.ListChatLogs(ctx, chatSessionID, 0, 0); err != nil {
-		mark(err)
-	} else {
-		ev.ChatLogs = v
-	}
-	if v, err := s.Store.ListMemories(ctx, chatSessionID, 0, 0); err != nil {
-		mark(err)
-	} else {
-		ev.Memories = v
-	}
-	if v, err := s.Store.ListEvidence(ctx, chatSessionID); err != nil {
-		mark(err)
-	} else {
-		ev.Evidence = v
-	}
-	if v, err := s.Store.ListKGTriples(ctx, chatSessionID); err != nil {
-		mark(err)
-	} else {
-		ev.KGTriples = v
-	}
-	if v, err := s.Store.ListStorylines(ctx, chatSessionID); err != nil {
-		mark(err)
-	} else {
-		ev.Storylines = v
-	}
-	if v, err := s.Store.ListWorldRules(ctx, chatSessionID); err != nil {
-		mark(err)
-	} else {
-		ev.WorldRules = v
-	}
-	if v, err := s.Store.ListCharacterStates(ctx, chatSessionID); err != nil {
-		mark(err)
-	} else {
-		ev.CharacterStates = v
-	}
-	if v, err := s.Store.ListPendingThreads(ctx, chatSessionID, ""); err != nil {
-		mark(err)
-	} else {
-		ev.PendingThreads = v
-	}
-	if v, err := s.Store.ListActiveStates(ctx, chatSessionID, ""); err != nil {
-		mark(err)
-	} else {
-		ev.ActiveStates = v
-	}
-	if v, err := s.Store.ListCanonicalStateLayers(ctx, chatSessionID, ""); err != nil {
-		mark(err)
-	} else {
-		ev.CanonicalStateLayers = v
-	}
-	if v, err := s.Store.ListEpisodeSummaries(ctx, chatSessionID, 0, 0, 0); err != nil {
-		mark(err)
-	} else {
-		ev.EpisodeSummaries = v
-	}
-	if v, err := s.Store.GetResumePack(ctx, chatSessionID, ""); err != nil {
-		mark(err)
-	} else {
-		ev.ResumePack = v
-	}
-	if v, err := s.Store.ListAuditLogs(ctx, chatSessionID, "", 0); err != nil {
-		mark(err)
-	} else {
-		ev.AuditLogs = v
-	}
-	if v, err := s.Store.ListCriticFeedback(ctx, chatSessionID, "", 0); err != nil {
-		mark(err)
-	} else {
-		ev.CriticFeedback = v
-	}
-	ev.Disabled = disabled
-	return ev
 }
 
 func sourceFromEvidence(ev narrativeEvidence) string {

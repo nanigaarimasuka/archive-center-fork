@@ -271,7 +271,7 @@ func (s *Server) handleFeedbackLatest(w http.ResponseWriter, r *http.Request) {
 func (s *Server) feedbackTargetBelongsToSession(ctx context.Context, sid string, targetType string, targetID int64) (bool, error) {
 	switch targetType {
 	case "memory":
-		items, err := s.Store.ListMemories(ctx, sid, 0, 0)
+		items, err := s.Store.ListMemories(store.WithRowOutline(ctx), sid, 0, 0)
 		if err != nil {
 			return false, err
 		}
@@ -338,7 +338,7 @@ func (s *Server) handleImportHypamemory(w http.ResponseWriter, r *http.Request) 
 	// is an import hint, not permission to replace another summary at that number.
 	usedTurns := map[int]bool{}
 	existingByOriginal := map[string][]store.Memory{}
-	existing, inventoryErr := s.Store.ListMemories(r.Context(), sid, 0, 0)
+	existing, inventoryErr := s.Store.ListMemories(store.WithoutEmbeddings(r.Context()), sid, 0, 0)
 	if inventoryErr != nil {
 		warnings = append(warnings, "hypamemory_inventory_read_failed")
 	}

@@ -222,13 +222,13 @@ func TestOutboxEmbedsAClaimedGroupTogether(t *testing.T) {
 	}
 	items := []*store.MemoryVectorOutboxItem{
 		{ID: 1, Operation: "upsert", DocumentJSON: doc("t1", nil)},
-		{ID: 2, Operation: "upsert", DocumentJSON: doc("t2", []float32{9})}, // already embedded
+		{ID: 2, Operation: "upsert", DocumentJSON: doc("t2", []float32{9})}, // already embedded, passed on as it is
 		{ID: 3, Operation: "upsert", DocumentJSON: "{"},                     // left to the per-item path
 		{ID: 4, Operation: "upsert", DocumentJSON: doc("t4", nil)},
 	}
 	cfg := embeddingFixtureConfig("https://outbox.test/v1")
 	prepared, failures := prepareBatchedMemoryVectorOperations(context.Background(), cfg, items)
-	if len(failures) != 0 || len(prepared) != 2 || prepared[1].Embedding[0] != 1 || prepared[4].Embedding[0] != 4 ||
+	if len(failures) != 0 || len(prepared) != 3 || prepared[1].Embedding[0] != 1 || prepared[2].Embedding[0] != 9 || prepared[4].Embedding[0] != 4 ||
 		prepared[1].Metadata["embedding_model"] != "m" {
 		t.Fatalf("prepared=%+v failures=%+v", prepared, failures)
 	}
@@ -238,7 +238,7 @@ func TestOutboxEmbedsAClaimedGroupTogether(t *testing.T) {
 	fixture.status = http.StatusServiceUnavailable
 	cfg.RetryCount = 0
 	prepared, failures = prepareBatchedMemoryVectorOperations(context.Background(), cfg, items)
-	if len(prepared) != 0 || len(failures) != 2 || failures[1].Permanent || failures[4].Failure != "embedding materialization failed" {
+	if len(prepared) != 1 || prepared[2].Embedding[0] != 9 || len(failures) != 2 || failures[1].Permanent || failures[4].Failure != "embedding materialization failed" {
 		t.Fatalf("on failure: prepared=%+v failures=%+v", prepared, failures)
 	}
 }

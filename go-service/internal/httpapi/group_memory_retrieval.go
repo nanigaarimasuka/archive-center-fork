@@ -74,7 +74,7 @@ func (s *Server) handleRetrievalIndexSnapshot(w http.ResponseWriter, r *http.Req
 	}
 
 	if s.Store != nil {
-		memories, err := s.Store.ListMemories(r.Context(), sid, 0, 0)
+		memories, err := s.Store.ListMemories(store.WithRowOutline(r.Context()), sid, 0, 0)
 		if err != nil && !errors.Is(err, store.ErrNotEnabled) {
 			writeInternalError(w, err.Error())
 			return
@@ -91,7 +91,7 @@ func (s *Server) handleRetrievalIndexSnapshot(w http.ResponseWriter, r *http.Req
 			}
 		}
 
-		evidence, err := s.Store.ListEvidence(r.Context(), sid)
+		evidence, err := s.Store.ListEvidence(store.WithRowOutline(r.Context()), sid)
 		if err != nil && !errors.Is(err, store.ErrNotEnabled) {
 			writeInternalError(w, err.Error())
 			return
@@ -197,7 +197,7 @@ func (s *Server) handleRetrievalIndexSnapshot(w http.ResponseWriter, r *http.Req
 			}
 		}
 
-		chatLogs, err := s.Store.ListChatLogs(r.Context(), sid, 0, 0)
+		chatLogs, err := s.Store.ListChatLogs(store.WithRowOutline(r.Context()), sid, 0, 0)
 		if err != nil && !errors.Is(err, store.ErrNotEnabled) {
 			writeInternalError(w, err.Error())
 			return
@@ -214,8 +214,9 @@ func (s *Server) handleRetrievalIndexSnapshot(w http.ResponseWriter, r *http.Req
 
 		effectiveInputs := 0
 		if len(chatLogs) > 0 {
+			inputOfTurn := s.effectiveInputReader(r.Context(), sid)
 			for _, l := range chatLogs {
-				ei, err := s.Store.GetEffectiveInput(r.Context(), sid, l.TurnIndex)
+				ei, err := inputOfTurn(l.TurnIndex)
 				if err != nil {
 					continue
 				}
@@ -302,7 +303,7 @@ func (s *Server) handleRetrievalIndexSourceRow(w http.ResponseWriter, r *http.Re
 	if s.Store != nil && rowType != "" && rowID > 0 {
 		switch rowType {
 		case "memory":
-			memories, err := s.Store.ListMemories(r.Context(), sid, 0, 0)
+			memories, err := s.Store.ListMemories(store.WithRowIDs(r.Context(), []int64{rowID}), sid, 0, 0)
 			if err == nil {
 				for _, m := range memories {
 					if m.ID == rowID {
@@ -327,7 +328,7 @@ func (s *Server) handleRetrievalIndexSourceRow(w http.ResponseWriter, r *http.Re
 				}
 			}
 		case "evidence":
-			evidence, err := s.Store.ListEvidence(r.Context(), sid)
+			evidence, err := s.Store.ListEvidence(store.WithRowIDs(r.Context(), []int64{rowID}), sid)
 			if err == nil {
 				for _, e := range evidence {
 					if e.ID == rowID {

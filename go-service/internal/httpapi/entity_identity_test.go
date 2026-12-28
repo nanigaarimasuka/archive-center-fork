@@ -116,6 +116,13 @@ func (f *identityAliasLinkRecordingStore) ListReviewedEntityIdentityLinks(_ cont
 			out = append(out, *link)
 		}
 	}
+	// Like the database, list the links ResolveReviewedCanonicalEntityID follows.
+	for source, target := range f.reviewedOccurrenceToRoots {
+		if source != target {
+			out = append(out, store.EntityIdentityLink{ChatSessionID: sid, SourceEntityID: source, TargetEntityID: target,
+				LinkKind: store.EntityIdentityLinkKindCanonicalEquivalence, LinkState: store.EntityIdentityLinkStateReviewed})
+		}
+	}
 	return out, nil
 }
 

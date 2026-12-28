@@ -11,6 +11,7 @@ func TestWorldline43HostOriginReadAndRouting(t *testing.T) {
 	src := readArchiveCenterJS(t)
 	functions := strings.Join([]string{
 		extractArchiveCenterJSFunction(t, src, "buildRisuWorldlineObservationFromMessages"),
+		extractArchiveCenterJSAsyncFunction(t, src, "forkReadCharacterWithChats"),
 		extractArchiveCenterJSAsyncFunction(t, src, "observeRisuWorldlineMessageOrigins"),
 		extractArchiveCenterJSAsyncFunction(t, src, "requestBackendSessionRoutingTurnResolution"),
 	}, "\n")

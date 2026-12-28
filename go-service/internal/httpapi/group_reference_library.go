@@ -1445,9 +1445,13 @@ func saveReferenceExtractionCandidates(ctx context.Context, ref store.ReferenceL
 	if err != nil {
 		return counts, warnings, err
 	}
+	entityAliases, err := referenceEntityAliasReader(ctx, ref, doc.WorkID, doc.ContinuityID)
+	if err != nil {
+		return counts, warnings, err
+	}
 	for _, entity := range existingEntities {
 		entityMap[normalizeReferenceText(entity.CanonicalName)] = entity.EntityID
-		aliases, aliasErr := ref.ListReferenceEntityAliases(ctx, entity.EntityID)
+		aliases, aliasErr := entityAliases(entity.EntityID)
 		if aliasErr != nil {
 			return counts, warnings, aliasErr
 		}

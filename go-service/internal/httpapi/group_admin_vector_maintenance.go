@@ -460,43 +460,32 @@ func (s *Server) adminCanonicalVectorReferences(ctx context.Context, sid string)
 		ids[rollbackVectorDocumentAlias(tier, sid, rowID)] = true
 		ids[rollbackVectorDocumentLegacyAlias(tier, rowID)] = true
 	}
-	memories, err := s.Store.ListMemories(ctx, sid, 0, 0)
-	if err != nil && !errors.Is(err, store.ErrNotEnabled) {
+	rows, err := s.sharedVectorCheckRows(ctx, sid)
+	if err == nil && rows == nil {
+		rows, err = s.readVectorCheckRows(ctx, store.WithoutEmbeddings(ctx), sid)
+	}
+	if err != nil {
 		return nil, nil, err
 	}
-	for _, item := range memories {
+	for _, item := range rows.memories {
 		if memoryHasDocumentText(ctx, item) {
 			add("memories", "memory", item.ID, memoryVectorDocumentID(sid, item))
 		}
 	}
-	evidence, err := s.Store.ListEvidence(ctx, sid)
-	if err != nil && !errors.Is(err, store.ErrNotEnabled) {
-		return nil, nil, err
-	}
-	for _, item := range evidence {
+	for _, item := range rows.evidence {
 		if adminEvidenceVectorEligible(item) {
 			add("direct_evidence_records", "evidence", item.ID, derivedArtifactVectorDocumentID("evidence", sid, item.ID))
 		}
 	}
-	if reader, ok := s.Store.(store.GeneralVectorPreciseMemoryReader); ok {
-		units, err := reader.ListGeneralVectorPreciseMemoryUnits(ctx, sid)
-		if err != nil && !errors.Is(err, store.ErrNotEnabled) {
-			return nil, nil, err
+	for _, item := range rows.preciseUnits {
+		unitID := strings.TrimSpace(item.UnitID)
+		if unitID == "" || !store.PreciseMemoryGeneralVectorEligible(&item) {
+			continue
 		}
-		for _, item := range units {
-			unitID := strings.TrimSpace(item.UnitID)
-			if unitID == "" || !store.PreciseMemoryGeneralVectorEligible(&item) {
-				continue
-			}
-			counts["precise_memory_units"]++
-			ids["precise_memory:"+sid+":"+unitID] = true
-		}
+		counts["precise_memory_units"]++
+		ids["precise_memory:"+sid+":"+unitID] = true
 	}
-	worldRules, err := s.Store.ListWorldRules(ctx, sid)
-	if err != nil && !errors.Is(err, store.ErrNotEnabled) {
-		return nil, nil, err
-	}
-	for _, item := range worldRules {
+	for _, item := range rows.worldRules {
 		if adminWorldRuleVectorEligible(item) {
 			add("world_rules", "world_rule", item.ID, derivedArtifactVectorDocumentID("world_rule", sid, item.ID))
 		}
@@ -648,7 +637,7 @@ func (s *Server) adminDedupeCleanup(ctx context.Context, sid string, apply bool)
 }
 
 func (s *Server) adminMemoryDuplicateCandidates(ctx context.Context, sid string) ([]adminDedupeCandidate, error) {
-	memories, err := s.Store.ListMemories(ctx, sid, 0, 0)
+	memories, err := s.Store.ListMemories(store.WithoutEmbeddings(ctx), sid, 0, 0)
 	if err != nil {
 		if errors.Is(err, store.ErrNotEnabled) {
 			return nil, nil

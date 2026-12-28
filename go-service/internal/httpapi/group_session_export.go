@@ -63,12 +63,13 @@ func (s *Server) handleSessionExport(w http.ResponseWriter, r *http.Request) {
 
 	effectiveInputs := make([]store.EffectiveInput, 0)
 	seenTurns := map[int]bool{}
+	inputOfTurn := s.effectiveInputReader(ctx, sid)
 	for _, log := range chatLogs {
 		if log.TurnIndex <= 0 || seenTurns[log.TurnIndex] {
 			continue
 		}
 		seenTurns[log.TurnIndex] = true
-		input, err := s.Store.GetEffectiveInput(ctx, sid, log.TurnIndex)
+		input, err := inputOfTurn(log.TurnIndex)
 		if err != nil {
 			if errors.Is(err, store.ErrNotFound) {
 				continue
@@ -104,7 +105,7 @@ func (s *Server) handleSessionExport(w http.ResponseWriter, r *http.Request) {
 		writeSessionExportError(w, err)
 		return
 	}
-	_, err = s.Store.ListCriticFeedback(ctx, sid, "", 0)
+	_, err = s.Store.ListCriticFeedback(ctx, sid, "", 1)
 	if err != nil {
 		writeSessionExportError(w, err)
 		return
@@ -305,7 +306,7 @@ func (s *Server) handleSessionExport(w http.ResponseWriter, r *http.Request) {
 			"config":           settings,
 		}
 	}
-	writeJSON(w, http.StatusOK, response)
+	writeLargeJSON(w, http.StatusOK, response)
 }
 
 func writeSessionExportError(w http.ResponseWriter, err error) {

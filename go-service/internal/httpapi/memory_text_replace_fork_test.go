@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"reflect"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/risulongmemory/archive-center-go/internal/store"
@@ -14,34 +16,91 @@ type memoryTextFakeStore struct {
 	store.Store
 	rows    []store.MemoryTextRow
 	updates []map[string]string
+	mu      sync.Mutex
 }
 
-func (f *memoryTextFakeStore) ListMemoryTextRows(context.Context, string) ([]store.MemoryTextRow, error) {
-	return f.rows, nil
+func (f *memoryTextFakeStore) MemoryTextRowIDs(_ context.Context, _ string, table store.MemoryTextTable) ([]int64, error) {
+	ids := []int64{}
+	for _, row := range f.rows {
+		if row.Table == table.Table {
+			ids = append(ids, row.ID)
+		}
+	}
+	return ids, nil
 }
 
-func (f *memoryTextFakeStore) UpdateMemoryTextRow(_ context.Context, _, table string, id int64, before, after map[string]string) (bool, error) {
+func (f *memoryTextFakeStore) VisitMemoryTextRows(_ context.Context, _ string, table store.MemoryTextTable, ids []int64, visit func(store.MemoryTextRow)) error {
+	for _, row := range f.rows {
+		if row.Table == table.Table && slices.Contains(ids, row.ID) {
+			visit(row)
+		}
+	}
+	return nil
+}
+
+func (f *memoryTextFakeStore) UpdateMemoryTextRows(_ context.Context, _ string, updates []store.MemoryTextUpdate) []store.MemoryTextUpdateResult {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	results := make([]store.MemoryTextUpdateResult, len(updates))
+	for i, update := range updates {
+		results[i].Written = f.updateRow(update)
+	}
+	return results
+}
+
+func (f *memoryTextFakeStore) updateRow(update store.MemoryTextUpdate) bool {
 	for i := range f.rows {
 		row := &f.rows[i]
-		if row.Table != table || row.ID != id {
+		if row.Table != update.Table || row.ID != update.ID {
 			continue
 		}
-		for column, value := range before {
+		for column, value := range update.Before {
 			if row.Values[column] != value {
-				return false, nil
+				return false
 			}
 		}
-		for column, value := range after {
+		for column, value := range update.After {
 			if column == "derived_result_hash" {
 				row.Extra[column] = value
 				continue
 			}
 			row.Values[column] = value
 		}
-		f.updates = append(f.updates, after)
-		return true, nil
+		f.updates = append(f.updates, update.After)
+		return true
 	}
-	return false, nil
+	return false
+}
+
+// A search lists exactly the fields that hold the text, whether or not JSON
+// writes the text with an escape.
+func TestMemoryTextSearchFindsEscapedText(t *testing.T) {
+	fake := &memoryTextFakeStore{rows: []store.MemoryTextRow{
+		{Table: "memories", ID: 1, Values: map[string]string{"summary_json": `{"turn_summary":"Mira \"waves\"","note":"Rook"}`}},
+		{Table: "memories", ID: 2, Values: map[string]string{"summary_json": `{"turn_summary":"\u004dira sits"}`}},
+		{Table: "memories", ID: 3, Values: map[string]string{"summary_json": `{"turn_summary":"Rook sits"}`}},
+		{Table: "kg_triples", ID: 4, Values: map[string]string{"subject": "MIRA", "predicate": "knows", "object": "Rook"}},
+	}}
+	for name, test := range map[string]struct {
+		search memoryTextSearch
+		want   []string
+	}{
+		"any case":     {newMemoryTextSearch("mira", false), []string{"memories|1|summary_json|/turn_summary", "memories|2|summary_json|/turn_summary", "kg_triples|4|subject|"}},
+		"case matters": {newMemoryTextSearch("Mira", true), []string{"memories|1|summary_json|/turn_summary", "memories|2|summary_json|/turn_summary"}},
+		"a quote":      {newMemoryTextSearch(`"waves"`, true), []string{"memories|1|summary_json|/turn_summary"}},
+	} {
+		fields, err := listMemoryTextFields(context.Background(), fake, "s", test.search)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := []string{}
+		for _, field := range fields {
+			got = append(got, field.Ref)
+		}
+		if !reflect.DeepEqual(got, test.want) {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
 }
 
 func TestMemoryTextFieldsSkipIdentityKeys(t *testing.T) {
@@ -52,7 +111,11 @@ func TestMemoryTextFieldsSkipIdentityKeys(t *testing.T) {
 		Table: "kg_triples", ID: 2, Turn: 3, Values: map[string]string{"subject": "Mira", "predicate": "knows", "object": "Rook"},
 	}}
 	got := map[string]string{}
-	for _, field := range memoryTextFields(rows) {
+	fields, err := listMemoryTextFields(context.Background(), &memoryTextFakeStore{rows: rows}, "s", memoryTextSearch{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range fields {
 		got[field.Ref] = field.Text
 	}
 	want := map[string]string{
@@ -78,7 +141,7 @@ func TestMemoryTextApplyRewritesTheStoredResultWithItsHash(t *testing.T) {
 		{Table: "kg_triples", ID: 8, Turn: 3, Values: map[string]string{"subject": "Mira", "predicate": "knows", "object": "Rook"}},
 	}}
 	s := &Server{}
-	out, err := s.applyMemoryTextChanges(context.Background(), "sid", fake, []memoryTextChange{
+	out, _ := s.applyMemoryTextChanges(context.Background(), "sid", fake, []memoryTextChange{
 		{Ref: "memory_source_revisions|1|raw_user_content|", Before: "hi Mira", After: "hi Mina"},
 		{Ref: "memory_source_revisions|1|derived_result_json|/turn_summary", Before: "Mira waves", After: "Mina waves"},
 		{Ref: "world_rules|5|value_json|/text", Before: "Mira rules the harbor", After: "Mina rules the harbor"},
@@ -86,9 +149,6 @@ func TestMemoryTextApplyRewritesTheStoredResultWithItsHash(t *testing.T) {
 		{Ref: "kg_triples|8|subject|", Before: "Mia", After: "Mina"},               // read earlier, changed since
 		{Ref: "users|1|password|", Before: "x", After: "y"},                        // not in the catalog
 	})
-	if err != nil {
-		t.Fatal(err)
-	}
 	if out["applied"] != 3 || len(out["stale"].([]string)) != 3 {
 		t.Fatalf("result = %+v", out)
 	}

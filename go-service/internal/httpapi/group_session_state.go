@@ -221,7 +221,7 @@ func (s *Server) handleSessionState(w http.ResponseWriter, r *http.Request) {
 		recentText, recentKeywords = s.characterRecentMentionSignal(ctx, sid, referenceTurn)
 	}
 	characterItems := characterResponseItems(characters, characterEvents, referenceTurn, recentText, recentKeywords)
-	omittedCharacters := characterOmittedCount(characters, characterEvents, referenceTurn, recentText, recentKeywords)
+	omittedCharacters := characterOmittedCount(characters, characterItems)
 	storylineItems := storylineResponseItems(storylines, resolveStorylineReferenceTurn(storylines, ""))
 	worldRuleItems := worldRuleResponseItems(worldRules, "")
 	pendingThreadItems := pendingThreadResponseItems(pendingThreads)

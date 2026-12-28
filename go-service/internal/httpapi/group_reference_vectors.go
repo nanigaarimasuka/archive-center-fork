@@ -561,8 +561,12 @@ func loadReferenceVectorMaterials(ctx context.Context, ref store.ReferenceLibrar
 			materials = append(materials, referenceVectorMaterial{Kind: "timeline", ID: item.NodeID, DocumentID: documentID, Text: text, Metadata: metadata})
 		}
 	}
+	entityAliases, err := referenceEntityAliasReader(ctx, ref, workID, continuityID)
+	if err != nil {
+		return nil, err
+	}
 	for _, item := range entities {
-		aliases, aliasErr := ref.ListReferenceEntityAliases(ctx, item.EntityID)
+		aliases, aliasErr := entityAliases(item.EntityID)
 		if aliasErr != nil {
 			return nil, aliasErr
 		}

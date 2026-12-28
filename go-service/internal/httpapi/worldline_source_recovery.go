@@ -43,7 +43,7 @@ func (s *Server) recoverWorldlineSources(ctx context.Context, req sessionRouting
 	}
 	parentHostID, _, sourceID, _ := parseExactRisuBranchMarker(req.WorldlineObservation.BranchMarker)
 	parents := risuWorldlineParentMessages(req.WorldlineObservation, parentHostID, sourceID)
-	sources, err := active.ListActiveSourceRevisions(ctx, vm.ParentSessionID, 0, 0)
+	sources, err := active.ListActiveSourceRevisions(store.WithRowOutline(ctx), vm.ParentSessionID, 0, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -82,11 +82,12 @@ func (s *Server) recoverWorldlineSources(ctx context.Context, req sessionRouting
 		ownerAudits[segment.SessionID] = audits
 	}
 	var plans []worldlineSourceRecoveryPlan
+	sourceIndex := newWorldlineSourceIndex(sources)
 	for _, message := range parents {
 		if message.Disabled || message.Role != "char" {
 			continue
 		}
-		turn := s.risuWorldlineObservedSourceTurn(ctx, req.WorldlineObservation, vm.ParentSessionID, parentHostID, message.MessageChatID, sources)
+		turn := s.risuWorldlineObservedSourceTurn(ctx, req.WorldlineObservation, vm.ParentSessionID, parentHostID, message.MessageChatID, sourceIndex)
 		if turn <= 0 || turn > vm.InheritedThroughTurn {
 			continue
 		}

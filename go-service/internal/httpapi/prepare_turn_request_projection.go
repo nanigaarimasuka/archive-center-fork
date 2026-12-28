@@ -41,6 +41,7 @@ type prepareTurnRequestPreparation struct {
 	readingGroups        map[prepareTurnMemoryGroupKey]string
 	matches              map[string]func(store.Memory) prepareTurnRecallEvidence
 	similarities         map[string]map[store.Memory]float64
+	similarityScorers    map[string]func(string) float64
 	// Scored texts are long; each is hashed once to an id the memos share.
 	scoredTexts prepareTurnTextIDs
 }
@@ -187,7 +188,7 @@ func (p *prepareTurnRequestPreparation) similarity(query string, item store.Memo
 	if value, ok := values[item]; ok {
 		return value
 	}
-	value := simpleTokenSimilarity(query, p.recallSource(item).text)
+	value := p.similarityTo(query)(p.recallSource(item).text)
 	values[item] = value
 	return value
 }

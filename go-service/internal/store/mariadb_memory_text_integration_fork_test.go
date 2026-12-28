@@ -74,13 +74,26 @@ INSERT INTO kg_triples (id, chat_session_id, subject, predicate, object, source_
 		t.Fatal(err)
 	}
 	m := &mariadbStore{db: db}
-	rows, err := m.ListMemoryTextRows(ctx, "s1")
-	if err != nil {
-		t.Fatal(err)
-	}
 	byTable := map[string][]MemoryTextRow{}
-	for _, row := range rows {
-		byTable[row.Table] = append(byTable[row.Table], row)
+	for _, table := range MemoryTextTables {
+		ids, err := m.MemoryTextRowIDs(ctx, "s1", table)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := m.VisitMemoryTextRows(ctx, "s1", table, ids, func(row MemoryTextRow) {
+			byTable[row.Table] = append(byTable[row.Table], row)
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	kg, _ := MemoryTextTableByName("kg_triples")
+	asked := []int64{}
+	if err := m.VisitMemoryTextRows(ctx, "s1", kg, []int64{99, 7}, func(row MemoryTextRow) { asked = append(asked, row.ID) }); err != nil || len(asked) != 1 || asked[0] != 7 {
+		t.Fatalf("asked rows = %v %v", asked, err)
+	}
+	update := func(table string, id int64, before, after map[string]string) (bool, error) {
+		result := m.UpdateMemoryTextRows(ctx, "s1", []MemoryTextUpdate{{Table: table, ID: id, Before: before, After: after}})[0]
+		return result.Written, result.Err
 	}
 	// Only the committed, active source revision is read.
 	sources := byTable[MemoryTextSourceTable]
@@ -91,7 +104,7 @@ INSERT INTO kg_triples (id, chat_session_id, subject, predicate, object, source_
 		t.Fatalf("rows = %+v", byTable)
 	}
 
-	written, err := m.UpdateMemoryTextRow(ctx, "s1", MemoryTextSourceTable, sources[0].ID,
+	written, err := update(MemoryTextSourceTable, sources[0].ID,
 		map[string]string{"raw_user_content": "hi Mira", "derived_result_json": `{"turn_summary":"Mira waves"}`},
 		map[string]string{"raw_user_content": "hi Mina", "derived_result_json": `{"turn_summary":"Mina waves"}`, "derived_result_hash": "new-hash"})
 	if err != nil || !written {
@@ -105,14 +118,14 @@ INSERT INTO kg_triples (id, chat_session_id, subject, predicate, object, source_
 		t.Fatalf("stored %q %q %q", user, result, hash)
 	}
 	// A value changed since it was read is not overwritten.
-	if written, err := m.UpdateMemoryTextRow(ctx, "s1", "kg_triples", 7, map[string]string{"subject": "Mia"}, map[string]string{"subject": "Mina"}); err != nil || written {
+	if written, err := update("kg_triples", 7, map[string]string{"subject": "Mia"}, map[string]string{"subject": "Mina"}); err != nil || written {
 		t.Fatalf("stale write: %v %v", written, err)
 	}
-	if written, err := m.UpdateMemoryTextRow(ctx, "s1", "kg_triples", 7, map[string]string{"subject": "Mira"}, map[string]string{"subject": "Mina"}); err != nil || !written {
+	if written, err := update("kg_triples", 7, map[string]string{"subject": "Mira"}, map[string]string{"subject": "Mina"}); err != nil || !written {
 		t.Fatalf("kg write: %v %v", written, err)
 	}
 	// Columns outside the catalog are refused before any SQL runs.
-	if _, err := m.UpdateMemoryTextRow(ctx, "s1", "kg_triples", 7, nil, map[string]string{"chat_session_id": "other"}); err == nil {
+	if _, err := update("kg_triples", 7, nil, map[string]string{"chat_session_id": "other"}); err == nil {
 		t.Fatal("wrote a column outside the catalog")
 	}
 	if err := m.SetEntityIdentityLabel(ctx, "s1", "missing", "Mina"); !errors.Is(err, ErrNotFound) {

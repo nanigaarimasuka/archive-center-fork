@@ -141,6 +141,7 @@ func (m *mariadbStore) StitchSessions(ctx context.Context, req SessionStitchRequ
 	result.CurrentSourceSessionIDs = append([]string{current}, previous.CurrentSourceSessionIDs...)
 	result.CurrentInputGroupAliases = sessionStitchInputGroupAliases(snapshots[len(snapshots)-1]["audit_logs"], previous.CurrentInputGroupAliases)
 	encoded, _ := json.Marshal(result)
+	snapshots = nil // the copy frees the texts it is done with
 	execution, err := completeSessionMigrationSnapshotTx(ctx, tx, SessionMigrationCompleteRequest{
 		SourceSessionID: current, TargetSessionID: target, Mode: SessionMigrationModeStitch, OperatorNote: string(encoded),
 	}, rows, targetRows)

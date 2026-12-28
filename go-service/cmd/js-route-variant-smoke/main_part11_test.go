@@ -3820,7 +3820,7 @@ func TestActiveChatRescanDropsBackendOwnedPrefixFromRebuildPlan(t *testing.T) {
 		}
 	}
 	src := readArchiveCenterJS(t)
-	functionBody := (archiveTranslationOriginalReadJS(t, src) + extractArchiveCenterJSAsyncFunction(t, src, "computeActiveChatRescanDryRunPlan"))
+	functionBody := (archiveTranslationOriginalReadJS(t, src) + extractArchiveCenterJSFunction(t, src, "forkContextMessagesBefore") + "\n" + extractArchiveCenterJSAsyncFunction(t, src, "computeActiveChatRescanDryRunPlan"))
 	script := functionBody + `
 let allInherited = false;
 async function getCurrentChatSessionId() { throw new Error("rescan plan re-read the active session"); }
@@ -3892,7 +3892,7 @@ func TestActiveChatRescanRestoresDeletedUserInputPairingFromAssistantSources(t *
 		}
 	}
 	src := readArchiveCenterJS(t)
-	functionBody := (archiveTranslationOriginalReadJS(t, src) + extractArchiveCenterJSAsyncFunction(t, src, "computeActiveChatRescanDryRunPlan"))
+	functionBody := (archiveTranslationOriginalReadJS(t, src) + extractArchiveCenterJSFunction(t, src, "forkContextMessagesBefore") + "\n" + extractArchiveCenterJSAsyncFunction(t, src, "computeActiveChatRescanDryRunPlan"))
 	// The rescan merge now uses the same production persistence normalizer as
 	// the first pass; include it instead of replacing its result with a stub.
 	for _, name := range []string{

@@ -1509,7 +1509,8 @@ func prepareTurnRequestFirstRelevant(rawQuery, fallbackQuery, text string, ancho
 	if rawQuery != "" && candidate.eligible(rawQuery, anchors...) {
 		return true
 	}
-	if strings.TrimSpace(fallbackQuery) == "" {
+	// The same query again gives the same answer.
+	if fallbackQuery = strings.TrimSpace(fallbackQuery); fallbackQuery == "" || fallbackQuery == rawQuery {
 		return false
 	}
 	return candidate.eligible(fallbackQuery, anchors...)
@@ -3385,9 +3386,19 @@ func prepareTurnVectorSimilarityEligible(score float64, source string) bool {
 }
 
 func prepareTurnMemoryAlreadySelected(selection prepareTurnMemoryLaneSelection, item store.Memory) bool {
-	key := prepareTurnMemoryLaneKey(item)
+	key := ""
+	if item.ID <= 0 {
+		key = prepareTurnMemoryLaneKey(item)
+	}
 	for _, lane := range [][]store.Memory{selection.VectorRelevant, selection.Relevant, selection.Deep, selection.Recent} {
 		for _, selected := range lane {
+			// The lane key of a stored memory is its ID.
+			if item.ID > 0 || selected.ID > 0 {
+				if item.ID == selected.ID {
+					return true
+				}
+				continue
+			}
 			if prepareTurnMemoryLaneKey(selected) == key {
 				return true
 			}

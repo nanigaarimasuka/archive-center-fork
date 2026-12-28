@@ -3,11 +3,14 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/risulongmemory/archive-center-go/internal/store"
@@ -145,34 +148,136 @@ func setMemoryText(root any, pointer, before, after string) bool {
 	return false
 }
 
-func memoryTextFields(rows []store.MemoryTextRow) []memoryTextField {
+// memoryTextSearch is the literal text a listing is limited to; empty Needle
+// lists every field.
+type memoryTextSearch struct {
+	Needle        string
+	CaseSensitive bool
+}
+
+func newMemoryTextSearch(needle string, caseSensitive bool) memoryTextSearch {
+	if !caseSensitive {
+		needle = strings.ToLower(needle)
+	}
+	return memoryTextSearch{Needle: needle, CaseSensitive: caseSensitive}
+}
+
+func (m memoryTextSearch) matches(text string) bool {
+	if m.Needle == "" {
+		return true
+	}
+	if !m.CaseSensitive {
+		text = strings.ToLower(text)
+	}
+	return strings.Contains(text, m.Needle)
+}
+
+// mayMatchJSON says whether a string inside raw JSON can match, without
+// decoding it: most rows of a long session hold no match, and decoding all of
+// them is what made the listing slow. Text that JSON writes with an escape
+// reads differently in raw, so then the answer is always yes.
+func (m memoryTextSearch) mayMatchJSON(raw string) bool {
+	if m.Needle == "" || strings.ContainsRune(raw, '\\') {
+		return true
+	}
+	return m.matches(raw)
+}
+
+// memoryTextRowFields lists the fields of one row that match search.
+func memoryTextRowFields(table store.MemoryTextTable, row store.MemoryTextRow, search memoryTextSearch) []memoryTextField {
 	out := []memoryTextField{}
-	for _, row := range rows {
-		table, ok := store.MemoryTextTableByName(row.Table)
-		if !ok {
-			continue
-		}
-		for _, column := range table.Columns {
-			raw := row.Values[column.Name]
-			add := func(path, text string) {
+	for _, column := range table.Columns {
+		raw := row.Values[column.Name]
+		add := func(path, text string) {
+			if strings.TrimSpace(text) != "" && search.matches(text) {
 				out = append(out, memoryTextField{
 					Ref: memoryTextRef(row.Table, row.ID, column.Name, path), Kind: table.Kind, Table: row.Table,
 					ID: row.ID, Turn: row.Turn, Column: column.Name, Path: path, Text: text,
 				})
 			}
-			if !column.JSON {
-				if strings.TrimSpace(raw) != "" {
-					add("", raw)
-				}
-				continue
-			}
-			var decoded any
-			if err := json.Unmarshal([]byte(raw), &decoded); err == nil {
-				walkMemoryText(decoded, "", add)
-			}
+		}
+		if !column.JSON {
+			add("", raw)
+			continue
+		}
+		if !search.mayMatchJSON(raw) {
+			continue
+		}
+		var decoded any
+		if err := json.Unmarshal([]byte(raw), &decoded); err == nil {
+			walkMemoryText(decoded, "", add)
 		}
 	}
 	return out
+}
+
+// The rows are read in groups, several groups at once: a long session's text
+// is mostly not in the database's memory, and waiting for the disk one row
+// after another took most of the time.
+const (
+	memoryTextRowsPerGroup = 100
+	memoryTextGroupWorkers = 8
+)
+
+// memoryTextGroup is some rows of one catalog table.
+type memoryTextGroup struct {
+	table store.MemoryTextTable
+	ids   []int64
+}
+
+func appendMemoryTextGroups(groups []memoryTextGroup, table store.MemoryTextTable, ids []int64) []memoryTextGroup {
+	for part := range slices.Chunk(ids, memoryTextRowsPerGroup) {
+		groups = append(groups, memoryTextGroup{table: table, ids: part})
+	}
+	return groups
+}
+
+// eachMemoryTextGroup runs work for every group, a few at a time, and returns
+// when all are done. Work gets the group's index to store its result under.
+func eachMemoryTextGroup(groups []memoryTextGroup, work func(index int, group memoryTextGroup)) {
+	next := make(chan int)
+	var wg sync.WaitGroup
+	for range min(memoryTextGroupWorkers, len(groups)) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for index := range next {
+				work(index, groups[index])
+			}
+		}()
+	}
+	for index := range groups {
+		next <- index
+	}
+	close(next)
+	wg.Wait()
+}
+
+// listMemoryTextFields lists the matching fields of every catalog table, in
+// catalog and row order.
+func listMemoryTextFields(ctx context.Context, reader store.MemoryTextStore, sid string, search memoryTextSearch) ([]memoryTextField, error) {
+	groups := []memoryTextGroup{}
+	for _, table := range store.MemoryTextTables {
+		ids, err := reader.MemoryTextRowIDs(ctx, sid, table)
+		if err != nil {
+			return nil, err
+		}
+		groups = appendMemoryTextGroups(groups, table, ids)
+	}
+	found, errs := make([][]memoryTextField, len(groups)), make([]error, len(groups))
+	eachMemoryTextGroup(groups, func(index int, group memoryTextGroup) {
+		errs[index] = reader.VisitMemoryTextRows(ctx, sid, group.table, group.ids, func(row store.MemoryTextRow) {
+			found[index] = append(found[index], memoryTextRowFields(group.table, row, search)...)
+		})
+	})
+	if err := errors.Join(errs...); err != nil {
+		return nil, err
+	}
+	out := []memoryTextField{}
+	for _, fields := range found {
+		out = append(out, fields...)
+	}
+	return out, nil
 }
 
 type memoryTextFieldsRequest struct {
@@ -199,27 +304,10 @@ func (s *Server) handleMemoryTextFields(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"status": "error", "detail": "memory_text_store_unavailable"})
 		return
 	}
-	rows, err := reader.ListMemoryTextRows(r.Context(), sid)
+	fields, err := listMemoryTextFields(r.Context(), reader, sid, newMemoryTextSearch(req.Contains, req.CaseSensitive))
 	if err != nil {
 		writeInternalError(w, err.Error())
 		return
-	}
-	fields := memoryTextFields(rows)
-	if needle := req.Contains; needle != "" {
-		if !req.CaseSensitive {
-			needle = strings.ToLower(needle)
-		}
-		kept := fields[:0]
-		for _, field := range fields {
-			text := field.Text
-			if !req.CaseSensitive {
-				text = strings.ToLower(text)
-			}
-			if strings.Contains(text, needle) {
-				kept = append(kept, field)
-			}
-		}
-		fields = kept
 	}
 	characters := []map[string]any{}
 	if catalog, err := s.characterIdentityCatalogForSession(r.Context(), sid); err == nil {
@@ -275,13 +363,9 @@ func (s *Server) handleMemoryTextApply(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"status": "error", "detail": "memory_text_store_unavailable"})
 		return
 	}
-	result, err := s.applyMemoryTextChanges(r.Context(), sid, textStore, req.Changes)
-	if err != nil {
-		writeInternalError(w, err.Error())
-		return
-	}
+	result, changed := s.applyMemoryTextChanges(r.Context(), sid, textStore, req.Changes)
 	result["renames"] = s.applyMemoryTextRenames(r.Context(), sid, req.Renames)
-	result["vector_refresh"] = s.refreshMemoryTextVectors(r.Context(), sid, result)
+	result["vector_refresh"] = s.refreshMemoryTextVectors(r.Context(), sid, changed)
 	s.saveAuditLogBestEffort(r.Context(), &store.AuditLog{
 		ChatSessionID: sid, EventType: "memory_text_replace", TargetType: "memory_text",
 		Summary:     fmt.Sprintf("replaced text in %d fields", intFromAny(result["applied"], 0)),
@@ -296,13 +380,37 @@ func (s *Server) handleMemoryTextApply(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, result)
 }
 
+// memoryTextChanged is what an apply wrote to, as far as vectors depend on it.
+type memoryTextChanged struct {
+	// turns have a changed row; memoryTurns have one that their memory's
+	// search text is built from.
+	turns, memoryTurns map[int]bool
+	// rows holds the changed row ids by table kind.
+	rows map[string]map[int64]bool
+}
+
+// memoryTextOutcome is what became of some changes.
+type memoryTextOutcome struct {
+	applied       int
+	stale         []string
+	failed        []map[string]any
+	turns         []int
+	changedRowIDs []int64
+}
+
+func (o *memoryTextOutcome) fail(refs []string, err error) {
+	for _, ref := range refs {
+		o.failed = append(o.failed, map[string]any{"ref": ref, "detail": err.Error()})
+	}
+}
+
 // applyMemoryTextChanges writes the changes row by row. A row is written only
 // while every changed column still holds what the plugin read; otherwise its
 // changes are reported stale. The changed turns and world rules come back for
 // the vector refresh.
-func (s *Server) applyMemoryTextChanges(ctx context.Context, sid string, textStore store.MemoryTextStore, changes []memoryTextChange) (map[string]any, error) {
+func (s *Server) applyMemoryTextChanges(ctx context.Context, sid string, textStore store.MemoryTextStore, changes []memoryTextChange) (map[string]any, memoryTextChanged) {
 	byRow := map[memoryTextRowKey][]memoryTextChange{}
-	order := []memoryTextRowKey{}
+	idsByTable := map[string][]int64{}
 	stale := []string{}
 	for _, change := range changes {
 		table, id, _, _, ok := parseMemoryTextRef(change.Ref)
@@ -312,108 +420,144 @@ func (s *Server) applyMemoryTextChanges(ctx context.Context, sid string, textSto
 		}
 		key := memoryTextRowKey{table, id}
 		if _, seen := byRow[key]; !seen {
-			order = append(order, key)
+			idsByTable[table] = append(idsByTable[table], id)
 		}
 		byRow[key] = append(byRow[key], change)
 	}
-	rows, err := textStore.ListMemoryTextRows(ctx, sid)
-	if err != nil {
-		return nil, err
+	groups := []memoryTextGroup{}
+	for _, table := range store.MemoryTextTables {
+		groups = appendMemoryTextGroups(groups, table, idsByTable[table.Table])
 	}
-	current := map[memoryTextRowKey]store.MemoryTextRow{}
-	for _, row := range rows {
-		current[memoryTextRowKey{row.Table, row.ID}] = row
-	}
+	outcomes := make([]memoryTextOutcome, len(groups))
+	eachMemoryTextGroup(groups, func(index int, group memoryTextGroup) {
+		outcomes[index] = applyMemoryTextGroup(ctx, sid, textStore, group, byRow)
+	})
 	applied, failed := 0, []map[string]any{}
-	turns, worldRules := map[int]bool{}, map[int64]bool{}
-	for _, key := range order {
-		row, exists := current[key]
-		rowChanges := byRow[key]
-		if !exists {
-			for _, change := range rowChanges {
-				stale = append(stale, change.Ref)
-			}
-			continue
-		}
-		table, _ := store.MemoryTextTableByName(key.table)
-		before, after, done := map[string]string{}, map[string]string{}, []string{}
-		decoded := map[string]any{}
-		for _, change := range rowChanges {
-			_, _, column, path, _ := parseMemoryTextRef(change.Ref)
-			isJSON := false
-			for _, c := range table.Columns {
-				if c.Name == column {
-					isJSON = c.JSON
-				}
-			}
-			if !isJSON {
-				text, written := after[column]
-				if !written {
-					text = row.Values[column]
-				}
-				if path != "" || text != change.Before {
-					stale = append(stale, change.Ref)
-					continue
-				}
-				before[column], after[column] = row.Values[column], change.After
-				done = append(done, change.Ref)
-				continue
-			}
-			if decoded[column] == nil {
-				var value any
-				if err := json.Unmarshal([]byte(row.Values[column]), &value); err != nil {
-					stale = append(stale, change.Ref)
-					continue
-				}
-				decoded[column] = value
-			}
-			if path == "" || !setMemoryText(decoded[column], path, change.Before, change.After) {
-				stale = append(stale, change.Ref)
-				continue
-			}
-			before[column] = row.Values[column]
-			done = append(done, change.Ref)
-		}
-		for column, value := range decoded {
-			if _, changed := before[column]; changed {
-				after[column] = mustCompactJSON(value)
+	changed := memoryTextChanged{turns: map[int]bool{}, memoryTurns: map[int]bool{}, rows: map[string]map[int64]bool{}}
+	for index, outcome := range outcomes {
+		applied += outcome.applied
+		stale = append(stale, outcome.stale...)
+		failed = append(failed, outcome.failed...)
+		kind := groups[index].table.Kind
+		for _, turn := range outcome.turns {
+			switch kind {
+			case "source", "memories":
+				changed.turns[turn], changed.memoryTurns[turn] = true, true
+			case "evidence", "precise":
+				changed.turns[turn] = true
 			}
 		}
-		if len(after) == 0 {
-			continue
+		if changed.rows[kind] == nil {
+			changed.rows[kind] = map[int64]bool{}
 		}
-		if key.table == store.MemoryTextSourceTable {
-			if resultJSON, changed := after["derived_result_json"]; changed {
-				// Replay re-encodes the decoded result the same way, so this is
-				// the text its hash is checked against.
-				after["derived_result_hash"] = memoryAdmissionResultHashFromCanonicalJSON(
-					row.Extra["source_revision"], resultJSON, row.Extra["derived_admission_version"],
-					row.Extra["derived_extractor_version"], row.Extra["derived_index_version"])
-			}
-		}
-		written, err := textStore.UpdateMemoryTextRow(ctx, sid, key.table, key.id, before, after)
-		if err != nil || !written {
-			for _, ref := range done {
-				if err != nil {
-					failed = append(failed, map[string]any{"ref": ref, "detail": err.Error()})
-				} else {
-					stale = append(stale, ref)
-				}
-			}
-			continue
-		}
-		applied += len(done)
-		switch table.Kind {
-		case "source", "memories", "evidence", "precise":
-			turns[row.Turn] = true
-		case "world":
-			worldRules[key.id] = true
+		for _, id := range outcome.changedRowIDs {
+			changed.rows[kind][id] = true
 		}
 	}
 	return map[string]any{
 		"applied": applied, "stale": stale, "failed": failed,
-		"changed_turns": sortedIntKeys(turns), "changed_world_rules": sortedInt64Keys(worldRules),
-	}, nil
+		"changed_turns": sortedIntKeys(changed.turns), "changed_world_rules": sortedInt64Keys(changed.rows["world"]),
+	}, changed
+}
+
+// applyMemoryTextGroup reads the rows of one group as they are now, changes
+// their text and writes them back together.
+func applyMemoryTextGroup(ctx context.Context, sid string, textStore store.MemoryTextStore, group memoryTextGroup, byRow map[memoryTextRowKey][]memoryTextChange) memoryTextOutcome {
+	out := memoryTextOutcome{}
+	updates, updateRefs, updateTurns := []store.MemoryTextUpdate{}, [][]string{}, []int{}
+	found := map[int64]bool{}
+	readErr := textStore.VisitMemoryTextRows(ctx, sid, group.table, group.ids, func(row store.MemoryTextRow) {
+		found[row.ID] = true
+		update, refs, stale := changedMemoryTextRow(group.table, row, byRow[memoryTextRowKey{row.Table, row.ID}])
+		out.stale = append(out.stale, stale...)
+		if len(update.After) > 0 {
+			updates, updateRefs, updateTurns = append(updates, update), append(updateRefs, refs), append(updateTurns, row.Turn)
+		}
+	})
+	for _, id := range group.ids {
+		if found[id] {
+			continue
+		}
+		refs := []string{}
+		for _, change := range byRow[memoryTextRowKey{group.table.Table, id}] {
+			refs = append(refs, change.Ref)
+		}
+		if readErr != nil {
+			out.fail(refs, readErr)
+		} else {
+			out.stale = append(out.stale, refs...)
+		}
+	}
+	for i, result := range textStore.UpdateMemoryTextRows(ctx, sid, updates) {
+		switch {
+		case result.Err != nil:
+			out.fail(updateRefs[i], result.Err)
+		case !result.Written:
+			out.stale = append(out.stale, updateRefs[i]...)
+		default:
+			out.applied += len(updateRefs[i])
+			out.turns = append(out.turns, updateTurns[i])
+			out.changedRowIDs = append(out.changedRowIDs, updates[i].ID)
+		}
+	}
+	return out
+}
+
+// changedMemoryTextRow works out the write of one row: the update (After is
+// empty when nothing is left to write), the changes it covers, and those whose
+// text is no longer what the plugin read.
+func changedMemoryTextRow(table store.MemoryTextTable, row store.MemoryTextRow, rowChanges []memoryTextChange) (update store.MemoryTextUpdate, done, stale []string) {
+	before, after := map[string]string{}, map[string]string{}
+	decoded := map[string]any{}
+	for _, change := range rowChanges {
+		_, _, column, path, _ := parseMemoryTextRef(change.Ref)
+		isJSON := false
+		for _, c := range table.Columns {
+			if c.Name == column {
+				isJSON = c.JSON
+			}
+		}
+		if !isJSON {
+			text, written := after[column]
+			if !written {
+				text = row.Values[column]
+			}
+			if path != "" || text != change.Before {
+				stale = append(stale, change.Ref)
+				continue
+			}
+			before[column], after[column] = row.Values[column], change.After
+			done = append(done, change.Ref)
+			continue
+		}
+		if decoded[column] == nil {
+			var value any
+			if err := json.Unmarshal([]byte(row.Values[column]), &value); err != nil {
+				stale = append(stale, change.Ref)
+				continue
+			}
+			decoded[column] = value
+		}
+		if path == "" || !setMemoryText(decoded[column], path, change.Before, change.After) {
+			stale = append(stale, change.Ref)
+			continue
+		}
+		before[column] = row.Values[column]
+		done = append(done, change.Ref)
+	}
+	for column, value := range decoded {
+		if _, changed := before[column]; changed {
+			after[column] = mustCompactJSON(value)
+		}
+	}
+	if resultJSON, changed := after["derived_result_json"]; changed && table.Table == store.MemoryTextSourceTable {
+		// Replay re-encodes the decoded result the same way, so this is the
+		// text its hash is checked against.
+		after["derived_result_hash"] = memoryAdmissionResultHashFromCanonicalJSON(
+			row.Extra["source_revision"], resultJSON, row.Extra["derived_admission_version"],
+			row.Extra["derived_extractor_version"], row.Extra["derived_index_version"])
+	}
+	return store.MemoryTextUpdate{Table: row.Table, ID: row.ID, Before: before, After: after}, done, stale
 }
 
 func sortedIntKeys(values map[int]bool) []int {
@@ -522,14 +666,13 @@ func (s *Server) applyMemoryTextRenames(ctx context.Context, sid string, renames
 	return results
 }
 
-// refreshMemoryTextVectors removes the vectors of what changed and starts a
-// reindex, which embeds exactly the rows left without one: each changed turn
-// is replayed from its stored result, each changed world rule embedded.
-func (s *Server) refreshMemoryTextVectors(ctx context.Context, sid string, result map[string]any) map[string]any {
-	turns, _ := result["changed_turns"].([]int)
-	rules, _ := result["changed_world_rules"].([]int64)
-	out := map[string]any{"status": "skipped", "turns": len(turns), "world_rules": len(rules)}
-	if len(turns) == 0 && len(rules) == 0 {
+// refreshMemoryTextVectors removes the vectors of the text that changed and
+// starts a reindex: each changed turn is replayed from its stored result,
+// which embeds only what is missing or different, and each changed world rule
+// is embedded.
+func (s *Server) refreshMemoryTextVectors(ctx context.Context, sid string, changed memoryTextChanged) map[string]any {
+	out := map[string]any{"status": "skipped", "turns": len(changed.turns), "world_rules": len(changed.rows["world"])}
+	if len(changed.turns) == 0 && len(changed.rows["world"]) == 0 {
 		out["reason"] = "nothing_embedded_changed"
 		return out
 	}
@@ -545,48 +688,32 @@ func (s *Server) refreshMemoryTextVectors(ctx context.Context, sid string, resul
 		out["reason"] = "embedder_not_configured"
 		return out
 	}
-	turnSet := map[int]bool{}
-	for _, turn := range turns {
-		turnSet[turn] = true
-	}
 	ids := []string{}
-	if memories, err := s.Store.ListMemories(ctx, sid, 0, 0); err == nil {
-		for _, mem := range memories {
-			if turnSet[mem.TurnIndex] {
-				ids = append(ids, memoryVectorDocumentID(sid, mem), rollbackVectorDocumentAlias("memory", sid, mem.ID), rollbackVectorDocumentLegacyAlias("memory", mem.ID))
+	if len(changed.memoryTurns) > 0 {
+		if memories, err := s.Store.ListMemories(store.WithRowOutline(ctx), sid, 0, 0); err == nil {
+			for _, mem := range memories {
+				if changed.memoryTurns[mem.TurnIndex] {
+					ids = append(ids, memoryVectorDocumentID(sid, mem), rollbackVectorDocumentAlias("memory", sid, mem.ID), rollbackVectorDocumentLegacyAlias("memory", mem.ID))
+				}
 			}
 		}
 	}
-	if evidence, err := s.Store.ListEvidence(ctx, sid); err == nil {
-		for _, item := range evidence {
-			turn := item.TurnAnchor
-			if turn == 0 {
-				turn = item.SourceTurnEnd
-			}
-			if turn == 0 {
-				turn = item.SourceTurnStart
-			}
-			if turnSet[turn] {
-				ids = append(ids, derivedArtifactVectorDocumentID("evidence", sid, item.ID), rollbackVectorDocumentAlias("evidence", sid, item.ID), rollbackVectorDocumentLegacyAlias("evidence", item.ID))
-			}
+	for _, kind := range []struct{ rows, document string }{{"evidence", "evidence"}, {"world", "world_rule"}} {
+		for id := range changed.rows[kind.rows] {
+			ids = append(ids, derivedArtifactVectorDocumentID(kind.document, sid, id), rollbackVectorDocumentAlias(kind.document, sid, id), rollbackVectorDocumentLegacyAlias(kind.document, id))
 		}
 	}
-	if reader, ok := s.Store.(store.GeneralVectorPreciseMemoryReader); ok {
+	if reader, ok := s.Store.(store.GeneralVectorPreciseMemoryReader); ok && len(changed.rows["precise"]) > 0 {
 		if units, err := reader.ListGeneralVectorPreciseMemoryUnits(ctx, sid); err == nil {
 			for _, unit := range units {
-				if turnSet[unit.SourceTurnEnd] && strings.TrimSpace(unit.UnitID) != "" {
+				if changed.rows["precise"][unit.ID] && strings.TrimSpace(unit.UnitID) != "" {
 					ids = append(ids, "precise_memory:"+sid+":"+strings.TrimSpace(unit.UnitID))
 				}
 			}
 		}
 	}
-	for _, id := range rules {
-		ids = append(ids, derivedArtifactVectorDocumentID("world_rule", sid, id), rollbackVectorDocumentAlias("world_rule", sid, id), rollbackVectorDocumentLegacyAlias("world_rule", id))
-	}
-	kept := []string{}
-	for _, id := range uniqueNonEmptyStrings(ids) {
-		kept = append(kept, id)
-	}
+	kept := uniqueNonEmptyStrings(ids)
+	turns := sortedIntKeys(changed.turns)
 	if err := deleter.DeleteDocuments(ctx, kept); err != nil {
 		out["status"], out["reason"], out["detail"] = "failed", "vector_delete_failed", err.Error()
 		return out
@@ -595,7 +722,7 @@ func (s *Server) refreshMemoryTextVectors(ctx context.Context, sid string, resul
 		s.AdminJobs = newAdminJobManager()
 	}
 	job := s.AdminJobs.start("reindex", sid, request, s.withdrawVectorWorkOnCancel(func(jobCtx context.Context, progress adminJobProgressFunc) (map[string]any, error) {
-		return s.runAdminReindexJob(jobCtx, sid, request, progress)
+		return s.runAdminReindexJob(withReplayTurns(jobCtx, turns), sid, request, progress)
 	}))
 	out["status"], out["vectors_removed"], out["job_id"] = "queued", len(kept), job["job_id"]
 	return out

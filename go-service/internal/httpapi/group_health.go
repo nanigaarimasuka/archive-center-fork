@@ -405,7 +405,7 @@ func (s *Server) handleLongSessionHealth(w http.ResponseWriter, r *http.Request)
 	arcStale := false
 	sagaPresent := false
 	if s.Store != nil {
-		if logs, err := s.Store.ListChatLogs(r.Context(), sid, 0, 0); err == nil {
+		if logs, err := s.Store.ListChatLogs(store.WithRowOutline(r.Context()), sid, 0, 0); err == nil {
 			totalTurns = len(logs)
 			for _, log := range logs {
 				if log.TurnIndex > latestTurn {

@@ -712,7 +712,7 @@ func (s *Server) beginCompleteTurnSourceAcceptance(ctx context.Context, req dto.
 	ledger.loadDurableStateLocked(ctx, s.Store, sid)
 	latestCanonicalTurn := 0
 	if s.Store != nil {
-		if logs, err := s.Store.ListChatLogs(ctx, sid, 0, 0); err == nil {
+		if logs, err := s.Store.ListChatLogs(store.WithRowOutline(ctx), sid, 0, 0); err == nil {
 			for _, log := range logs {
 				if log.ChatSessionID == sid && log.TurnIndex > latestCanonicalTurn {
 					latestCanonicalTurn = log.TurnIndex
@@ -1120,7 +1120,7 @@ func (l *completeTurnSourceAcceptanceLedger) loadDurableStateLocked(ctx context.
 		}
 	}
 	if lister, ok := st.(store.ActiveSourceRevisionLister); ok {
-		if sources, err := lister.ListActiveSourceRevisions(ctx, sid, 0, 0); err == nil {
+		if sources, err := lister.ListActiveSourceRevisions(store.WithRowOutline(ctx), sid, 0, 0); err == nil {
 			for _, source := range sources {
 				if source.TurnIndex <= 0 || strings.TrimSpace(source.SourceRevision) == "" {
 					continue

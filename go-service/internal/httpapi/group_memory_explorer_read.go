@@ -133,8 +133,11 @@ func (s *Server) handleExplorerChatLogs(w http.ResponseWriter, r *http.Request) 
 
 	historyScope := explorerHistoryScope(r.Context(), s.Store, sid, fromTurn, toTurn)
 	var logs []store.ChatLog
+	listLogs := func(ctx context.Context) ([]store.ChatLog, error) {
+		return listPrepareTurnHistoryChatLogs(ctx, s.Store, historyScope.Segments)
+	}
 	if s.Store != nil {
-		result, err := listPrepareTurnHistoryChatLogs(r.Context(), s.Store, historyScope.Segments)
+		result, err := listLogs(store.WithRowOutline(r.Context()))
 		if err != nil && !errors.Is(err, store.ErrNotEnabled) {
 			writeInternalError(w, err.Error())
 			return
@@ -162,12 +165,14 @@ func (s *Server) handleExplorerChatLogs(w http.ResponseWriter, r *http.Request) 
 		user          map[string]any
 		assistant     map[string]any
 		otherRows     []any
+		logs          []store.ChatLog
 		rawRowCount   int
 		duplicateRows int
 	}
 
 	turns := make([]*chatTurn, 0, len(logs))
 	turnByKey := make(map[chatTurnKey]*chatTurn, len(logs))
+	rowByID := make(map[int64]map[string]any, len(logs))
 	for _, l := range logs {
 		key := chatTurnKey{chatSessionID: l.ChatSessionID, turnIndex: l.TurnIndex}
 		turn := turnByKey[key]
@@ -182,6 +187,7 @@ func (s *Server) handleExplorerChatLogs(w http.ResponseWriter, r *http.Request) 
 			turnByKey[key] = turn
 			turns = append(turns, turn)
 		}
+		turn.logs = append(turn.logs, l)
 		turn.rawRowCount++
 		if l.ID > turn.id {
 			turn.id = l.ID
@@ -191,10 +197,9 @@ func (s *Server) handleExplorerChatLogs(w http.ResponseWriter, r *http.Request) 
 		row := map[string]any{
 			"id":         l.ID,
 			"role":       l.Role,
-			"content":    l.Content,
-			"preview":    pythonTextPreview(l.Content, 120),
 			"created_at": formatKSTTime(l.CreatedAt),
 		}
+		rowByID[l.ID] = row
 		switch strings.ToLower(strings.TrimSpace(l.Role)) {
 		case "user":
 			if turn.user == nil {
@@ -252,6 +257,19 @@ func (s *Server) handleExplorerChatLogs(w http.ResponseWriter, r *http.Request) 
 		end = len(allItems)
 	}
 	items := allItems[start:end]
+	pageLogs := []store.ChatLog{}
+	for _, turn := range turns[start:end] {
+		pageLogs = append(pageLogs, turn.logs...)
+	}
+	pageLogs, err := loadPageRows(r.Context(), pageLogs, func(l store.ChatLog) int64 { return l.ID }, listLogs)
+	if err != nil {
+		writeInternalError(w, err.Error())
+		return
+	}
+	for _, l := range pageLogs {
+		rowByID[l.ID]["content"] = l.Content
+		rowByID[l.ID]["preview"] = pythonTextPreview(l.Content, 120)
+	}
 
 	total := len(allItems)
 	hasMore := offset+len(items) < total
@@ -271,11 +289,15 @@ func (s *Server) handleExplorerChatLogs(w http.ResponseWriter, r *http.Request) 
 }
 
 func pythonTextPreview(value string, limit int) string {
-	runes := []rune(value)
-	if len(runes) <= limit {
-		return value
+	// Counts characters only up to the limit; most texts are far longer.
+	count := 0
+	for at := range value {
+		if count == limit {
+			return value[:at] + "..."
+		}
+		count++
 	}
-	return string(runes[:limit]) + "..."
+	return value
 }
 
 func (s *Server) handleExplorerMemories(w http.ResponseWriter, r *http.Request) {
@@ -296,13 +318,21 @@ func (s *Server) handleExplorerMemories(w http.ResponseWriter, r *http.Request) 
 	total := 0
 
 	if s.Store != nil {
-		memories, err := listExplorerHistoryMemories(r.Context(), s.Store, historyScope.Segments)
+		listMemories := func(ctx context.Context) ([]store.Memory, error) {
+			return listExplorerHistoryMemories(ctx, s.Store, historyScope.Segments)
+		}
+		importedOnly := r.URL.Query().Get("source") == "hypamemory"
+		listCtx := r.Context()
+		if !importedOnly {
+			listCtx = store.WithRowOutline(listCtx)
+		}
+		memories, err := listMemories(listCtx)
 		if err != nil && !errors.Is(err, store.ErrNotEnabled) {
 			writeInternalError(w, err.Error())
 			return
 		}
 		if err == nil {
-			if r.URL.Query().Get("source") == "hypamemory" {
+			if importedOnly {
 				imported := make([]store.Memory, 0, len(memories))
 				for _, memory := range memories {
 					var summary map[string]any
@@ -331,7 +361,15 @@ func (s *Server) handleExplorerMemories(w http.ResponseWriter, r *http.Request) 
 			if end > len(memories) {
 				end = len(memories)
 			}
-			for _, m := range memories[start:end] {
+			page := memories[start:end]
+			if !importedOnly {
+				page, err = loadPageRows(r.Context(), page, func(m store.Memory) int64 { return m.ID }, listMemories)
+				if err != nil {
+					writeInternalError(w, err.Error())
+					return
+				}
+			}
+			for _, m := range page {
 				var summary map[string]any
 				_ = json.Unmarshal([]byte(m.SummaryJSON), &summary)
 				importSource := mapFromAny(summary["hypamemory_import"])
@@ -396,7 +434,10 @@ func (s *Server) handleExplorerDirectEvidence(w http.ResponseWriter, r *http.Req
 	auditRows := []store.AuditLog{}
 
 	if s.Store != nil {
-		evidence, err := listExplorerHistoryEvidence(r.Context(), s.Store, historyScope.Segments)
+		listEvidence := func(ctx context.Context) ([]store.DirectEvidence, error) {
+			return listExplorerHistoryEvidence(ctx, s.Store, historyScope.Segments)
+		}
+		evidence, err := listEvidence(store.WithRowOutline(r.Context()))
 		if err != nil && !errors.Is(err, store.ErrNotEnabled) {
 			writeInternalError(w, err.Error())
 			return
@@ -411,7 +452,7 @@ func (s *Server) handleExplorerDirectEvidence(w http.ResponseWriter, r *http.Req
 			total = len(evidence)
 
 			if sid != "" {
-				logs, logErr := listPrepareTurnHistoryChatLogs(r.Context(), s.Store, historyScope.Segments)
+				logs, logErr := listPrepareTurnHistoryChatLogs(store.WithRowOutline(r.Context()), s.Store, historyScope.Segments)
 				if logErr == nil {
 					for _, l := range logs {
 						if l.TurnIndex > latestTurnIndex {
@@ -428,7 +469,11 @@ func (s *Server) handleExplorerDirectEvidence(w http.ResponseWriter, r *http.Req
 			if end > len(evidence) {
 				end = len(evidence)
 			}
-			page := evidence[start:end]
+			page, err := loadPageRows(r.Context(), evidence[start:end], func(e store.DirectEvidence) int64 { return e.ID }, listEvidence)
+			if err != nil {
+				writeInternalError(w, err.Error())
+				return
+			}
 			for _, e := range page {
 				bucket := directEvidenceArchiveBucket(
 					normalizeDirectEvidenceArchiveState(e.ArchiveState),
@@ -441,7 +486,7 @@ func (s *Server) handleExplorerDirectEvidence(w http.ResponseWriter, r *http.Req
 		}
 
 		if sid != "" {
-			audits, auditErr := s.Store.ListAuditLogs(r.Context(), sid, "", 0)
+			audits, auditErr := s.Store.ListAuditLogs(store.WithAuditDetailsOf(r.Context(), directEvidenceCostEvents...), sid, "", 0)
 			if auditErr != nil && !errors.Is(auditErr, store.ErrNotEnabled) {
 				writeInternalError(w, auditErr.Error())
 				return
@@ -512,6 +557,10 @@ func directEvidenceStateCounts(counts map[string]int) map[string]any {
 	return out
 }
 
+// directEvidenceCostEvents are the audit events whose details
+// directEvidenceCostMeasurement reads; of the others it only counts the rows.
+var directEvidenceCostEvents = []string{"critic_ingest_trace", "direct_evidence_review", "direct_evidence_revalidate"}
+
 func directEvidenceCostMeasurement(stateCounts map[string]int, auditRows []store.AuditLog) map[string]any {
 	measurement := map[string]any{
 		"policy_version":    "lc1a.v1",
@@ -552,6 +601,10 @@ func directEvidenceCostMeasurement(stateCounts map[string]int, auditRows []store
 	for _, row := range auditRows {
 		switch row.EventType {
 		case "critic_ingest_trace":
+			// Most traces are of other surfaces and long; skip them unparsed.
+			if !strings.Contains(row.DetailsJSON, "direct_evidence") {
+				continue
+			}
 			details := parseJSONMap(row.DetailsJSON)
 			if strings.TrimSpace(stringFromAny(details["surface"])) != "direct_evidence" {
 				continue

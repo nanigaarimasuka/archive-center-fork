@@ -1143,6 +1143,7 @@ func TestMariaDBCoalescesOnlyUnleasedInactiveSameRevisionDocumentDeletes(t *test
 	m := &mariadbStore{db: db}
 	now := time.Date(2026, 8, 26, 3, 0, 0, 0, time.UTC)
 
+	mock.ExpectQuery(`(?s)SELECT MIN\(id\).*operation = 'delete'`).WithArgs("session").WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(1))
 	mock.ExpectBegin()
 	mock.ExpectQuery(`(?s)SELECT o.id.*o.chat_session_id = \?.*o.operation = 'delete'.*o.required_source_state = 'inactive'.*s.lifecycle_state <> 'active'.*NOT EXISTS \(.*active_lease.source_revision = o.source_revision.*active_lease.document_id = o.document_id.*active_lease.lease_until > \?.*SELECT MIN\(keep.id\).*keep.source_revision = o.source_revision.*keep.document_id = o.document_id.*LIMIT \?.*FOR UPDATE`).
 		WithArgs("session", int64(0), now, now, now, now, now, now, memoryVectorDeleteCoalesceBatchSize).
@@ -1178,9 +1179,10 @@ func TestMariaDBDeleteCoalescingAdvancesOnlyCommittedCursor(t *testing.T) {
 		lastID = int64(i*2 + 10)
 		rows.AddRow(lastID)
 	}
+	mock.ExpectQuery(`SELECT MIN\(id\)`).WithArgs("session").WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(10))
 	mock.ExpectBegin()
 	mock.ExpectQuery(`(?s)SELECT o.id.*o.id > \?`).
-		WithArgs("session", int64(0), now, now, now, now, now, now, memoryVectorDeleteCoalesceBatchSize).
+		WithArgs("session", int64(9), now, now, now, now, now, now, memoryVectorDeleteCoalesceBatchSize).
 		WillReturnRows(rows)
 	mock.ExpectExec("UPDATE memory_vector_outbox").WillReturnResult(sqlmock.NewResult(0, memoryVectorDeleteCoalesceBatchSize))
 	mock.ExpectCommit()
@@ -1206,6 +1208,7 @@ func TestMariaDBDeleteCoalescingReportsInterruptedRows(t *testing.T) {
 	defer db.Close()
 	st := &mariadbStore{db: db}
 	failure := errors.New("query interrupted during duplicate scan")
+	mock.ExpectQuery(`SELECT MIN\(id\)`).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(7))
 	mock.ExpectBegin()
 	mock.ExpectQuery("SELECT o.id").WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(7).RowError(0, failure))
 	mock.ExpectRollback()

@@ -94,6 +94,27 @@ func finalizeCanonicalStateWriteCost(cost *canonicalStateWriteCostMeasurement) {
 	}
 }
 
+// normalizeExtractionTurnSummary puts the usable turn summary back into the
+// extraction and returns it, with whether it had to be rebuilt from content.
+func normalizeExtractionTurnSummary(extraction map[string]any, content string) (summary string, rebuilt bool) {
+	rawTurnSummary := extraction["turn_summary"]
+	summary = normalizeCriticTurnSummary(rawTurnSummary)
+	if original, ok := mapFromAny(extraction["hypamemory_import"])["original_text"].(string); ok {
+		// Host-imported text is source material, not a Critic JSON response.
+		summary = original
+		extraction["turn_summary"] = original
+	} else if summary == "" && (isStructuredCriticTurnSummaryValue(rawTurnSummary) || looksLikeStructuredCriticPayloadText(extractionStringFromAny(rawTurnSummary))) {
+		if fallback := strings.Join(strings.Fields(content), " "); fallback != "" {
+			summary = fallback
+			extraction["turn_summary"] = fallback
+			rebuilt = true
+		}
+	} else {
+		extraction["turn_summary"] = summary
+	}
+	return summary, rebuilt
+}
+
 func (s *Server) saveCriticExtractionArtifacts(ctx context.Context, sid string, turnIndex int, extraction map[string]any, content string, embCfg completeTurnEmbeddingConfig, now time.Time, existingEvidenceArg ...[]store.DirectEvidence) artifactSaveResult {
 	result := artifactSaveResult{EmbeddingStatus: "not_requested", VectorStatus: "not_requested"}
 	extraction = s.captureSourceStoryClock(ctx, sid, turnIndex, extraction, content)
@@ -116,34 +137,15 @@ func (s *Server) saveCriticExtractionArtifacts(ctx context.Context, sid string, 
 		result.addSkipReason("user_interaction_profile", "explicit_host_ooc_observation_required", nil)
 	}
 	cost := &canonicalStateWriteCostMeasurement{}
-	var existingCanonicalLayers []store.CanonicalStateLayer
-	if s.Store != nil {
-		existingCanonicalLayers, _ = s.Store.ListCanonicalStateLayers(ctx, sid, "")
-	}
 	existingEvidence := []store.DirectEvidence{}
 	if len(existingEvidenceArg) > 0 {
 		existingEvidence = existingEvidenceArg[0]
 	} else if s.Store != nil {
 		existingEvidence, _ = s.Store.ListEvidence(ctx, sid)
 	}
-	existingKGTriples := []store.KGTriple{}
-	if s.Store != nil {
-		existingKGTriples, _ = s.Store.ListKGTriples(ctx, sid)
-	}
-	rawTurnSummary := extraction["turn_summary"]
-	summary := normalizeCriticTurnSummary(rawTurnSummary)
-	if original, ok := mapFromAny(extraction["hypamemory_import"])["original_text"].(string); ok {
-		// Host-imported text is source material, not a Critic JSON response.
-		summary = original
-		extraction["turn_summary"] = original
-	} else if summary == "" && (isStructuredCriticTurnSummaryValue(rawTurnSummary) || looksLikeStructuredCriticPayloadText(extractionStringFromAny(rawTurnSummary))) {
-		if fallback := strings.Join(strings.Fields(content), " "); fallback != "" {
-			summary = fallback
-			extraction["turn_summary"] = fallback
-			result.Warnings = append(result.Warnings, "turn_summary_rebuilt_from_grounded_turn_text")
-		}
-	} else {
-		extraction["turn_summary"] = summary
+	summary, rebuilt := normalizeExtractionTurnSummary(extraction, content)
+	if rebuilt {
+		result.Warnings = append(result.Warnings, "turn_summary_rebuilt_from_grounded_turn_text")
 	}
 	languageContext := completeTurnLanguageContextFromExtraction(extraction)
 	extraction = applyLanguageMemoryWriteContract(extraction, languageContext)
@@ -170,7 +172,7 @@ func (s *Server) saveCriticExtractionArtifacts(ctx context.Context, sid string, 
 		})
 	} else if embCfg.hasConfig() && searchText != "" && !usesVoyageContextualizedEmbedding(embCfg) {
 		embeddingStartedAt := time.Now()
-		emb, model, err := callEmbedding(ctx, embCfg, searchText)
+		emb, model, err := embedMemoryText(ctx, embCfg, searchText)
 		result.addTiming("embedding", embeddingStartedAt)
 		if err != nil {
 			result.EmbeddingStatus = "error: " + err.Error()
@@ -207,6 +209,16 @@ func (s *Server) saveCriticExtractionArtifacts(ctx context.Context, sid string, 
 			return result
 		}
 		s.savePostAdmissionPreciseMemoryProjections(ctx, sid, admittedPreciseUnits, now, &result)
+	}
+	// Only the writes below need these whole-session lists; a vector replay has
+	// already returned, and the admission above changes neither table.
+	var existingCanonicalLayers []store.CanonicalStateLayer
+	if s.Store != nil {
+		existingCanonicalLayers, _ = s.Store.ListCanonicalStateLayers(ctx, sid, "")
+	}
+	existingKGTriples := []store.KGTriple{}
+	if s.Store != nil {
+		existingKGTriples, _ = s.Store.ListKGTriples(ctx, sid)
 	}
 	if !admissionHandled {
 		if summary != "" {
@@ -281,7 +293,7 @@ func (s *Server) saveCriticExtractionArtifacts(ctx context.Context, sid string, 
 				CreatedAt:            now,
 			}
 			baseImportance := clampFloat(extractionFloatFromAny(extraction["importance_score"], 3), 1, 10) / 10.0
-			result.ConflictResolutions = append(result.ConflictResolutions, resolveCanonicalConflict(*ev, existingEvidence)...)
+			result.addConflictReport(ctx, *ev, existingEvidence)
 			result.RetentionDecisions = append(result.RetentionDecisions, applyRetentionPolicy(ev, baseImportance, existingEvidence))
 			result.trySave("SaveEvidence", func() error {
 				return s.Store.SaveEvidence(ctx, ev)
@@ -389,7 +401,7 @@ func (s *Server) memoryForTurnAlreadyExists(ctx context.Context, sid string, tur
 		// session inventory and retain only the exact external-import turn below.
 		fromTurn, toTurn = 0, 0
 	}
-	memories, err := s.Store.ListMemories(ctx, sid, fromTurn, toTurn)
+	memories, err := s.Store.ListMemories(store.WithoutEmbeddings(ctx), sid, fromTurn, toTurn)
 	if err != nil {
 		if result != nil {
 			result.Warnings = append(result.Warnings, "memory_duplicate_turn_check_failed")

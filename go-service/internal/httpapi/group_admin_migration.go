@@ -90,27 +90,29 @@ func (s *Server) handleAdminSessionMigrate(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Server) buildSessionMigrationReport(ctx context.Context, sourceSID, targetSID string) (map[string]any, error) {
-	sourceLogs, err := s.Store.ListChatLogs(ctx, sourceSID, 0, 0)
+	// The report counts these rows and compares their turns, hashes and marks.
+	outline := store.WithRowOutline(ctx)
+	sourceLogs, err := s.Store.ListChatLogs(outline, sourceSID, 0, 0)
 	if err != nil {
 		return nil, err
 	}
-	targetLogs, err := s.Store.ListChatLogs(ctx, targetSID, 0, 0)
+	targetLogs, err := s.Store.ListChatLogs(outline, targetSID, 0, 0)
 	if err != nil {
 		return nil, err
 	}
-	sourceEvidence, err := s.Store.ListEvidence(ctx, sourceSID)
+	sourceEvidence, err := s.Store.ListEvidence(outline, sourceSID)
 	if err != nil {
 		return nil, err
 	}
-	targetEvidence, err := s.Store.ListEvidence(ctx, targetSID)
+	targetEvidence, err := s.Store.ListEvidence(outline, targetSID)
 	if err != nil {
 		return nil, err
 	}
-	sourceMemories, err := s.Store.ListMemories(ctx, sourceSID, 0, 0)
+	sourceMemories, err := s.Store.ListMemories(outline, sourceSID, 0, 0)
 	if err != nil {
 		return nil, err
 	}
-	targetMemories, err := s.Store.ListMemories(ctx, targetSID, 0, 0)
+	targetMemories, err := s.Store.ListMemories(outline, targetSID, 0, 0)
 	if err != nil {
 		return nil, err
 	}

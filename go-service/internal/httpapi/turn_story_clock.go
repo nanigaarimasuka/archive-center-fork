@@ -48,7 +48,7 @@ func (s *Server) captureSourceStoryClock(ctx context.Context, sid string, turnIn
 		out["temporal_context"] = temporal
 		return out
 	}
-	if memories, err := s.Store.ListMemories(ctx, sid, turnIndex, turnIndex); err == nil {
+	if memories, err := s.Store.ListMemories(store.WithoutEmbeddings(ctx), sid, turnIndex, turnIndex); err == nil {
 		for _, memory := range memories {
 			if memory.ChatSessionID == sid && memory.TurnIndex == turnIndex && memory.ID > 0 {
 				stored := storyClockJSONMap(mapFromAny(parseJSONMap(memory.SummaryJSON)["temporal_context"]))

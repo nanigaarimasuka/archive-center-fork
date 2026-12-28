@@ -75,7 +75,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	chatLogFallbackBlockedReason := "chat_logs_have_no_public_memory_projection"
 
 	if chatSessionID != "" && s.Store != nil {
-		memories, err := s.Store.ListMemories(r.Context(), chatSessionID, 0, 0)
+		memories, err := s.Store.ListMemories(store.WithEmbeddingMark(r.Context()), chatSessionID, 0, 0)
 		if err != nil && !errors.Is(err, store.ErrNotEnabled) {
 			writeInternalError(w, err.Error())
 			return
@@ -252,6 +252,9 @@ func storyCardTitle(cardType string, parsed map[string]any, item map[string]any)
 type scoredSearchItem struct {
 	item       map[string]any
 	finalScore float64
+	turnIndex  int
+	// build makes item. Every memory is scored, only the best ones are shown.
+	build func() map[string]any
 }
 
 const (
@@ -446,20 +449,16 @@ func scoredSearchMemoryItems(memories []store.Memory, query string, topK int, em
 	terms := searchTerms(query)
 	hyTerms := hybridSignalTerms(terms)
 	currentModel := embeddingIdentity.Model
-	publicMemories := make([]store.Memory, 0, len(memories))
-	for _, item := range memories {
-		if projected, ok := publicMemoryFromCanonical(item); ok {
-			publicMemories = append(publicMemories, projected)
-		}
-	}
+	publicMemories, _ := projectPrepareTurnGeneralMemories(memories)
 	latestTurn := 0
 	for _, m := range publicMemories {
 		if m.TurnIndex > latestTurn {
 			latestTurn = m.TurnIndex
 		}
 	}
-	scored := make([]scoredSearchItem, 0, len(publicMemories))
-	for _, m := range publicMemories {
+	scored := make([]scoredSearchItem, len(publicMemories))
+	prepareTurnParallelFor(len(publicMemories), func(index int) {
+		m := publicMemories[index]
 		embeddingStatus := classifyMemoryEmbeddingStatus(m, currentModel)
 		text := memorySearchText(m)
 		parsed := parseJSONMap(m.SummaryJSON)
@@ -472,69 +471,77 @@ func scoredSearchMemoryItems(memories []store.Memory, query string, topK int, em
 		semanticRank := roundSearchScore(similarity)
 		hybridBaselineScore := roundSearchScore(semanticRank + keywordScore + softBias.total)
 		finalScore := roundSearchScore(similarity*0.55 + importance*0.30 + recency*0.15 + keywordScore + softBias.total)
-		item := map[string]any{
-			"id":                             m.ID,
-			"chat_session_id":                m.ChatSessionID,
-			"turn_index":                     m.TurnIndex,
-			"summary_json":                   m.SummaryJSON,
-			"summary_preview":                memorySummaryPreview(m.SummaryJSON),
-			"importance":                     m.Importance,
-			"source":                         "memory",
-			"similarity_score":               roundSearchScore(similarity),
-			"importance_score":               roundSearchScore(importance),
-			"recency_score":                  roundSearchScore(recency),
-			"final_score":                    finalScore,
-			"semantic_rank_score":            semanticRank,
-			"keyword_overlap_score":          keywordScore,
-			"hybrid_baseline_score":          hybridBaselineScore,
-			"keyword_overlap_terms":          keywordTerms,
-			"hybrid_baseline_policy_version": hybridKeywordPolicyVersion,
-			"speaker_bias_score":             softBias.speakerScore,
-			"location_bias_score":            softBias.locationScore,
-			"storyline_bias_score":           softBias.storylineScore,
-			"soft_bias_score":                softBias.total,
-			"soft_bias_policy_version":       hybridSoftBiasPolicyVersion,
-			"speaker_bias_terms":             softBias.speakerTerms,
-			"location_bias_terms":            softBias.locationTerms,
-			"storyline_bias_terms":           softBias.storylineTerms,
-			"score_breakdown": map[string]any{
-				"similarity": roundSearchScore(similarity),
-				"importance": roundSearchScore(importance),
-				"recency":    roundSearchScore(recency),
-				"hybrid": map[string]any{
-					"semantic_rank_score":            semanticRank,
-					"keyword_overlap_score":          keywordScore,
-					"soft_bias_score":                softBias.total,
-					"hybrid_baseline_score":          hybridBaselineScore,
-					"hybrid_baseline_policy_version": hybridKeywordPolicyVersion,
-					"soft_bias_policy_version":       hybridSoftBiasPolicyVersion,
+		build := func() map[string]any {
+			item := map[string]any{
+				"id":                             m.ID,
+				"chat_session_id":                m.ChatSessionID,
+				"turn_index":                     m.TurnIndex,
+				"summary_json":                   m.SummaryJSON,
+				"summary_preview":                memorySummaryPreview(m.SummaryJSON),
+				"importance":                     m.Importance,
+				"source":                         "memory",
+				"similarity_score":               roundSearchScore(similarity),
+				"importance_score":               roundSearchScore(importance),
+				"recency_score":                  roundSearchScore(recency),
+				"final_score":                    finalScore,
+				"semantic_rank_score":            semanticRank,
+				"keyword_overlap_score":          keywordScore,
+				"hybrid_baseline_score":          hybridBaselineScore,
+				"keyword_overlap_terms":          keywordTerms,
+				"hybrid_baseline_policy_version": hybridKeywordPolicyVersion,
+				"speaker_bias_score":             softBias.speakerScore,
+				"location_bias_score":            softBias.locationScore,
+				"storyline_bias_score":           softBias.storylineScore,
+				"soft_bias_score":                softBias.total,
+				"soft_bias_policy_version":       hybridSoftBiasPolicyVersion,
+				"speaker_bias_terms":             softBias.speakerTerms,
+				"location_bias_terms":            softBias.locationTerms,
+				"storyline_bias_terms":           softBias.storylineTerms,
+				"score_breakdown": map[string]any{
+					"similarity": roundSearchScore(similarity),
+					"importance": roundSearchScore(importance),
+					"recency":    roundSearchScore(recency),
+					"hybrid": map[string]any{
+						"semantic_rank_score":            semanticRank,
+						"keyword_overlap_score":          keywordScore,
+						"soft_bias_score":                softBias.total,
+						"hybrid_baseline_score":          hybridBaselineScore,
+						"hybrid_baseline_policy_version": hybridKeywordPolicyVersion,
+						"soft_bias_policy_version":       hybridSoftBiasPolicyVersion,
+					},
+					"weights": map[string]float64{"similarity": 0.55, "importance": 0.30, "recency": 0.15},
 				},
-				"weights": map[string]float64{"similarity": 0.55, "importance": 0.30, "recency": 0.15},
-			},
-			"embedding_provenance": map[string]any{
-				"policy_version":       "em1c.v1",
-				"embedding_model":      m.EmbeddingModel,
-				"current_model":        currentModel,
-				"current_model_source": embeddingIdentity.Source,
-				"has_embedding":        strings.TrimSpace(m.Embedding) != "",
-				"status":               embeddingStatus,
-				"needs_reembed":        memoryEmbeddingNeedsReembed(embeddingStatus),
-				"retrieval_fallback":   memoryEmbeddingRetrievalFallback(embeddingStatus),
-				"truth_authority":      "store_canonical",
-				"vector_role":          "accelerator_only",
-			},
+				"embedding_provenance": map[string]any{
+					"policy_version":       "em1c.v1",
+					"embedding_model":      m.EmbeddingModel,
+					"current_model":        currentModel,
+					"current_model_source": embeddingIdentity.Source,
+					"has_embedding":        strings.TrimSpace(m.Embedding) != "",
+					"status":               embeddingStatus,
+					"needs_reembed":        memoryEmbeddingNeedsReembed(embeddingStatus),
+					"retrieval_fallback":   memoryEmbeddingRetrievalFallback(embeddingStatus),
+					"truth_authority":      "store_canonical",
+					"vector_role":          "accelerator_only",
+				},
+			}
+			if !m.CreatedAt.IsZero() {
+				item["created_at"] = m.CreatedAt.Format(time.RFC3339Nano)
+			}
+			return item
 		}
-		if !m.CreatedAt.IsZero() {
-			item["created_at"] = m.CreatedAt.Format(time.RFC3339Nano)
-		}
-		scored = append(scored, scoredSearchItem{item: item, finalScore: finalScore})
-	}
+		scored[index] = scoredSearchItem{build: build, finalScore: finalScore, turnIndex: m.TurnIndex}
+	})
 	sort.SliceStable(scored, func(i, j int) bool {
 		if scored[i].finalScore == scored[j].finalScore {
-			return intFromSearchItem(scored[i].item["turn_index"]) > intFromSearchItem(scored[j].item["turn_index"])
+			return scored[i].turnIndex > scored[j].turnIndex
 		}
 		return scored[i].finalScore > scored[j].finalScore
 	})
+
+	// The shown items, and the next one for the rescue pass below.
+	for i := range scored[:min(max(topK, 0)+1, len(scored))] {
+		scored[i].item = scored[i].build()
+	}
 
 	// SEQ-18-P65~P69: hy1d.v1 tail-budget rescue pass.
 	// Keeps the same n_results budget; promotes at most one near-cutoff

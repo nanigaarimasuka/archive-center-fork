@@ -96,11 +96,11 @@ func (s *Server) summaryFailures(ctx context.Context, sid string, intervals summ
 	ignorable := func(err error) bool {
 		return err == nil || errors.Is(err, store.ErrNotFound) || errors.Is(err, store.ErrNotEnabled)
 	}
-	logs, err := s.Store.ListChatLogs(ctx, sid, 0, 0)
+	logs, err := s.Store.ListChatLogs(store.WithRowOutline(ctx), sid, 0, 0)
 	if !ignorable(err) {
 		return report, err
 	}
-	memories, err := s.Store.ListMemories(ctx, sid, 0, 0)
+	memories, err := s.Store.ListMemories(store.WithRowOutline(ctx), sid, 0, 0)
 	if !ignorable(err) {
 		return report, err
 	}
@@ -311,7 +311,7 @@ func (s *Server) fillSummariesAfterRecoveredMemory(ctx context.Context, sid stri
 		result["status"], result["error"] = "partial_error", err.Error()
 		return result
 	}
-	memories, _ := s.Store.ListMemories(ctx, sid, 0, 0)
+	memories, _ := s.Store.ListMemories(store.WithoutEmbeddings(ctx), sid, 0, 0)
 	evidence, _ := s.Store.ListEvidence(ctx, sid)
 	meta := s.pluginSummaryIntervals()
 	targets := map[int]bool{turnIndex: true}

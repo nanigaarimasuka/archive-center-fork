@@ -188,18 +188,22 @@ func (s *Server) fillRecoveryEmbeddings(ctx context.Context, docs []vector.Vecto
 		return nil
 	}
 	if cache, ok := s.Store.(store.VectorRecoveryCacheReader); ok {
-		saved, err := cache.ReadVectorRecoveryCache(ctx, ids)
-		if err != nil {
-			return fmt.Errorf("read MariaDB vector recovery cache: %w", err)
-		}
-		for _, raw := range saved {
-			var cached vector.VectorDocument
-			if json.Unmarshal([]byte(raw), &cached) != nil {
-				continue
+		// Read a part at a time: each saved vector is long JSON text, and holding
+		// every one at once took far more memory than the vectors themselves.
+		for start := 0; start < len(ids); start += 200 {
+			saved, err := cache.ReadVectorRecoveryCache(ctx, ids[start:min(start+200, len(ids))])
+			if err != nil {
+				return fmt.Errorf("read MariaDB vector recovery cache: %w", err)
 			}
-			if i, ok := missing[cached.ID]; ok && cached.DocumentText == docs[i].DocumentText && len(cached.Embedding) > 0 &&
-				strings.TrimSpace(extractionStringFromAny(cached.Metadata["embedding_model"])) == strings.TrimSpace(extractionStringFromAny(docs[i].Metadata["embedding_model"])) {
-				docs[i].Embedding = cached.Embedding
+			for _, raw := range saved {
+				var cached vector.VectorDocument
+				if json.Unmarshal([]byte(raw), &cached) != nil {
+					continue
+				}
+				if i, ok := missing[cached.ID]; ok && cached.DocumentText == docs[i].DocumentText && len(cached.Embedding) > 0 &&
+					strings.TrimSpace(extractionStringFromAny(cached.Metadata["embedding_model"])) == strings.TrimSpace(extractionStringFromAny(docs[i].Metadata["embedding_model"])) {
+					docs[i].Embedding = cached.Embedding
+				}
 			}
 		}
 	}

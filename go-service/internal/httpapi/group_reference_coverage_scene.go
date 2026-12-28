@@ -270,18 +270,34 @@ func referenceCoverageRenderedActiveRules(text string) []referenceCoverageSceneS
 
 func referenceCoverageUniqueSceneSources(values []referenceCoverageSceneSource) []referenceCoverageSceneSource {
 	out := []referenceCoverageSceneSource{}
-	seen := map[string]bool{}
+	// Kept texts by location. Only texts at the same location are compared:
+	// normalizing every message of a long chat on each turn costs far more.
+	kept := make(map[string][]string, len(values))
 	for _, value := range values {
 		text := strings.TrimSpace(value.Text)
-		key := value.Location + "|" + referenceCoverageNormalize(text)
-		if text == "" || seen[key] {
+		if text == "" || referenceCoverageSameText(kept[value.Location], text) {
 			continue
 		}
-		seen[key] = true
+		kept[value.Location] = append(kept[value.Location], text)
 		value.Text = text
 		out = append(out, value)
 	}
 	return out
+}
+
+// referenceCoverageSameText reports whether text reads the same as one of
+// texts once case, spaces and punctuation are left out.
+func referenceCoverageSameText(texts []string, text string) bool {
+	if len(texts) == 0 {
+		return false
+	}
+	normalized := referenceCoverageNormalize(text)
+	for _, other := range texts {
+		if referenceCoverageNormalize(other) == normalized {
+			return true
+		}
+	}
+	return false
 }
 
 func referenceCoverageSceneSourcesMatchItem(item referenceRecallItem, scope referenceRecallScope, sources []referenceCoverageSceneSource) bool {

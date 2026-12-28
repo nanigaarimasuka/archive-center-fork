@@ -1,8 +1,8 @@
 //@name Archive Center Fork
-//@display-name Archive Center Fork 4.9.0.29
+//@display-name Archive Center Fork 4.9.0.30
 //@author memory-scaffold
 //@api 3.0
-//@version 4.9.0.29
+//@version 4.9.0.30
 //@update-url https://raw.githubusercontent.com/nanigaarimasuka/archive-center-fork/custom/release/Archive%20Center.js
 
 // ════════════════════════════════════════════════════════════════
@@ -39,7 +39,7 @@
   const LOG_PREFIX = "[MemOrch]";
   // The upstream release this fork is based on, then the fork revision.
   // Risu offers an update when the @version above grows.
-  const VERSION = "4.9.0.29";
+  const VERSION = "4.9.0.30";
   const BUILD_ID = VERSION;
   const BUILD_CHANNEL = "stable";
   const BUILD_TIME = "2026-09-27 KST";
@@ -9585,6 +9585,9 @@
           if (msg.role === "user") return true;
           return msg.translationOriginalUnavailable === true || !!String(msg.content || "").trim();
         });
+      const contextCopies = comparable.map(function(msg) {
+        return { role: msg.role, content: String(msg.content || "") };
+      });
       let pendingUser = "";
       let pendingAssistantCandidates = [];
       let pendingStartIndex = 0;
@@ -9607,24 +9610,23 @@
           ? selectedAssistant.risuMessageIndex
           : null;
         const observedPairOrdinal = pairs.length + 1;
-        const contextMessages = comparable
-          .slice(0, pendingStartIndex)
-          .map(function(msg) {
-            return { role: msg.role, content: String(msg.content || "") };
-          });
+        // Every pair is built to find or count one of them, so the list of the
+        // messages before it and its hash are made when read. A list for every
+        // pair grew with the square of the chat's length.
+        const contextEnd = pendingStartIndex;
         pairs.push({
           observedPairOrdinal,
           observedInputGroupOrdinal,
           userMessageRefs: pendingUserRefs.slice(),
           userContent,
           assistantContent,
-          contextMessages,
+          get contextMessages() { return contextCopies.slice(0, contextEnd); },
           endIndex,
           assistantCandidateCount: pendingAssistantCandidates.length,
           selectedAssistantIndex: selectedAssistant ? Number(selectedAssistant.index || 0) : null,
           risuUserMessageIndex: Number.isInteger(risuUserMessageIndex) ? risuUserMessageIndex : null,
           risuAssistantMessageIndex: Number.isInteger(risuAssistantMessageIndex) ? risuAssistantMessageIndex : null,
-          hash: computeOrchestrationDirtyHashOr1c(userContent + "\n---assistant---\n" + assistantContent),
+          get hash() { return computeOrchestrationDirtyHashOr1c(userContent + "\n---assistant---\n" + assistantContent); },
           source: pairSource,
         });
       }
@@ -18111,8 +18113,12 @@
   }
 
   function buildPrepareTurnHostObservations(sessionId, requestId, type, rawInputObservation, activeChatMessages, payloadMessages, payloadPath, payloadWritable, chatId) {
-    const activeChat = (Array.isArray(activeChatMessages) ? activeChatMessages : []).map(function(message, index) {
+    const activeMessages = Array.isArray(activeChatMessages) ? activeChatMessages : [];
+    // Fork hook; test fixtures that lift this function alone run without it.
+    const textFrom = typeof forkActiveChatTextStart === "function" ? forkActiveChatTextStart(activeMessages) : 0;
+    const activeChat = activeMessages.map(function(message, index) {
       const rawIndex = Number.isInteger(message && message.risuMessageIndex) ? message.risuMessageIndex : index;
+      if (index < textFrom) return forkActiveChatRoleObservation(message, rawIndex);
       return buildPrepareMessageObservation("active_chat", "active_chat:" + rawIndex, message, rawIndex, Date.now());
     }).filter(Boolean);
     const payload = (Array.isArray(payloadMessages) ? payloadMessages : []).map(function(message, index) {
@@ -18436,7 +18442,14 @@
   async function tryPrepareTurn(sessionId, userInput, messages, continuityInfo, type, languageContext, options = {}) {
     let workflowRequestId = "";
     try {
-      const prepareOptions = options && typeof options === "object" ? options : {};
+      const prepareOptions = options && typeof options === "object" ? { ...options } : {};
+      // Fork hook; test fixtures that lift this function alone run without it.
+      if (typeof forkRecentConversationTail === "function" && Array.isArray(prepareOptions.recentConversationMessages)) {
+        prepareOptions.recentConversationMessages = forkRecentConversationTail(prepareOptions.recentConversationMessages, sanitizeTopKSetting(
+          settings.recentConversationReferenceCount,
+          DEFAULT_SETTINGS.recentConversationReferenceCount,
+        ));
+      }
       const freshFirstTurnLightMode = !!prepareOptions.freshFirstTurnLightMode;
       const prepareInjectionBudget = estimateAdaptiveInjectionBudgetParts(settings, prepareOptions.runtimeTokenInfo || null);
       const guideDisabled = normalizeNarrativeGuideStrength(settings.narrativeGuideStrength) === "none";
@@ -23070,7 +23083,8 @@
     if (!plan || !hostContext || !Number.isInteger(hostContext.characterIndex)) return null;
     if (!R || typeof R.getCharacterFromIndex !== "function") return null;
     try {
-      const character = await R.getCharacterFromIndex(hostContext.characterIndex);
+      const character = await forkReadCharacterWithChats(hostContext.characterIndex, [plan.parent_host_chat_id, plan.child_host_chat_id])
+        || await R.getCharacterFromIndex(hostContext.characterIndex);
       if (!character || (hostContext.stableCharacterId && character.chaId !== hostContext.stableCharacterId)) return null;
       const parent = (Array.isArray(character.chats) ? character.chats : [])
         .find(chat => chat && String(chat.id || "") === plan.parent_host_chat_id);
@@ -26644,8 +26658,7 @@
   function isMetaPromptLikeMessage(content) {
     try {
       if (!content || typeof content !== "string") return false;
-      if (isRisuPromptScaffoldMessage(content)) return true;
-      if (isMetaUserMessage(content)) return true;
+      if (isMetaUserMessage(content)) return true; // includes the prompt scaffold test
       var s = content.trimStart();
       if (/^pov\s*:/i.test(s)) return true;
       if (/freely\s+take\s+a\s+moment\s+to\s+fully\s+review\s+the\s+inst/i.test(s)) return true;
@@ -27915,15 +27928,20 @@
       if (!s) return false;
       let score = 0;
       if (/\[\s*Archive\s+Center[\s\S]{0,40}Auxiliary\s+Context\s*\]/i.test(s)) score += 4;
-      const sectionLabels = [
-        "Priority", "Base Rules", "Latest Direct Evidence", "Recent Raw Turn",
-        "Canonical State Layer", "Ongoing Storylines", "Character States",
-        "Related Memories", "Relationship Info", "Open Threads",
-      ];
-      const sectionHits = sectionLabels.filter(function(label) {
-        const escaped = label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+");
-        return new RegExp("(?:^|\\n)[^\\n]{0,24}" + escaped + "\\b", "i").test(s);
-      }).length;
+      // Written out: building these for every message of a chat took longer
+      // than matching them.
+      const sectionHits = [
+        /(?:^|\n)[^\n]{0,24}Priority\b/i,
+        /(?:^|\n)[^\n]{0,24}Base\s+Rules\b/i,
+        /(?:^|\n)[^\n]{0,24}Latest\s+Direct\s+Evidence\b/i,
+        /(?:^|\n)[^\n]{0,24}Recent\s+Raw\s+Turn\b/i,
+        /(?:^|\n)[^\n]{0,24}Canonical\s+State\s+Layer\b/i,
+        /(?:^|\n)[^\n]{0,24}Ongoing\s+Storylines\b/i,
+        /(?:^|\n)[^\n]{0,24}Character\s+States\b/i,
+        /(?:^|\n)[^\n]{0,24}Related\s+Memories\b/i,
+        /(?:^|\n)[^\n]{0,24}Relationship\s+Info\b/i,
+        /(?:^|\n)[^\n]{0,24}Open\s+Threads\b/i,
+      ].filter(function(label) { return label.test(s); }).length;
       if (sectionHits >= 2) score += 2;
       if (/Follow\s+the\s+current\s+user\s+input\s+as\s+highest\s+priority/i.test(s)) score += 2;
       if (/Auxiliary\s+blocks\s+are\s+support\s+only/i.test(s)) score += 1;
@@ -30300,6 +30318,9 @@
     try {
       const raw = String(text == null ? "" : text);
       const out = [];
+      // A block needs a closing tag. Most replies have none, and this runs for
+      // every reply of the chat.
+      if (!/<\s*\//.test(raw)) return out;
       const names = Array.isArray(tagNames) ? tagNames : [];
       for (const name of names) {
         const safeName = String(name || "").trim();
@@ -40401,7 +40422,8 @@
     if (!sid) return { items: [], limited: false };
 
     const items = [];
-    const pageSize = 200;
+    // Every page makes the backend read the whole session: few, large pages.
+    const pageSize = 1000;
     let offset = 0;
     let limited = false;
 
@@ -40726,6 +40748,11 @@
       unresolvedAssistantObservations = resolvedAssistantSources.filter(function(item) {
         return item && String(item.turn_identity_state || "") === "unresolved";
       });
+      const originalsByIndex = new Map();
+      messages.forEach(function(message) {
+        if (!originalsByIndex.has(message.risuMessageIndex)) originalsByIndex.set(message.risuMessageIndex, message);
+      });
+      const contextBefore = forkContextMessagesBefore(messages);
       const assistantTimelinePairs = resolvedAssistantSources.map(function(item, index) {
         if (!item || Number(item.observation_index) !== index ||
             Number(item.turn_index) < 1 ||
@@ -40738,16 +40765,9 @@
         const assistantMessageIndex = Number.isInteger(assistantObservation.message_index)
           ? assistantObservation.message_index
           : null;
-        const contextMessages = messages
-          .filter(function(message) {
-            if (!Number.isInteger(assistantMessageIndex)) return false;
-            return Number.isInteger(message && message.risuMessageIndex) && message.risuMessageIndex < assistantMessageIndex;
-          })
-          .map(function(message) {
-            return { role: String(message && message.role || ""), content: String(message && message.content || "") };
-          });
+        const contextMessages = contextBefore(assistantMessageIndex);
         const userContent = String(item.stored_user_content || assistantObservation.adjacent_user_content || "");
-        const currentOriginal = messages.find(message => message.risuMessageIndex === assistantMessageIndex);
+        const currentOriginal = originalsByIndex.get(assistantMessageIndex);
         const observedAssistantContent = currentOriginal
           ? String(currentOriginal.content || "")
           : String(item.stored_assistant_content || assistantObservation.assistant_content || "");
@@ -56761,6 +56781,7 @@ button:disabled,input:disabled,select:disabled,textarea:disabled{opacity:.45;cur
   // ──────────────────────────────────────────────────────────────
 
   async function init() {
+    let openPanel = function() {};
     try {
       // ── 1단계: 동기 캐시에서 즉시 설정 로드 (hook 등록 전 enabled 체크용) ──
       loadSettingsSync();
@@ -56771,6 +56792,7 @@ button:disabled,input:disabled,select:disabled,textarea:disabled{opacity:.45;cur
       //    첫 채팅이 hook 등록 전에 발생하지 않도록
       //    다른 비동기 작업(health check 등)보다 먼저 실행한다.
       await registerRisuLifecycleHooks();
+      openPanel = await forkRegisterPanelButtons();
       if (turnWorkflowHUDIsEnabled()) {
         getTurnWorkflowHUDMainDocument().catch(function(err) {
           warnLog("Initial turn workflow HUD permission check failed:", err && err.message);
@@ -56850,37 +56872,7 @@ button:disabled,input:disabled,select:disabled,textarea:disabled{opacity:.45;cur
         warnLog("Persona capsule candidate queue restore failed (non-fatal):", err.message);
       }
 
-      // ── 5단계: UI 등록 (설정 탭 + 채팅 버튼) ──
-      if (R) {
-        try {
-          if (typeof R.registerSetting === "function") {
-            await R.registerSetting(
-              "Archive Center",
-              renderSettingsPanel,
-              "🗂️",
-              "html",
-              "memorch-settings"
-            );
-            console.log(LOG_PREFIX, "registerSetting OK");
-          }
-        } catch (regErr) {
-          warnLog("registerSetting failed:", regErr.message);
-        }
-
-        try {
-          if (typeof R.registerButton === "function") {
-            await R.registerButton(
-              { name: "Archive Center", icon: "🗂️", iconType: "html", location: "chat", id: "memorch-chat-btn" },
-              renderSettingsPanel
-            );
-            console.log(LOG_PREFIX, "registerButton OK");
-          }
-        } catch (regErr) {
-          warnLog("registerButton failed:", regErr.message);
-        }
-      } else {
-        warnLog("RisuAI API not found — running in standalone mode");
-      }
+      openPanel();
 
       // ── 6단계: debug 모드 health check (비필수, 마지막) ──
       if (settings.enabled && settings.debug) {
@@ -56902,6 +56894,8 @@ button:disabled,input:disabled,select:disabled,textarea:disabled{opacity:.45;cur
 
     } catch (err) {
       warnLog("Init failed (non-fatal):", err.message);
+    } finally {
+      openPanel();
     }
   }
 
@@ -56910,6 +56904,55 @@ button:disabled,input:disabled,select:disabled,textarea:disabled{opacity:.45;cur
   // Functions this fork adds. They are declarations, so they are hoisted
   // and their place in the file does not matter.
   // ──────────────────────────────────────────────────────────────
+
+  // Puts Archive Center into Risu's settings and chat menu. This runs at the
+  // start of loading, so the button is there while settings and queues are
+  // still being read; opening the panel waits until openPanel, the returned
+  // function, is called.
+  async function forkRegisterPanelButtons() {
+    let openPanel;
+    const ready = new Promise(function(resolve) { openPanel = resolve; });
+    let waiting = false;
+    const openPanelWhenReady = async function() {
+      // The panel toggles: a second click while waiting must not close it.
+      if (waiting) return;
+      waiting = true;
+      await ready;
+      waiting = false;
+      return renderSettingsPanel();
+    };
+    if (R) {
+      try {
+        if (typeof R.registerSetting === "function") {
+          await R.registerSetting(
+            "Archive Center",
+            openPanelWhenReady,
+            "🗂️",
+            "html",
+            "memorch-settings"
+          );
+          console.log(LOG_PREFIX, "registerSetting OK");
+        }
+      } catch (regErr) {
+        warnLog("registerSetting failed:", regErr.message);
+      }
+
+      try {
+        if (typeof R.registerButton === "function") {
+          await R.registerButton(
+            { name: "Archive Center", icon: "🗂️", iconType: "html", location: "chat", id: "memorch-chat-btn" },
+            openPanelWhenReady
+          );
+          console.log(LOG_PREFIX, "registerButton OK");
+        }
+      } catch (regErr) {
+        warnLog("registerButton failed:", regErr.message);
+      }
+    } else {
+      warnLog("RisuAI API not found — running in standalone mode");
+    }
+    return openPanel;
+  }
 
   // Risu calls afterRequest only for a response that was not streamed, so a
   // streamed reply leaves its request context in place until the next input.
@@ -57034,6 +57077,28 @@ button:disabled,input:disabled,select:disabled,textarea:disabled{opacity:.45;cur
     await persistentSet(findReplacePendingKey(sid), JSON.stringify(next)).catch(function() {});
   }
 
+  // Returns a function giving the messages of a chat before a message index,
+  // as { role, content }. The results share their objects: with a copy per
+  // turn a long chat made millions of them.
+  function forkContextMessagesBefore(messages) {
+    const placed = messages.filter(function(message) { return Number.isInteger(message && message.risuMessageIndex); });
+    const copies = placed.map(function(message) {
+      return { role: String(message.role || ""), content: String(message.content || "") };
+    });
+    const inOrder = placed.every(function(message, at) { return at === 0 || placed[at - 1].risuMessageIndex <= message.risuMessageIndex; });
+    return function(messageIndex) {
+      if (!Number.isInteger(messageIndex)) return [];
+      if (!inOrder) return copies.filter(function(_, at) { return placed[at].risuMessageIndex < messageIndex; });
+      let from = 0, to = placed.length;
+      while (from < to) {
+        const middle = (from + to) >> 1;
+        if (placed[middle].risuMessageIndex < messageIndex) from = middle + 1;
+        else to = middle;
+      }
+      return copies.slice(0, from);
+    };
+  }
+
   function forkSameFindReplaceRule(a, b) {
     return !!a && !!b && String(a.query || "") === String(b.query || "") &&
       String(a.replacement || "") === String(b.replacement || "") &&
@@ -57089,10 +57154,9 @@ button:disabled,input:disabled,select:disabled,textarea:disabled{opacity:.45;cur
   async function forkFindReplaceTurnFields(sessionId, hostContext) {
     const plan = await computeActiveChatRescanDryRunPlan(sessionId, hostContext, { rawOnly: true });
     if (!plan || !plan.ok) return null;
-    const logs = await explorerFetchAllChatLogsForSession(sessionId);
-    if (!logs || logs.limited) return null;
+    if (plan.dbScanLimited) return null;
     const stored = new Map();
-    for (const row of Array.isArray(logs.items) ? logs.items : []) {
+    for (const row of plan.dbRows) {
       const turn = parseInt(row && row.turn_index, 10);
       if (isNaN(turn) || turn < 1) continue;
       const entry = stored.get(turn) || {};
@@ -58751,6 +58815,75 @@ button:disabled,input:disabled,select:disabled,textarea:disabled{opacity:.45;cur
     }
   }
 
+  // Where the messages whose text /prepare-turn needs start. The backend counts
+  // the turns of the whole chat by role, but reads the text of only the input
+  // under way and of the completed turn before it (prepare_turn_source_contract.go).
+  // Sending every text took megabytes for every message of a long chat.
+  function forkActiveChatTextStart(messages) {
+    const alwaysWithText = 20;
+    let start = messages.length;
+    let sawReply = false;
+    let sawInput = false;
+    while (start > 0) {
+      const parsed = getPayloadMessageRoleAndText(messages[start - 1]);
+      if (parsed.text.trim()) {
+        const isReply = parsed.role === "assistant";
+        if (isReply && sawInput) break;
+        if (isReply) sawReply = true;
+        else if (parsed.role === "user" && sawReply) sawInput = true;
+      }
+      start--;
+    }
+    return Math.max(0, Math.min(start, messages.length - alwaysWithText));
+  }
+
+  function forkActiveChatRoleObservation(message, messageIndex) {
+    return {
+      observation_ref: "active_chat:" + messageIndex,
+      source_kind: "active_chat",
+      message_index: messageIndex,
+      role: getPayloadMessageRoleAndText(message).role || null,
+      evidence_state: "text_omitted",
+    };
+  }
+
+  // The newest messages holding the given number of completed conversations,
+  // which is what the backend searches with (prepare_turn_recall.go). An input
+  // is searched when it has no reply yet, so the newest one is kept too.
+  function forkRecentConversationTail(messages, conversations) {
+    let replies = 0;
+    let sawInput = false;
+    for (let index = messages.length - 1; index >= 0; index--) {
+      const parsed = getPayloadMessageRoleAndText(messages[index]);
+      if (!parsed.text.trim()) continue;
+      if (parsed.role !== "assistant") {
+        sawInput = true;
+        continue;
+      }
+      if (replies >= conversations && sawInput) return messages.slice(index + 1);
+      replies++;
+    }
+    return messages;
+  }
+
+  // The character with the chats of these ids only, through the kept chat
+  // copies. getCharacterFromIndex copies every chat of the character. null
+  // when this Risu cannot list chats without their messages.
+  async function forkReadCharacterWithChats(characterIndex, chatIds) {
+    if (typeof R.getChatSummaries !== "function" || typeof R.getChatChangesFromIndex !== "function") return null;
+    const summaries = await R.getChatSummaries();
+    const character = Array.isArray(summaries) ? summaries[characterIndex] : null;
+    if (!character || !Array.isArray(character.chats)) return null;
+    const wanted = chatIds.map(function(id) { return String(id || ""); }).filter(Boolean);
+    const chats = [];
+    for (let index = 0; index < character.chats.length; index++) {
+      if (!wanted.includes(String(character.chats[index].id || ""))) continue;
+      const chat = await readHostChatFromIndex(characterIndex, index);
+      if (chat) chats.push(chat);
+    }
+    return { chaId: character.characterId, chats };
+  }
+
   // Writes the entries (or undoes them) in the chat the preview was made from,
   // then runs session normalize so the stored turns and what was derived from
   // them follow.
@@ -58762,7 +58895,7 @@ button:disabled,input:disabled,select:disabled,textarea:disabled{opacity:.45;cur
     if (!where || where.sessionId !== target.sessionId || where.charIdx !== target.charIdx || where.chatIdx !== target.chatIdx) {
       return { error: t("findReplace.chatChanged") };
     }
-    const chat = typeof R.getChatFromIndex === "function" ? await R.getChatFromIndex(target.charIdx, target.chatIdx) : null;
+    const chat = await readHostChatFromIndex(target.charIdx, target.chatIdx);
     if (!chat || String(chat.id || "") !== target.chatId) return { error: t("findReplace.chatChanged") };
     const result = applyFindReplaceEntries(chat, entries, direction);
     if (result.changed.length === 0) return result;

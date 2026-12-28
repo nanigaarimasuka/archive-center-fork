@@ -540,7 +540,7 @@ func (s *Server) repairMissingCharacterIdentities(ctx context.Context, sid strin
 		result["errors"] = []any{map[string]any{"stage": "list_entity_surfaces", "detail": err.Error()}}
 		return result
 	}
-	sources, err := history.ListSourceRevisions(ctx, sid, 0, 0)
+	sources, err := history.ListSourceRevisions(store.WithRowOutline(ctx), sid, 0, 0)
 	if err != nil {
 		result["status"] = "partial_error"
 		result["failed"] = 1
@@ -1044,7 +1044,7 @@ func (s *Server) adminSessionNormalizeSnapshot(ctx context.Context, sid string) 
 		"user_only_turn_preview":      []int{},
 	}
 	warnings := []string{}
-	logs, err := s.Store.ListChatLogs(ctx, sid, 0, 0)
+	logs, err := s.Store.ListChatLogs(store.WithRowOutline(ctx), sid, 0, 0)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		warnings = append(warnings, "list_chat_logs_failed: "+err.Error())
 	} else {
@@ -1111,12 +1111,12 @@ func (s *Server) adminSessionNormalizeSnapshot(ctx context.Context, sid string) 
 		counts["assistant_only_turn_preview"] = uniqueSortedNonNegativeInts(assistantOnlyTurns)
 		counts["user_only_turn_preview"] = uniqueSortedNonNegativeInts(userOnlyTurns)
 	}
-	if memories, err := s.Store.ListMemories(ctx, sid, 0, 0); err == nil {
+	if memories, err := s.Store.ListMemories(store.WithRowOutline(ctx), sid, 0, 0); err == nil {
 		counts["memories"] = len(memories)
 	} else if !errors.Is(err, store.ErrNotFound) {
 		warnings = append(warnings, "list_memories_failed: "+err.Error())
 	}
-	if evidence, err := s.Store.ListEvidence(ctx, sid); err == nil {
+	if evidence, err := s.Store.ListEvidence(store.WithRowOutline(ctx), sid); err == nil {
 		counts["direct_evidence"] = len(evidence)
 	} else if !errors.Is(err, store.ErrNotFound) {
 		warnings = append(warnings, "list_evidence_failed: "+err.Error())

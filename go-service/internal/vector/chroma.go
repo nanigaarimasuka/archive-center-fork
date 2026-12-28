@@ -383,49 +383,20 @@ func (s *chromaStore) GetDocuments(ctx context.Context, ids []string) ([]VectorD
 const chromaListPageSize = 10000
 
 func (s *chromaStore) ListDocuments(ctx context.Context, sessionID string) ([]VectorDocument, error) {
-	ref, err := s.ensureCollection(ctx)
+	docs := []VectorDocument{}
+	err := s.listPages(ctx, sessionID, []string{"metadatas", "documents"}, func(page chromaListPage, i int) {
+		meta := map[string]any{}
+		if i < len(page.Metadatas) && page.Metadatas[i] != nil {
+			meta = page.Metadatas[i]
+		}
+		text := ""
+		if i < len(page.Documents) {
+			text = page.Documents[i]
+		}
+		docs = append(docs, vectorDocumentFromChroma(page.IDs[i], text, meta))
+	})
 	if err != nil {
 		return nil, err
-	}
-	// Chroma binds one SQL variable per listed document and SQLite allows
-	// 32766 of them, so a long session has to be read in pages.
-	docs := []VectorDocument{}
-	seen := map[string]bool{}
-	for offset := 0; ; offset += chromaListPageSize {
-		body := map[string]any{
-			"include": []string{"metadatas", "documents"},
-			"limit":   chromaListPageSize,
-			"offset":  offset,
-		}
-		if sessionID = strings.TrimSpace(sessionID); sessionID != "" {
-			body["where"] = map[string]any{"chat_session_id": sessionID}
-		}
-		var out struct {
-			IDs       []string         `json:"ids"`
-			Documents []string         `json:"documents"`
-			Metadatas []map[string]any `json:"metadatas"`
-		}
-		if _, err := s.doJSON(ctx, http.MethodPost, s.collectionOperationPath(ref, "get"), body, &out, http.StatusOK); err != nil {
-			return nil, err
-		}
-		for i, id := range out.IDs {
-			if seen[id] {
-				continue
-			}
-			seen[id] = true
-			meta := map[string]any{}
-			if i < len(out.Metadatas) && out.Metadatas[i] != nil {
-				meta = out.Metadatas[i]
-			}
-			text := ""
-			if i < len(out.Documents) {
-				text = out.Documents[i]
-			}
-			docs = append(docs, vectorDocumentFromChroma(id, text, meta))
-		}
-		if len(out.IDs) < chromaListPageSize {
-			break
-		}
 	}
 	return docs, nil
 }

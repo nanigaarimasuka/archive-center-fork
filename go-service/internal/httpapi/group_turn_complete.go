@@ -470,7 +470,7 @@ func (s *Server) handleCompleteTurnDecoded(w http.ResponseWriter, r *http.Reques
 		}
 	}
 	if s.usesShadowWriteStore() && strings.TrimSpace(userText) != "" && strings.TrimSpace(assistantText) != "" {
-		if existingLogs, err := s.Store.ListChatLogs(ctx, sid, 0, 0); err == nil {
+		if existingLogs, err := s.completeTurnLogsWithUserInput(ctx, sid, userText); err == nil {
 			if existingTurn, ok := completeTurnFindPersistedTurnWithContent(existingLogs, sid, userText, assistantText); ok && existingTurn > 0 && existingTurn != req.TurnIndex {
 				if completeTurnHasDerivedArtifacts(ctx, s.Store, sid, existingTurn) {
 					now := time.Now().UTC()
@@ -972,6 +972,7 @@ func (s *Server) handleCompleteTurnDecoded(w http.ResponseWriter, r *http.Reques
 		if criticResult != nil {
 			artifactStartedAt := time.Now()
 			artifactContext := contextWithEntityIdentitySource(ctx, sourceAcceptance)
+			artifactContext = withEvidenceConflictReport(artifactContext)
 			artifactResult := s.saveCriticExtractionArtifacts(artifactContext, sid, turnIndex, criticResult, content, extractionCfg.Embedder, now, existingEvidence)
 			artifactTotalMS := durationMilliseconds(time.Since(artifactStartedAt))
 			embeddingMS := artifactResult.TimingMS["embedding"]
@@ -1642,7 +1643,7 @@ func (s *Server) completeTurnEpisodeCheckpoint(ctx context.Context, sid string, 
 		result["error"] = "list_chat_logs: " + err.Error()
 		return result
 	}
-	memories, err := s.Store.ListMemories(ctx, sid, 0, 0)
+	memories, err := s.Store.ListMemories(store.WithoutEmbeddings(ctx), sid, 0, 0)
 	if err != nil && !errors.Is(err, store.ErrNotFound) && !errors.Is(err, store.ErrNotEnabled) {
 		result["status"] = "partial_error"
 		result["error"] = "list_memories: " + err.Error()
@@ -1852,8 +1853,10 @@ func completeTurnExtractTaggedBlocks(text, tagName string) []string {
 	if tag == "" || strings.TrimSpace(text) == "" {
 		return nil
 	}
-	re := regexp.MustCompile(`(?is)<\s*` + regexp.QuoteMeta(tag) + `\b[^>]*>(.*?)<\s*/\s*` + regexp.QuoteMeta(tag) + `\s*>`)
-	matches := re.FindAllStringSubmatch(text, -1)
+	if !strings.Contains(text, "<") {
+		return []string{}
+	}
+	matches := completeTurnTaggedBlockPattern(tag).FindAllStringSubmatch(text, -1)
 	out := make([]string, 0, len(matches))
 	for _, match := range matches {
 		if len(match) < 2 {
@@ -1987,14 +1990,14 @@ func completeTurnHasDerivedArtifacts(ctx context.Context, st store.Store, sid st
 	if st == nil || strings.TrimSpace(sid) == "" || turnIndex <= 0 {
 		return false
 	}
-	if memories, err := st.ListMemories(ctx, sid, turnIndex, turnIndex); err == nil {
+	if memories, err := st.ListMemories(store.WithRowOutline(ctx), sid, turnIndex, turnIndex); err == nil {
 		for _, item := range memories {
 			if item.ChatSessionID == sid && item.TurnIndex == turnIndex {
 				return true
 			}
 		}
 	}
-	if evidence, err := st.ListEvidence(ctx, sid); err == nil {
+	if evidence, err := st.ListEvidence(store.WithRowOutline(ctx), sid); err == nil {
 		for _, item := range evidence {
 			if item.ChatSessionID != sid || item.Tombstoned {
 				continue

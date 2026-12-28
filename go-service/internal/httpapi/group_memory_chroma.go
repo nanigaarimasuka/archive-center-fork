@@ -126,7 +126,7 @@ func (s *Server) handleChromaBackfillDryRun(w http.ResponseWriter, r *http.Reque
 
 	if s.Store != nil && sid != "" {
 		storeEnabled = true
-		if mems, err := s.Store.ListMemories(r.Context(), sid, 0, 0); err == nil {
+		if mems, err := s.Store.ListMemories(store.WithRowOutline(r.Context()), sid, 0, 0); err == nil {
 			memoryCount = len(mems)
 		}
 		if evs, err := s.Store.ListEvidence(r.Context(), sid); err == nil {
@@ -210,7 +210,7 @@ func (s *Server) handleChromaReembedAudit(w http.ResponseWriter, r *http.Request
 
 	if s.Store != nil && sid != "" {
 		storeEnabled = true
-		if mems, err := s.Store.ListMemories(r.Context(), sid, 0, 0); err == nil {
+		if mems, err := s.Store.ListMemories(store.WithEmbeddingMark(r.Context()), sid, 0, 0); err == nil {
 			memoryCount = len(mems)
 			for _, m := range mems {
 				status := classifyMemoryEmbeddingStatus(m, currentModel)
@@ -307,7 +307,7 @@ func (s *Server) handleChromaReembedSchedule(w http.ResponseWriter, r *http.Requ
 	missingCount := 0
 
 	if s.Store != nil && sid != "" {
-		if mems, err := s.Store.ListMemories(r.Context(), sid, 0, 0); err == nil {
+		if mems, err := s.Store.ListMemories(store.WithEmbeddingMark(r.Context()), sid, 0, 0); err == nil {
 			for _, m := range mems {
 				status := classifyMemoryEmbeddingStatus(m, currentModel)
 				if memoryEmbeddingNeedsReembed(status) == true {
@@ -457,7 +457,7 @@ func (s *Server) handleChromaReleaseHygiene(w http.ResponseWriter, r *http.Reque
 
 	if s.Store != nil && sid != "" {
 		storeEnabled = true
-		if mems, err := s.Store.ListMemories(r.Context(), sid, 0, 0); err == nil {
+		if mems, err := s.Store.ListMemories(store.WithRowOutline(r.Context()), sid, 0, 0); err == nil {
 			memoryCount = len(mems)
 		}
 		if evs, err := s.Store.ListEvidence(r.Context(), sid); err == nil {
@@ -471,7 +471,7 @@ func (s *Server) handleChromaReleaseHygiene(w http.ResponseWriter, r *http.Reque
 		if kgs, err := s.Store.ListKGTriples(r.Context(), sid); err == nil {
 			kgTripleCount = len(kgs)
 		}
-		if logs, err := s.Store.ListChatLogs(r.Context(), sid, 0, 0); err == nil {
+		if logs, err := s.Store.ListChatLogs(store.WithRowOutline(r.Context()), sid, 0, 0); err == nil {
 			chatLogCount = len(logs)
 		}
 	}
@@ -528,7 +528,7 @@ func (s *Server) handleChromaVisibilityGuard(w http.ResponseWriter, r *http.Requ
 
 	if s.Store != nil && sid != "" {
 		storeEnabled = true
-		if mems, err := s.Store.ListMemories(r.Context(), sid, 0, 0); err == nil {
+		if mems, err := s.Store.ListMemories(store.WithRowOutline(r.Context()), sid, 0, 0); err == nil {
 			memoryCount = len(mems)
 		}
 		if evs, err := s.Store.ListEvidence(r.Context(), sid); err == nil {
@@ -611,7 +611,7 @@ func (s *Server) handleChromaHealthProbe(w http.ResponseWriter, r *http.Request)
 
 	if s.Store != nil && sid != "" {
 		storeEnabled = true
-		if _, err := s.Store.ListMemories(r.Context(), sid, 0, 0); err != nil {
+		if _, err := s.Store.ListMemories(store.WithRowOutline(r.Context()), sid, 0, 0); err != nil {
 			if errors.Is(err, store.ErrNotEnabled) {
 				storeErr = "not_enabled"
 				storeEnabled = false

@@ -140,7 +140,7 @@ func TestPrivateEvidenceSpanSanitizedCrossingQuote(t *testing.T) {
 	}
 	ex := map[string]any{"protected_secrets": []any{map[string]any{"evidence_excerpt": private}}, "evidence_excerpts": []any{crossing}}
 	result := artifactSaveResult{}
-	rows := buildMemoryAdmissionEvidence("shortened-span", 1, ex, content, nil, nil, time.Unix(0, 0), &result)
+	rows := buildMemoryAdmissionEvidence(context.Background(), "shortened-span", 1, ex, content, nil, nil, time.Unix(0, 0), &result)
 	if len(rows) != 1 || rows[0].EvidenceText != storedQuote || rows[0].EvidenceKind != "perspective_scoped_turn_excerpt" {
 		t.Fatalf("shortening lost source boundary scope: %+v", rows)
 	}
@@ -313,7 +313,7 @@ func TestPrivateEvidenceSpanRetainsPublicMeaningWithoutPrivateCitation(t *testin
 		t.Error("public read modified canonical extraction")
 	}
 	result := artifactSaveResult{}
-	evidence := buildMemoryAdmissionEvidence("private-span", 1, ex, private, nil, nil, time.Unix(0, 0), &result)
+	evidence := buildMemoryAdmissionEvidence(context.Background(), "private-span", 1, ex, private, nil, nil, time.Unix(0, 0), &result)
 	rows := make([]store.DirectEvidence, 0, len(evidence))
 	for _, e := range evidence {
 		rows = append(rows, *e)

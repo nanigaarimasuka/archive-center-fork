@@ -2,7 +2,7 @@ package httpapi
 
 import (
 	"context"
-	"errors"
+	"slices"
 	"strings"
 	"sync"
 
@@ -27,6 +27,28 @@ func (g adminVectorGaps) empty() bool {
 }
 
 func (s *Server) adminVectorGaps(ctx context.Context, sid string) (adminVectorGaps, error) {
+	rows, err := s.sharedVectorCheckRows(ctx, sid)
+	if err != nil || rows == nil {
+		return s.vectorGapsOf(ctx, sid, nil)
+	}
+	gaps, err := s.vectorGapsOf(ctx, sid, rows)
+	if err != nil || len(gaps.OrphanIDs) == 0 {
+		return gaps, err
+	}
+	// The shared rows were read before the vectors were listed, so the vector
+	// of a turn saved in between looks like it has no row. Vectors without a
+	// row get deleted: keep only those that the current rows do not own either.
+	owned, _, err := s.adminCanonicalVectorReferences(withCurrentVectorCheckRows(ctx), sid)
+	if err != nil {
+		return gaps, err
+	}
+	gaps.OrphanIDs = slices.DeleteFunc(gaps.OrphanIDs, func(id string) bool { return owned[id] })
+	return gaps, nil
+}
+
+// vectorGapsOf compares the vectors with rows, or with the store's current
+// rows when rows is nil.
+func (s *Server) vectorGapsOf(ctx context.Context, sid string, rows *vectorCheckRows) (adminVectorGaps, error) {
 	gaps := adminVectorGaps{
 		MissingTurns:        map[int]bool{},
 		MissingRevisions:    map[string]bool{},
@@ -39,7 +61,7 @@ func (s *Server) adminVectorGaps(ctx context.Context, sid string) (adminVectorGa
 	if !ok {
 		return gaps, store.ErrNotEnabled
 	}
-	docs, err := listSessionVectors(ctx, lister, sid)
+	docs, err := listSessionVectorOutline(ctx, lister, sid)
 	if err != nil {
 		return gaps, err
 	}
@@ -63,13 +85,12 @@ func (s *Server) adminVectorGaps(ctx context.Context, sid string) (adminVectorGa
 		}
 		return found
 	}
-	ignorable := func(err error) bool { return err == nil || errors.Is(err, store.ErrNotEnabled) }
-
-	memories, err := s.Store.ListMemories(ctx, sid, 0, 0)
-	if !ignorable(err) {
-		return gaps, err
+	if rows == nil {
+		if rows, err = s.readVectorCheckRows(ctx, ctx, sid); err != nil {
+			return gaps, err
+		}
 	}
-	for _, item := range memories {
+	for _, item := range rows.memories {
 		if item.ID <= 0 || !memoryHasDocumentText(ctx, item) {
 			continue
 		}
@@ -80,11 +101,7 @@ func (s *Server) adminVectorGaps(ctx context.Context, sid string) (adminVectorGa
 			gaps.MissingCount++
 		}
 	}
-	evidence, err := s.Store.ListEvidence(ctx, sid)
-	if !ignorable(err) {
-		return gaps, err
-	}
-	for _, item := range evidence {
+	for _, item := range rows.evidence {
 		if item.ID <= 0 || !adminEvidenceVectorEligible(item) {
 			continue
 		}
@@ -100,28 +117,18 @@ func (s *Server) adminVectorGaps(ctx context.Context, sid string) (adminVectorGa
 			gaps.MissingCount++
 		}
 	}
-	if reader, ok := s.Store.(store.GeneralVectorPreciseMemoryReader); ok {
-		units, err := reader.ListGeneralVectorPreciseMemoryUnits(ctx, sid)
-		if !ignorable(err) {
-			return gaps, err
+	for _, item := range rows.preciseUnits {
+		unitID := strings.TrimSpace(item.UnitID)
+		if unitID == "" || !store.PreciseMemoryGeneralVectorEligible(&item) {
+			continue
 		}
-		for _, item := range units {
-			unitID := strings.TrimSpace(item.UnitID)
-			if unitID == "" || !store.PreciseMemoryGeneralVectorEligible(&item) {
-				continue
-			}
-			if !has("precise_memory:" + sid + ":" + unitID) {
-				gaps.MissingRevisions[strings.TrimSpace(item.SourceRevision)] = true
-				gaps.MissingTurns[item.SourceTurnEnd] = true
-				gaps.MissingCount++
-			}
+		if !has("precise_memory:" + sid + ":" + unitID) {
+			gaps.MissingRevisions[strings.TrimSpace(item.SourceRevision)] = true
+			gaps.MissingTurns[item.SourceTurnEnd] = true
+			gaps.MissingCount++
 		}
 	}
-	worldRules, err := s.Store.ListWorldRules(ctx, sid)
-	if !ignorable(err) {
-		return gaps, err
-	}
-	for _, item := range worldRules {
+	for _, item := range rows.worldRules {
 		if item.ID <= 0 || !adminWorldRuleVectorEligible(item) {
 			continue
 		}

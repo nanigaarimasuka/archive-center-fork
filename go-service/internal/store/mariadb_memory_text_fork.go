@@ -3,9 +3,12 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
+
+	"github.com/go-sql-driver/mysql"
 )
 
 // Find and replace over stored memory reads and writes the text columns
@@ -86,64 +89,108 @@ type MemoryTextRow struct {
 
 // MemoryTextStore reads and writes the catalog's text.
 type MemoryTextStore interface {
-	ListMemoryTextRows(ctx context.Context, chatSessionID string) ([]MemoryTextRow, error)
-	// UpdateMemoryTextRow writes after over the row's columns only when each
-	// column in before still holds that value; it reports false otherwise.
-	UpdateMemoryTextRow(ctx context.Context, chatSessionID, table string, id int64, before, after map[string]string) (bool, error)
+	// MemoryTextRowIDs lists the ids of the session's rows in one catalog
+	// table, in order.
+	MemoryTextRowIDs(ctx context.Context, chatSessionID string, table MemoryTextTable) ([]int64, error)
+	// VisitMemoryTextRows calls visit for the given rows of one catalog table,
+	// in id order. Rows are handed over one at a time, so a caller that keeps
+	// only what it needs never holds the whole text of a long session.
+	VisitMemoryTextRows(ctx context.Context, chatSessionID string, table MemoryTextTable, ids []int64, visit func(MemoryTextRow)) error
+	// UpdateMemoryTextRows writes each update only when every column in Before
+	// still holds that value. The result of update i is at index i.
+	UpdateMemoryTextRows(ctx context.Context, chatSessionID string, updates []MemoryTextUpdate) []MemoryTextUpdateResult
+}
+
+// MemoryTextUpdate is one row to change: what it held, and what it becomes.
+type MemoryTextUpdate struct {
+	Table         string
+	ID            int64
+	Before, After map[string]string
+}
+
+// MemoryTextUpdateResult tells whether a row was written; it was not when it
+// had changed since it was read, or when Err is set.
+type MemoryTextUpdateResult struct {
+	Written bool
+	Err     error
 }
 
 var _ MemoryTextStore = (*mariadbStore)(nil)
 
-func (m *mariadbStore) ListMemoryTextRows(ctx context.Context, chatSessionID string) ([]MemoryTextRow, error) {
+// memoryTextRowScope is the WHERE clause of the session's rows in a table.
+func memoryTextRowScope(table MemoryTextTable) string {
+	scope := " FROM " + table.Table + " WHERE " + table.SessionColumn + " = ?"
+	if table.Where != "" {
+		scope += " AND " + table.Where
+	}
+	return scope
+}
+
+func (m *mariadbStore) MemoryTextRowIDs(ctx context.Context, chatSessionID string, table MemoryTextTable) ([]int64, error) {
 	if err := m.ensureDB(); err != nil {
 		return nil, err
 	}
-	sid := strings.TrimSpace(chatSessionID)
-	out := []MemoryTextRow{}
-	for _, table := range MemoryTextTables {
-		names := []string{}
-		for _, column := range table.Columns {
-			names = append(names, "COALESCE(CAST("+column.Name+" AS CHAR), '')")
-		}
-		for _, column := range table.Extra {
-			names = append(names, "COALESCE(CAST("+column+" AS CHAR), '')")
-		}
-		query := "SELECT id, " + table.TurnExpr + ", " + strings.Join(names, ", ") + " FROM " + table.Table + " WHERE " + table.SessionColumn + " = ?"
-		if table.Where != "" {
-			query += " AND " + table.Where
-		}
-		rows, err := m.db.QueryContext(ctx, query+" ORDER BY id", sid)
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", table.Table, err)
-		}
-		for rows.Next() {
-			var id int64
-			var turn sql.NullInt64
-			values := make([]string, len(table.Columns)+len(table.Extra))
-			dest := []any{&id, &turn}
-			for i := range values {
-				dest = append(dest, &values[i])
-			}
-			if err := rows.Scan(dest...); err != nil {
-				rows.Close()
-				return nil, fmt.Errorf("%s: %w", table.Table, err)
-			}
-			row := MemoryTextRow{Table: table.Table, ID: id, Turn: int(turn.Int64), Values: map[string]string{}, Extra: map[string]string{}}
-			for i, column := range table.Columns {
-				row.Values[column.Name] = values[i]
-			}
-			for i, column := range table.Extra {
-				row.Extra[column] = values[len(table.Columns)+i]
-			}
-			out = append(out, row)
-		}
-		err = rows.Err()
-		rows.Close()
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", table.Table, err)
-		}
+	rows, err := m.db.QueryContext(ctx, "SELECT id"+memoryTextRowScope(table)+" ORDER BY id", strings.TrimSpace(chatSessionID))
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", table.Table, err)
 	}
-	return out, nil
+	defer rows.Close()
+	ids := []int64{}
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("%s: %w", table.Table, err)
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+func (m *mariadbStore) VisitMemoryTextRows(ctx context.Context, chatSessionID string, table MemoryTextTable, ids []int64, visit func(MemoryTextRow)) error {
+	if err := m.ensureDB(); err != nil || len(ids) == 0 {
+		return err
+	}
+	names := make([]string, 0, len(table.Columns)+len(table.Extra))
+	for _, column := range table.Columns {
+		names = append(names, "COALESCE(CAST("+column.Name+" AS CHAR), '')")
+	}
+	for _, column := range table.Extra {
+		names = append(names, "COALESCE(CAST("+column+" AS CHAR), '')")
+	}
+	args := []any{strings.TrimSpace(chatSessionID)}
+	for _, id := range ids {
+		args = append(args, id)
+	}
+	rows, err := m.db.QueryContext(ctx, "SELECT id, "+table.TurnExpr+", "+strings.Join(names, ", ")+memoryTextRowScope(table)+
+		" AND id IN ("+strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")+") ORDER BY id", args...)
+	if err != nil {
+		return fmt.Errorf("%s: %w", table.Table, err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var turn sql.NullInt64
+		values := make([]string, len(names))
+		dest := []any{&id, &turn}
+		for i := range values {
+			dest = append(dest, &values[i])
+		}
+		if err := rows.Scan(dest...); err != nil {
+			return fmt.Errorf("%s: %w", table.Table, err)
+		}
+		row := MemoryTextRow{Table: table.Table, ID: id, Turn: int(turn.Int64), Values: map[string]string{}, Extra: map[string]string{}}
+		for i, column := range table.Columns {
+			row.Values[column.Name] = values[i]
+		}
+		for i, column := range table.Extra {
+			row.Extra[column] = values[len(table.Columns)+i]
+		}
+		visit(row)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("%s: %w", table.Table, err)
+	}
+	return nil
 }
 
 // memoryTextWritable lists the columns a write may set: the text columns and,
@@ -159,40 +206,83 @@ func memoryTextWritable(table MemoryTextTable) map[string]bool {
 	return out
 }
 
-func (m *mariadbStore) UpdateMemoryTextRow(ctx context.Context, chatSessionID, tableName string, id int64, before, after map[string]string) (bool, error) {
+// UpdateMemoryTextRows shares one commit between all the updates: each commit
+// waits for the disk, so one per row made thousands of rows slow. Callers pass
+// a batch of moderate size, as its rows and the write lock are held meanwhile.
+func (m *mariadbStore) UpdateMemoryTextRows(ctx context.Context, chatSessionID string, updates []MemoryTextUpdate) []MemoryTextUpdateResult {
+	results := make([]MemoryTextUpdateResult, len(updates))
+	if len(updates) == 0 {
+		return results
+	}
+	if err := m.updateMemoryTextBatch(ctx, chatSessionID, updates, results); err != nil {
+		// Nothing of the batch was kept.
+		for i := range results {
+			results[i] = MemoryTextUpdateResult{Err: err}
+		}
+	}
+	return results
+}
+
+// updateMemoryTextBatch writes one batch in a transaction. A row that cannot
+// be written fails alone; an error means the transaction itself was lost.
+func (m *mariadbStore) updateMemoryTextBatch(ctx context.Context, chatSessionID string, updates []MemoryTextUpdate, results []MemoryTextUpdateResult) error {
 	if err := m.ensureDB(); err != nil {
-		return false, err
-	}
-	table, ok := MemoryTextTableByName(tableName)
-	if !ok || id <= 0 || len(after) == 0 {
-		return false, fmt.Errorf("invalid memory text update")
-	}
-	writable := memoryTextWritable(table)
-	sets, args := []string{}, []any{}
-	for _, name := range sortedMemoryTextKeys(after) {
-		if !writable[name] {
-			return false, fmt.Errorf("column %s of %s is not writable", name, table.Table)
-		}
-		sets = append(sets, name+" = ?")
-		args = append(args, after[name])
-	}
-	conds := []string{"id = ?", table.SessionColumn + " = ?"}
-	args = append(args, id, strings.TrimSpace(chatSessionID))
-	for _, name := range sortedMemoryTextKeys(before) {
-		if !writable[name] {
-			return false, fmt.Errorf("column %s of %s is not writable", name, table.Table)
-		}
-		conds = append(conds, "COALESCE(CAST("+name+" AS CHAR), '') = ?")
-		args = append(args, before[name])
+		return err
 	}
 	m.memoryDerivationWriteMu.Lock()
 	defer m.memoryDerivationWriteMu.Unlock()
-	res, err := m.db.ExecContext(ctx, "UPDATE "+table.Table+" SET "+strings.Join(sets, ", ")+" WHERE "+strings.Join(conds, " AND "), args...)
+	tx, err := m.db.BeginTx(ctx, nil)
 	if err != nil {
-		return false, err
+		return err
 	}
-	n, err := res.RowsAffected()
-	return n > 0, err
+	defer tx.Rollback()
+	for i, update := range updates {
+		query, args, err := memoryTextUpdateSQL(chatSessionID, update)
+		if err != nil {
+			results[i].Err = err
+			continue
+		}
+		res, err := tx.ExecContext(ctx, query, args...)
+		if err != nil {
+			// Only an answer of the server about this statement leaves the
+			// transaction open; a deadlock (1213) or a lost connection ended it.
+			var answered *mysql.MySQLError
+			if !errors.As(err, &answered) || answered.Number == 1213 {
+				return err
+			}
+			results[i].Err = err
+			continue
+		}
+		n, err := res.RowsAffected()
+		results[i] = MemoryTextUpdateResult{Written: err == nil && n > 0, Err: err}
+	}
+	return tx.Commit()
+}
+
+func memoryTextUpdateSQL(chatSessionID string, update MemoryTextUpdate) (string, []any, error) {
+	table, ok := MemoryTextTableByName(update.Table)
+	if !ok || update.ID <= 0 || len(update.After) == 0 {
+		return "", nil, fmt.Errorf("invalid memory text update")
+	}
+	writable := memoryTextWritable(table)
+	sets, args := []string{}, []any{}
+	for _, name := range sortedMemoryTextKeys(update.After) {
+		if !writable[name] {
+			return "", nil, fmt.Errorf("column %s of %s is not writable", name, table.Table)
+		}
+		sets = append(sets, name+" = ?")
+		args = append(args, update.After[name])
+	}
+	conds := []string{"id = ?", table.SessionColumn + " = ?"}
+	args = append(args, update.ID, strings.TrimSpace(chatSessionID))
+	for _, name := range sortedMemoryTextKeys(update.Before) {
+		if !writable[name] {
+			return "", nil, fmt.Errorf("column %s of %s is not writable", name, table.Table)
+		}
+		conds = append(conds, "COALESCE(CAST("+name+" AS CHAR), '') = ?")
+		args = append(args, update.Before[name])
+	}
+	return "UPDATE " + table.Table + " SET " + strings.Join(sets, ", ") + " WHERE " + strings.Join(conds, " AND "), args, nil
 }
 
 func sortedMemoryTextKeys(values map[string]string) []string {

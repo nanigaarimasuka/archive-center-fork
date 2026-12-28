@@ -176,7 +176,7 @@ func (s *Server) commitAcceptedMemoryAdmission(
 	}
 
 	desiredEvidence := buildMemoryAdmissionEvidence(
-		sid, turnIndex, extraction, content, languageContext, existingEvidence, now, result,
+		ctx, sid, turnIndex, extraction, content, languageContext, existingEvidence, now, result,
 	)
 	evidenceSnapshot := replaceCurrentCriticEvidence(
 		existingEvidence, sid, turnIndex, desiredEvidence,
@@ -668,6 +668,7 @@ func memoryAdmissionPerspectiveEvidenceContains(scope memoryPerspectiveEvidenceS
 }
 
 func buildMemoryAdmissionEvidence(
+	ctx context.Context,
 	sid string,
 	turnIndex int,
 	extraction map[string]any,
@@ -731,7 +732,7 @@ func buildMemoryAdmissionEvidence(
 			}
 		}
 		baseImportance := clampFloat(extractionFloatFromAny(extraction["importance_score"], 3), 1, 10) / 10.0
-		result.ConflictResolutions = append(result.ConflictResolutions, resolveCanonicalConflict(*evidence, existing)...)
+		result.addConflictReport(ctx, *evidence, existing)
 		result.RetentionDecisions = append(result.RetentionDecisions, applyRetentionPolicy(evidence, baseImportance, existing))
 		out = append(out, evidence)
 	}

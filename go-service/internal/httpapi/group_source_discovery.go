@@ -2267,18 +2267,16 @@ func sourceCandidateExtractionBatches(input store.SourceDiscoveryInput, sections
 	}
 	batches := [][]any{}
 	current := []any{}
+	currentRunes := 0
+	promptRunes := newForkSourceDiscoveryPromptRunes(input)
 	for _, section := range sections {
-		trial := append(append([]any{}, current...), section)
-		encoded, _ := json.Marshal(map[string]any{
-			"work_query": input.WorkQuery, "work_title": input.WorkTitle, "work_type": input.WorkType, "original_title": input.OriginalTitle,
-			"edition_hint": input.EditionHint, "language": input.Language, "sections": trial,
-		})
-		if len(current) > 0 && len([]rune(string(encoded))) > maxPromptRunes {
+		sectionRunes := forkJSONRunes(section)
+		if len(current) > 0 && promptRunes.with(len(current)+1, currentRunes+sectionRunes) > maxPromptRunes {
 			batches = append(batches, current)
-			current = []any{section}
+			current, currentRunes = []any{section}, sectionRunes
 			continue
 		}
-		current = trial
+		current, currentRunes = append(current, section), currentRunes+sectionRunes
 	}
 	if len(current) > 0 {
 		batches = append(batches, current)

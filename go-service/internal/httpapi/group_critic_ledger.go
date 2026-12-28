@@ -312,7 +312,7 @@ func (s *Server) buildCriticArchiveLedgerPreviewWithContext(ctx context.Context,
 		}
 	}
 
-	if memories, err := s.Store.ListMemories(ctx, req.ChatSessionID, fromTurn, toTurn); err != nil {
+	if memories, err := s.Store.ListMemories(store.WithoutEmbeddings(ctx), req.ChatSessionID, fromTurn, toTurn); err != nil {
 		builder.warn("memories_unavailable: " + err.Error())
 	} else {
 		builder.sourceCounts["memories"] = len(memories)

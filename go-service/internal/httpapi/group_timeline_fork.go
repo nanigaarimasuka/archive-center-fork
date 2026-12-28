@@ -56,14 +56,14 @@ func (s *Server) timelineDerivedTurns(ctx context.Context, sid string) ([]timeli
 	}
 	failed := func(err error) bool { return err != nil && !errors.Is(err, store.ErrNotEnabled) }
 
-	memories, err := s.Store.ListMemories(ctx, sid, 0, 0)
+	memories, err := s.Store.ListMemories(store.WithRowOutline(ctx), sid, 0, 0)
 	if failed(err) {
 		return nil, 0, err
 	}
 	for _, item := range memories {
 		count("memory", item.ChatSessionID, item.TurnIndex)
 	}
-	evidence, err := s.Store.ListEvidence(ctx, sid)
+	evidence, err := s.Store.ListEvidence(store.WithRowOutline(ctx), sid)
 	if failed(err) {
 		return nil, 0, err
 	}

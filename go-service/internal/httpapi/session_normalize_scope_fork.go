@@ -127,7 +127,7 @@ func (req adminSessionNormalizeRequest) addScope(out map[string]any) {
 // storedTurnsInRange lists the turns with raw text in the range. A rescan with
 // no turn list covers the whole session, so a range is spelled out instead.
 func (s *Server) storedTurnsInRange(ctx context.Context, sid string, turns normalizeTurnRange) ([]int, error) {
-	logs, err := s.Store.ListChatLogs(ctx, sid, 0, 0)
+	logs, err := s.Store.ListChatLogs(store.WithRowOutline(ctx), sid, 0, 0)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return nil, err
 	}
@@ -160,11 +160,11 @@ func (s *Server) redoTurnsInRange(ctx context.Context, sid string, req adminSess
 		result["status"], result["reason"] = "error", "turn_edit_store_unavailable"
 		return result, nil
 	}
-	logs, err := s.Store.ListChatLogs(ctx, sid, 0, 0)
+	turns := req.turnRange()
+	logs, err := s.Store.ListChatLogs(ctx, sid, turns.From, turns.To)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return nil, err
 	}
-	turns := req.turnRange()
 	texts := map[int]map[string]string{}
 	stored := []int{}
 	for _, log := range logs {

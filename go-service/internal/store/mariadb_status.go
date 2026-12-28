@@ -291,9 +291,7 @@ func (m *mariadbStore) ListStatusCurrentValues(ctx context.Context, chatSessionI
 		       current_value.write_state, current_value.created_at, current_value.updated_at
 		FROM status_current_values current_value
 		LEFT JOIN memory_source_revisions source_revision
-		  ON source_revision.chat_session_id = current_value.chat_session_id
-		 AND source_revision.source_revision = JSON_UNQUOTE(JSON_EXTRACT(current_value.evidence_json, '$.source_revision'))
-		 AND source_revision.lifecycle_state = 'active'
+		  ON ` + evidenceSourceRevisionSQL("current_value", "source_revision") + `
 		WHERE current_value.chat_session_id = ? AND current_value.write_state = 'current'
 		  AND (
 			NULLIF(JSON_UNQUOTE(JSON_EXTRACT(current_value.evidence_json, '$.source_revision')), '') IS NULL
@@ -351,22 +349,7 @@ func (m *mariadbStore) SaveStatusCurrentValue(ctx context.Context, value StatusC
 	}
 	now := nonZeroTime(value.CreatedAt)
 	state := firstNonEmptyString(value.WriteState, "current")
-	res, err := m.db.ExecContext(ctx, `
-		INSERT INTO status_current_values (
-			chat_session_id, registry_id, status_key, owner_scope, owner_id, owner_label,
-			value_kind, value_json, evidence_json, source_turn, write_state, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, 0), ?, ?)
-		ON DUPLICATE KEY UPDATE
-			id = LAST_INSERT_ID(id),
-			status_key = VALUES(status_key),
-			owner_label = VALUES(owner_label),
-			value_kind = VALUES(value_kind),
-			value_json = VALUES(value_json),
-			evidence_json = VALUES(evidence_json),
-			source_turn = VALUES(source_turn),
-			write_state = VALUES(write_state),
-			updated_at = CURRENT_TIMESTAMP(3)
-	`, value.ChatSessionID, value.RegistryID, value.StatusKey, value.OwnerScope, value.OwnerID, nullableString(value.OwnerLabel),
+	res, err := m.db.ExecContext(ctx, saveStatusCurrentValuesSQL(1), value.ChatSessionID, value.RegistryID, value.StatusKey, value.OwnerScope, value.OwnerID, nullableString(value.OwnerLabel),
 		value.ValueKind, value.ValueJSON, value.EvidenceJSON, value.SourceTurn, state, now)
 	if err != nil {
 		return value, err
@@ -630,8 +613,7 @@ func (m *mariadbStore) ApplyReversibleStatusTransition(ctx context.Context, tran
 				SELECT `+statusObservationTurnSQL("event")+`
 				FROM status_change_events event
 				LEFT JOIN memory_source_revisions source_revision
-				  ON source_revision.chat_session_id = event.chat_session_id
-				 AND source_revision.source_revision = JSON_UNQUOTE(JSON_EXTRACT(event.evidence_json, '$.source_revision'))
+				  ON `+evidenceSourceRevisionSQL("event", "source_revision")+`
 				WHERE event.chat_session_id = ? AND event.owner_scope = ? AND event.owner_id = ? AND event.status_key = ?
 				  AND `+statusProjectionSourceSQL("event", "source_revision")+`
 				  AND JSON_UNQUOTE(JSON_EXTRACT(event.evidence_json, '$.current_projection')) = 'true'
@@ -832,9 +814,7 @@ func (m *mariadbStore) latestActiveStatusEventIDTx(ctx context.Context, tx *sql.
 		SELECT prior.id
 		FROM status_change_events prior
 		LEFT JOIN memory_source_revisions source_revision
-		  ON source_revision.chat_session_id = prior.chat_session_id
-		 AND source_revision.source_revision = JSON_UNQUOTE(JSON_EXTRACT(prior.evidence_json, '$.source_revision'))
-		 AND source_revision.lifecycle_state = 'active'
+		  ON `+evidenceSourceRevisionSQL("prior", "source_revision")+`
 		WHERE prior.chat_session_id = ?
 		  AND `+statusProjectionSourceSQL("prior", "source_revision")+`
 		  AND prior.status_key = ?
@@ -972,9 +952,7 @@ func (m *mariadbStore) listStatusCurrentValuesWithExecutor(ctx context.Context, 
 		       current_value.write_state, current_value.created_at, current_value.updated_at
 		FROM status_current_values current_value
 		LEFT JOIN memory_source_revisions source_revision
-		  ON source_revision.chat_session_id = current_value.chat_session_id
-		 AND source_revision.source_revision = JSON_UNQUOTE(JSON_EXTRACT(current_value.evidence_json, '$.source_revision'))
-		 AND source_revision.lifecycle_state = 'active'
+		  ON `+evidenceSourceRevisionSQL("current_value", "source_revision")+`
 		WHERE current_value.chat_session_id = ? AND current_value.owner_scope = ? AND current_value.owner_id = ? AND current_value.status_key = ?
 		  AND `+statusProjectionSourceSQL("current_value", "source_revision")+`
 		  AND current_value.write_state = 'current'
@@ -1037,9 +1015,7 @@ func (m *mariadbStore) ListReversibleStatusCurrentValues(ctx context.Context, ch
 		       current_value.write_state, current_value.created_at, current_value.updated_at
 		FROM status_current_values current_value
 		LEFT JOIN memory_source_revisions source_revision
-		  ON source_revision.chat_session_id = current_value.chat_session_id
-		 AND source_revision.source_revision = JSON_UNQUOTE(JSON_EXTRACT(current_value.evidence_json, '$.source_revision'))
-		 AND source_revision.lifecycle_state = 'active'
+		  ON ` + evidenceSourceRevisionSQL("current_value", "source_revision") + `
 		WHERE current_value.chat_session_id = ?
 		  AND ` + statusProjectionSourceSQL("current_value", "source_revision") + `
 		  AND current_value.write_state = 'current'
@@ -1091,30 +1067,9 @@ func (m *mariadbStore) ListLatestReversibleCurrentProjectionEvents(ctx context.C
 		SELECT e.id, e.chat_session_id, e.registry_id, e.status_value_id, e.status_key, e.owner_scope, e.owner_id,
 		       e.event_kind, e.previous_value_json, e.new_value_json, e.evidence_json, e.source_turn,
 		       e.story_clock_json, e.event_state, e.created_at
-		FROM status_change_events e
-		LEFT JOIN memory_source_revisions source_revision
-		  ON source_revision.chat_session_id = e.chat_session_id
-		 AND source_revision.source_revision = JSON_UNQUOTE(JSON_EXTRACT(e.evidence_json, '$.source_revision'))
-		 AND source_revision.lifecycle_state = 'active'
-		WHERE e.chat_session_id = ?
-		  AND ` + statusProjectionSourceSQL("e", "source_revision") + `
-		  AND e.status_key IN (` + placeholders + `)
-		  AND JSON_UNQUOTE(JSON_EXTRACT(e.evidence_json, '$.current_projection')) = 'true'
-		  AND NOT EXISTS (
-			SELECT 1
-			FROM status_change_events newer
-			LEFT JOIN memory_source_revisions newer_source
-			  ON newer_source.chat_session_id = newer.chat_session_id
-			 AND newer_source.source_revision = JSON_UNQUOTE(JSON_EXTRACT(newer.evidence_json, '$.source_revision'))
-			 AND newer_source.lifecycle_state = 'active'
-			WHERE newer.chat_session_id = e.chat_session_id
-			  AND ` + statusProjectionSourceSQL("newer", "newer_source") + `
-			  AND newer.status_key = e.status_key
-			  AND newer.owner_scope = e.owner_scope
-			  AND newer.owner_id = e.owner_id
-			  AND JSON_UNQUOTE(JSON_EXTRACT(newer.evidence_json, '$.current_projection')) = 'true'
-			  AND (` + statusObservationTurnSQL("newer") + ` > ` + statusObservationTurnSQL("e") + ` OR (` + statusObservationTurnSQL("newer") + ` = ` + statusObservationTurnSQL("e") + ` AND newer.id > e.id))
-		  )
+		FROM (` + latestStatusProjectionSQL("event.status_key IN ("+placeholders+")") + `
+		) latest
+		JOIN status_change_events e ON e.id = latest.id
 		ORDER BY e.status_key ASC, e.owner_scope ASC, e.owner_id ASC
 	`
 	args := make([]any, 0, len(keys)+1)
@@ -1181,9 +1136,7 @@ func (m *mariadbStore) GetLatestCurrentProjectionStatusChangeEvent(ctx context.C
 		       event.story_clock_json, event.event_state, event.created_at
 		FROM status_change_events event
 		LEFT JOIN memory_source_revisions source_revision
-		  ON source_revision.chat_session_id = event.chat_session_id
-		 AND source_revision.source_revision = JSON_UNQUOTE(JSON_EXTRACT(event.evidence_json, '$.source_revision'))
-		 AND source_revision.lifecycle_state = 'active'
+		  ON `+evidenceSourceRevisionSQL("event", "source_revision")+`
 		WHERE event.chat_session_id = ?
 		  AND `+statusProjectionSourceSQL("event", "source_revision")+`
 		  AND event.status_key = ?

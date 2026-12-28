@@ -106,7 +106,7 @@ func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
 		}
 
 		// Memories
-		memories, err := s.Store.ListMemories(ctx, sid, 0, 0)
+		memories, err := s.Store.ListMemories(store.WithoutEmbeddings(ctx), sid, 0, 0)
 		if err != nil && !errors.Is(err, store.ErrNotEnabled) {
 			writeInternalError(w, err.Error())
 			return
@@ -305,7 +305,7 @@ func (s *Server) handleTimelineItem(w http.ResponseWriter, r *http.Request) {
 
 	switch itemType {
 	case "chat_log":
-		logs, err := s.Store.ListChatLogs(ctx, sid, 0, 0)
+		logs, err := s.Store.ListChatLogs(store.WithRowIDs(ctx, []int64{id}), sid, 0, 0)
 		if err != nil && !errors.Is(err, store.ErrNotEnabled) {
 			writeInternalError(w, err.Error())
 			return
@@ -328,7 +328,7 @@ func (s *Server) handleTimelineItem(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	case "memory":
-		memories, err := s.Store.ListMemories(ctx, sid, 0, 0)
+		memories, err := s.Store.ListMemories(store.WithRowIDs(ctx, []int64{id}), sid, 0, 0)
 		if err != nil && !errors.Is(err, store.ErrNotEnabled) {
 			writeInternalError(w, err.Error())
 			return
@@ -351,7 +351,7 @@ func (s *Server) handleTimelineItem(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	case "evidence":
-		evidence, err := s.Store.ListEvidence(ctx, sid)
+		evidence, err := s.Store.ListEvidence(store.WithRowIDs(ctx, []int64{id}), sid)
 		if err != nil && !errors.Is(err, store.ErrNotEnabled) {
 			writeInternalError(w, err.Error())
 			return

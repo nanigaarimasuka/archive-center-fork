@@ -41,8 +41,9 @@ async function persistentDelete(key) { store.delete(key); }
 function findReplacePendingKey(sid) { return "pending_" + sid; }
 let hostContext = {}, plan = null, logs = null;
 function captureSessionHostContextFromCache() { return hostContext; }
-async function computeActiveChatRescanDryRunPlan() { return plan; }
-async function explorerFetchAllChatLogsForSession() { return logs; }
+async function computeActiveChatRescanDryRunPlan() {
+  return plan && Object.assign({dbRows: logs.items, dbScanLimited: logs.limited}, plan);
+}
 ` + extractArchiveCenterJSFunction(t, src, "normalizeActiveChatRescanCompareText") + "\n" +
 		extractArchiveCenterJSFunction(t, src, "buildFindReplaceMatcher") + "\n" +
 		extractArchiveCenterJSFunction(t, src, "expandFindReplaceReplacement") + "\n" +

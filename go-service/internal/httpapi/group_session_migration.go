@@ -676,7 +676,7 @@ func (s *Server) handleSessionMigrateReindex(w http.ResponseWriter, r *http.Requ
 		}
 	}
 	if memoryCandidates {
-		memories, err := s.Store.ListMemories(r.Context(), targetSessionID, 0, 0)
+		memories, err := s.Store.ListMemories(store.WithoutEmbeddings(r.Context()), targetSessionID, 0, 0)
 		if err != nil {
 			writeInternalError(w, err.Error())
 			return
@@ -785,46 +785,6 @@ func (s *Server) handleSessionMigrateReindex(w http.ResponseWriter, r *http.Requ
 			}
 		}
 	}
-	docs := make([]vector.VectorDocument, 0, len(candidates))
-	for _, candidate := range candidates {
-		embedding := contextualizedEmbeddings[candidate.ID]
-		if !usesVoyageContextualizedEmbedding(embeddingConfig) {
-			embedding = parseFloat32JSONList(candidate.EmbeddingJSON)
-		}
-		if len(embedding) == 0 && !usesVoyageContextualizedEmbedding(embeddingConfig) {
-			resp.EmbeddingCallAttempted = true
-			embeddingJSON, _, err := callEmbedding(r.Context(), embeddingConfig, candidate.DocumentText)
-			if err != nil {
-				resp.Blocked = true
-				resp.BlockedReasons = append(resp.BlockedReasons, "embedding_failed")
-				resp.Errors = append(resp.Errors, candidate.ID+": "+err.Error())
-				resp.VerificationStatus = "embedding_failed"
-				writeJSON(w, http.StatusOK, resp)
-				return
-			}
-			embedding = parseFloat32JSONList(embeddingJSON)
-			if len(embedding) == 0 {
-				resp.Blocked = true
-				resp.BlockedReasons = append(resp.BlockedReasons, "embedding_result_invalid")
-				resp.VerificationStatus = "embedding_failed"
-				writeJSON(w, http.StatusOK, resp)
-				return
-			}
-		}
-		docs = append(docs, vector.VectorDocument{
-			ID:                    candidate.ID,
-			Embedding:             embedding,
-			Tier:                  candidate.Tier,
-			ChatSessionID:         candidate.ChatSessionID,
-			SourceTable:           candidate.SourceTable,
-			SourceRowID:           candidate.SourceRowID,
-			SchemaVersion:         candidate.SchemaVersion,
-			DocumentText:          candidate.DocumentText,
-			MigrationID:           candidate.MigrationID,
-			MigratedFromSessionID: candidate.MigratedFromSessionID,
-		})
-	}
-
 	before, err := s.Vector.Count(r.Context(), targetSessionID)
 	if err != nil {
 		resp.Blocked = true
@@ -834,16 +794,11 @@ func (s *Server) handleSessionMigrateReindex(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	resp.TargetVectorCountBefore = before
-	if len(docs) > 0 {
-		resp.VectorWriteAttempted = true
-		if err := s.Vector.Upsert(r.Context(), targetSessionID, docs); err != nil {
-			resp.Errors = append(resp.Errors, err.Error())
-			resp.VerificationStatus = "upsert_failed"
-			_ = migrationVectorStore.UpdateSessionMigrationVectorStatus(r.Context(), req.MigrationID, "vector_reindex_failed", 0, mustCompactJSON(resp.Errors))
-			writeJSON(w, http.StatusOK, resp)
-			return
-		}
-		resp.Upserted = len(docs)
+	// The documents are embedded and written in groups, so a failure keeps the
+	// groups before it. Running this step again writes the same documents.
+	if !s.writeSessionMigrationVectors(r.Context(), req.MigrationID, embeddingConfig, candidates, contextualizedEmbeddings, migrationVectorStore, &resp) {
+		writeJSON(w, http.StatusOK, resp)
+		return
 	}
 	after, err := s.Vector.Count(r.Context(), targetSessionID)
 	if err != nil {
@@ -862,16 +817,12 @@ func (s *Server) handleSessionMigrateReindex(w http.ResponseWriter, r *http.Requ
 		writeJSON(w, http.StatusOK, resp)
 		return
 	}
-	actualDocuments, err := lister.ListDocuments(r.Context(), targetSessionID)
+	actualIDs, err := listSessionVectorIDs(r.Context(), lister, targetSessionID)
 	if err != nil {
 		resp.Errors = append(resp.Errors, err.Error())
 		resp.VerificationStatus = "exact_id_readback_failed"
 		writeJSON(w, http.StatusOK, resp)
 		return
-	}
-	actualIDs := make([]string, 0, len(actualDocuments))
-	for _, document := range actualDocuments {
-		actualIDs = append(actualIDs, document.ID)
 	}
 	parity, err := parityStore.VerifySessionMigrationVectorParity(
 		r.Context(), req.MigrationID, store.SessionMigrationProofOperationSourceLock, actualIDs,
@@ -963,13 +914,9 @@ func (s *Server) sessionMigrationRevalidateCurrentTargetWithVector(
 	if err != nil {
 		return nil, err
 	}
-	documents, err := lister.ListDocuments(ctx, parityContext.TargetSessionID)
+	actualIDs, err := listSessionVectorIDs(ctx, lister, parityContext.TargetSessionID)
 	if err != nil {
 		return nil, err
-	}
-	actualIDs := make([]string, 0, len(documents))
-	for _, document := range documents {
-		actualIDs = append(actualIDs, document.ID)
 	}
 	return parityStore.VerifySessionMigrationVectorParity(ctx, migrationID, operation, actualIDs)
 }
@@ -1544,7 +1491,7 @@ func (s *Server) sessionMigrationPreviewCounts(ctx context.Context, sessionID st
 		return counts, warnings, nil
 	}
 
-	chatLogs, err := s.Store.ListChatLogs(ctx, sessionID, 0, 0)
+	chatLogs, err := s.Store.ListChatLogs(store.WithRowOutline(ctx), sessionID, 0, 0)
 	if err != nil {
 		return counts, warnings, sessionMigrationReadError("chat_logs", err)
 	}
@@ -1558,13 +1505,13 @@ func (s *Server) sessionMigrationPreviewCounts(ctx context.Context, sessionID st
 		counts.EffectiveInputs = len(inputs)
 	}
 
-	memories, err := s.Store.ListMemories(ctx, sessionID, 0, 0)
+	memories, err := s.Store.ListMemories(store.WithRowOutline(ctx), sessionID, 0, 0)
 	if err != nil {
 		return counts, warnings, sessionMigrationReadError("memories", err)
 	}
 	counts.Memories = len(memories)
 
-	evidence, err := s.Store.ListEvidence(ctx, sessionID)
+	evidence, err := s.Store.ListEvidence(store.WithRowOutline(ctx), sessionID)
 	if err != nil {
 		return counts, warnings, sessionMigrationReadError("direct_evidence", err)
 	}

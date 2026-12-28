@@ -91,7 +91,7 @@ func TestRescanPlanReadsDerivedTurnsOnce(t *testing.T) {
 		t.Skip("node is required for the derived turns fixture")
 	}
 	src := readArchiveCenterJS(t)
-	plan := extractArchiveCenterJSAsyncFunction(t, src, "computeActiveChatRescanDryRunPlan")
+	plan := extractArchiveCenterJSFunction(t, src, "forkContextMessagesBefore") + "\n" + extractArchiveCenterJSAsyncFunction(t, src, "computeActiveChatRescanDryRunPlan")
 	for _, marker := range []string{"rawOnly ? { items: [], total: 0, limited: false } : await explorerFetchTimelineItemsForSessionDryRun(sid)", "if (!rawOnly) worldRulesResult = await fetchWorldRules(sid)", "derivedMissingTurns = rawOnly ? [] :"} {
 		if !strings.Contains(plan, marker) {
 			t.Fatalf("the plan lacks %q", marker)

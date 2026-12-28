@@ -88,7 +88,7 @@ func (s *Server) handleCharactersGet(w http.ResponseWriter, r *http.Request) {
 		"characters":      characters,
 		"identity_links":  identityLinks,
 		"count":           len(characters),
-		"omitted_count":   characterOmittedCount(items, events, referenceTurn, recentMentionText, recentMentionKeywords),
+		"omitted_count":   characterOmittedCount(items, characters),
 	})
 }
 
@@ -647,25 +647,17 @@ func (s *Server) canonicalCharacterReadProjection(ctx context.Context, sid strin
 	}
 	if catalogReader, ok := s.Store.(store.EntityIdentityCatalogReader); ok {
 		if surfaces, err := catalogReader.ListActiveEntityIdentitySurfaces(ctx, sid); err == nil {
-			// Many surfaces name the same identity; resolve each identity once,
-			// concurrently up front.
 			ids := make([]string, len(surfaces))
 			for i, surface := range surfaces {
 				ids[i] = surface.StableEntityID
 			}
-			rootByID := lookupConcurrently(ids, identityLookupConcurrency, func(id string) string {
-				return s.characterIdentityRoot(ctx, sid, id)
-			})
+			rootByID := s.characterIdentityRoots(ctx, sid, ids)
+			nameKeysByID := map[string][]string{}
+			for canonicalNameKey, stableID := range out.StableIDs {
+				nameKeysByID[stableID] = append(nameKeysByID[stableID], canonicalNameKey)
+			}
 			for _, surface := range surfaces {
-				rootID, resolved := rootByID[surface.StableEntityID]
-				if !resolved {
-					rootID = s.characterIdentityRoot(ctx, sid, surface.StableEntityID)
-					rootByID[surface.StableEntityID] = rootID
-				}
-				for canonicalNameKey, stableID := range out.StableIDs {
-					if stableID != rootID {
-						continue
-					}
+				for _, canonicalNameKey := range nameKeysByID[rootByID[surface.StableEntityID]] {
 					label := strings.TrimSpace(surface.SurfaceText)
 					if label != "" && comparableEntityKey(label) != canonicalNameKey {
 						out.Aliases[canonicalNameKey] = appendUniqueString(out.Aliases[canonicalNameKey], label)
@@ -848,7 +840,7 @@ func (s *Server) characterCanonicalSurfaceMapForRead(ctx context.Context, sid st
 func (s *Server) characterReferenceTurn(ctx context.Context, sid string, characters []store.CharacterState) int {
 	ref := 0
 	if s.Store != nil {
-		if logs, err := s.Store.ListChatLogs(ctx, sid, 0, 0); err == nil {
+		if logs, err := s.Store.ListChatLogs(store.WithRowOutline(ctx), sid, 0, 0); err == nil {
 			for _, log := range logs {
 				if log.TurnIndex > ref {
 					ref = log.TurnIndex
@@ -932,9 +924,15 @@ func characterRecentMentionSignalFromLogs(logs []store.ChatLog, referenceTurn in
 func characterResponseItems(items []store.CharacterState, events []store.CharacterEvent, referenceTurn int, recentMentionText string, recentMentionKeywords map[string]struct{}) []map[string]any {
 	latest := latestCharacterStatesByName(items)
 	out := []map[string]any{}
+	// Every character is looked for in the same text: normalize it once.
+	recentMentionText = normalizeCharacterDescriptorText(recentMentionText)
+	eventsByName := map[string][]store.CharacterEvent{}
+	for _, event := range events {
+		eventsByName[event.CharacterName] = append(eventsByName[event.CharacterName], event)
+	}
 	for _, item := range latest {
-		recentEvents := recentCharacterEvents(events, item.CharacterName, 8)
-		snapshot := characterStaleSnapshot(item, recentEvents, referenceTurn, recentMentionText, recentMentionKeywords)
+		recentEvents := recentCharacterEvents(eventsByName[item.CharacterName], item.CharacterName, 8)
+		snapshot := characterStaleSnapshotIn(item, recentEvents, referenceTurn, recentMentionText, recentMentionKeywords)
 		if stale, _ := snapshot["is_stale"].(bool); stale {
 			continue
 		}
@@ -947,15 +945,9 @@ func characterResponseItems(items []store.CharacterState, events []store.Charact
 	return out
 }
 
-func characterOmittedCount(items []store.CharacterState, events []store.CharacterEvent, referenceTurn int, recentMentionText string, recentMentionKeywords map[string]struct{}) int {
-	omitted := 0
-	for _, item := range latestCharacterStatesByName(items) {
-		snapshot := characterStaleSnapshot(item, recentCharacterEvents(events, item.CharacterName, 8), referenceTurn, recentMentionText, recentMentionKeywords)
-		if stale, _ := snapshot["is_stale"].(bool); stale {
-			omitted++
-		}
-	}
-	return omitted
+// characterOmittedCount is how many characters characterResponseItems left out.
+func characterOmittedCount(items []store.CharacterState, shown []map[string]any) int {
+	return len(latestCharacterStatesByName(items)) - len(shown)
 }
 
 func latestCharacterStatesByName(items []store.CharacterState) []store.CharacterState {
@@ -1015,6 +1007,11 @@ func characterResponseItem(item store.CharacterState, snapshot map[string]any, l
 }
 
 func characterStaleSnapshot(item store.CharacterState, recentEvents []store.CharacterEvent, referenceTurn int, recentMentionText string, recentMentionKeywords map[string]struct{}) map[string]any {
+	return characterStaleSnapshotIn(item, recentEvents, referenceTurn, normalizeCharacterDescriptorText(recentMentionText), recentMentionKeywords)
+}
+
+// characterStaleSnapshotIn takes the recent text already normalized.
+func characterStaleSnapshotIn(item store.CharacterState, recentEvents []store.CharacterEvent, referenceTurn int, recentMentionText string, recentMentionKeywords map[string]struct{}) map[string]any {
 	lastObserved := item.TurnIndex
 	gapInt := 0
 	var gap any
@@ -1109,9 +1106,8 @@ func staleReasonIfNeeded(staleReason any, referenceTurn, gapInt, staleAfter int,
 	return nil
 }
 
-func descriptorRecentlyRementioned(name string, recentText string, recentKeywords map[string]struct{}) bool {
+func descriptorRecentlyRementioned(name string, rawRecentText string, recentKeywords map[string]struct{}) bool {
 	rawName := normalizeCharacterDescriptorText(name)
-	rawRecentText := normalizeCharacterDescriptorText(recentText)
 	if rawName != "" && strings.Contains(rawRecentText, rawName) {
 		return true
 	}

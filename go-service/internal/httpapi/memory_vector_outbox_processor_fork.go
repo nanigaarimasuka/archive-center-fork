@@ -17,9 +17,6 @@ import (
 func prepareBatchedMemoryVectorOperations(ctx context.Context, embeddingCfg completeTurnEmbeddingConfig, items []*store.MemoryVectorOutboxItem) (map[int64]vector.VectorDocument, map[int64]memoryVectorPreparationFailure) {
 	prepared := map[int64]vector.VectorDocument{}
 	failures := map[int64]memoryVectorPreparationFailure{}
-	if !embeddingCfg.hasConfig() {
-		return prepared, failures
-	}
 	type candidate struct {
 		item     *store.MemoryVectorOutboxItem
 		document vector.VectorDocument
@@ -31,14 +28,20 @@ func prepareBatchedMemoryVectorOperations(ctx context.Context, embeddingCfg comp
 			continue
 		}
 		var document vector.VectorDocument
-		if err := json.Unmarshal([]byte(item.DocumentJSON), &document); err != nil ||
-			len(document.Embedding) > 0 || strings.TrimSpace(document.DocumentText) == "" {
+		if err := json.Unmarshal([]byte(item.DocumentJSON), &document); err != nil {
+			continue
+		}
+		if len(document.Embedding) > 0 {
+			prepared[item.ID] = document
+			continue
+		}
+		if strings.TrimSpace(document.DocumentText) == "" {
 			continue
 		}
 		candidates = append(candidates, candidate{item: item, document: document})
 		texts = append(texts, document.DocumentText)
 	}
-	if len(candidates) < 2 {
+	if len(candidates) < 2 || !embeddingCfg.hasConfig() {
 		return prepared, failures
 	}
 	embeddings, resolvedModel, err := callDocumentEmbeddings(ctx, embeddingCfg, texts)

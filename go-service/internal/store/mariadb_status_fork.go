@@ -1,5 +1,11 @@
 package store
 
+import (
+	"context"
+	"slices"
+	"strings"
+)
+
 // evidenceSourceRevisionSQL matches a row's evidence to the source revision it
 // names. JSON text compares as binary, which cannot use the index on
 // source_revision, so every row read all of the session's revisions. The
@@ -16,8 +22,13 @@ func evidenceSourceRevisionSQL(alias, revisionAlias string) string {
 // latestStatusProjectionSQL lists the last projected event of every status
 // value in one session (its only argument), with that event's action. It
 // reads the session's events once; comparing each event with every other one
-// took a minute per edited turn in a long session.
-func latestStatusProjectionSQL() string {
+// took a minute per edited turn in a long session. More conditions on an event
+// may follow; their arguments come after the session's.
+func latestStatusProjectionSQL(conditions ...string) string {
+	more := ""
+	for _, condition := range conditions {
+		more += "\n\t\t\t  AND " + condition
+	}
 	return `
 		SELECT ranked.id, ranked.projection_action
 		FROM (
@@ -32,7 +43,7 @@ func latestStatusProjectionSQL() string {
 			  ON ` + evidenceSourceRevisionSQL("event", "source_revision") + `
 			WHERE event.chat_session_id = ?
 			  AND ` + statusProjectionSourceSQL("event", "source_revision") + `
-			  AND JSON_UNQUOTE(JSON_EXTRACT(event.evidence_json, '$.current_projection')) = 'true'
+			  AND JSON_UNQUOTE(JSON_EXTRACT(event.evidence_json, '$.current_projection')) = 'true'` + more + `
 		) ranked
 		WHERE ranked.recency = 1`
 }
@@ -103,4 +114,49 @@ func narrativePendingSnapshotsSQL() string {
 		  AND latest.projection_action = 'remove'
 		  AND JSON_EXTRACT(event.new_value_json, '$.pending_thread') IS NOT NULL
 		ORDER BY removed, row_id`
+}
+
+// StatusCurrentValueBatchSaver saves many current values with a few statements
+// instead of one each. The rows are the same as SaveStatusCurrentValue writes.
+type StatusCurrentValueBatchSaver interface {
+	SaveStatusCurrentValues(ctx context.Context, values []StatusCurrentValue) error
+}
+
+const statusCurrentValueRowBatch = 100
+
+func (m *mariadbStore) SaveStatusCurrentValues(ctx context.Context, values []StatusCurrentValue) error {
+	if err := m.ensureDB(); err != nil {
+		return err
+	}
+	for rows := range slices.Chunk(values, statusCurrentValueRowBatch) {
+		args := make([]any, 0, len(rows)*12)
+		for _, value := range rows {
+			args = append(args, value.ChatSessionID, value.RegistryID, value.StatusKey, value.OwnerScope, value.OwnerID,
+				nullableString(value.OwnerLabel), value.ValueKind, value.ValueJSON, value.EvidenceJSON, value.SourceTurn,
+				firstNonEmptyString(value.WriteState, "current"), nonZeroTime(value.CreatedAt))
+		}
+		if _, err := m.db.ExecContext(ctx, saveStatusCurrentValuesSQL(len(rows)), args...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func saveStatusCurrentValuesSQL(rows int) string {
+	return `
+		INSERT INTO status_current_values (
+			chat_session_id, registry_id, status_key, owner_scope, owner_id, owner_label,
+			value_kind, value_json, evidence_json, source_turn, write_state, created_at
+		) VALUES ` + strings.TrimSuffix(strings.Repeat("(?, ?, ?, ?, ?, ?, ?, ?, ?, NULLIF(?, 0), ?, ?), ", rows), ", ") + `
+		ON DUPLICATE KEY UPDATE
+			id = LAST_INSERT_ID(id),
+			status_key = VALUES(status_key),
+			owner_label = VALUES(owner_label),
+			value_kind = VALUES(value_kind),
+			value_json = VALUES(value_json),
+			evidence_json = VALUES(evidence_json),
+			source_turn = VALUES(source_turn),
+			write_state = VALUES(write_state),
+			updated_at = CURRENT_TIMESTAMP(3)
+	`
 }

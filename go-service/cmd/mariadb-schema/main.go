@@ -32,6 +32,7 @@ type schemaReport struct {
 	StatementsRun              int                                `json:"statements_run"`
 	MigrationFiles             []string                           `json:"migration_files,omitempty"`
 	CompatibilityStatementsRun int                                `json:"compatibility_statements_run,omitempty"`
+	StatementsUnchanged        int                                `json:"statements_unchanged,omitempty"`
 	ManagedBootstrap           bool                               `json:"managed_bootstrap,omitempty"`
 	VerifiedDataDir            string                             `json:"verified_datadir,omitempty"`
 	ManagedAccountVerified     bool                               `json:"managed_account_verified,omitempty"`
@@ -531,8 +532,14 @@ func splitSQLStatements(sqlText string) []string {
 }
 
 func applyStatements(ctx context.Context, db sqlExecer, statements []string, report *schemaReport) error {
-	for i, stmt := range statements {
-		if _, err := db.ExecContext(ctx, stmt); err != nil {
+	for i := 0; i < len(statements); i++ {
+		if constraintPairIsCurrent(ctx, db, statements, i) {
+			report.StatementsRun += 2
+			report.StatementsUnchanged += 2
+			i++
+			continue
+		}
+		if _, err := db.ExecContext(ctx, statements[i]); err != nil {
 			return fmt.Errorf("statement %d failed: %w", i+1, err)
 		}
 		report.StatementsRun++
@@ -581,6 +588,7 @@ func compatibilityMigrationStatements() []string {
 	statements = append(statements, memoryDerivationSchemaStatements()...)
 	statements = append(statements, "ALTER TABLE session_reference_bindings ADD COLUMN IF NOT EXISTS injection_enabled BOOLEAN NOT NULL DEFAULT FALSE AFTER enabled")
 	statements = append(statements, "ALTER TABLE session_reference_bindings ADD COLUMN IF NOT EXISTS reference_mode VARCHAR(50) NOT NULL DEFAULT 'supplement' AFTER binding_role")
+	statements = append(statements, forkSchemaStatements()...)
 	return statements
 }
 
@@ -605,8 +613,14 @@ func applyCompatibilityMigrations(ctx context.Context, db sqlExecer, report *sch
 		return errors.New("chat_logs uniqueness preflight found conflicting content for the same session, turn, and role")
 	}
 	statements := compatibilityMigrationStatements()
-	for i, stmt := range statements {
-		if _, err := db.ExecContext(ctx, stmt); err != nil {
+	for i := 0; i < len(statements); i++ {
+		if constraintPairIsCurrent(ctx, db, statements, i) {
+			report.CompatibilityStatementsRun += 2
+			report.StatementsUnchanged += 2
+			i++
+			continue
+		}
+		if _, err := db.ExecContext(ctx, statements[i]); err != nil {
 			return fmt.Errorf("compatibility statement %d failed: %w", i+1, err)
 		}
 		report.CompatibilityStatementsRun++

@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"context"
-	"encoding/json"
 	"strings"
 
 	"github.com/risulongmemory/archive-center-go/internal/store"
@@ -36,38 +35,68 @@ func memoryHasDocumentText(ctx context.Context, mem store.Memory) bool {
 // thousands of numbers into floats. Anything but a plain list of ordinary
 // numbers is left to the parser.
 func hasEmbeddingValues(raw string) bool {
-	list := strings.TrimSpace(raw)
-	if len(list) < 2 || list[0] != '[' || list[len(list)-1] != ']' {
+	count, ok := countPlainNumbers(strings.TrimSpace(raw))
+	if !ok {
 		return len(parseFloat32JSONList(raw)) > 0
 	}
-	digits := 0
-	for i := 1; i < len(list)-1; i++ {
-		switch c := list[i]; {
-		case c >= '0' && c <= '9':
-			digits++
-		case c == '-' || c == '+' || c == '.' || c == ',' || c == ' ':
-		case (c == 'e' || c == 'E') && !longExponent(list[i+1:]):
-		default:
-			return len(parseFloat32JSONList(raw)) > 0
-		}
-		// A number this long could be out of range; so could a long exponent.
-		if list[i] == ',' {
-			digits = 0
-		} else if digits > 200 {
-			return len(parseFloat32JSONList(raw)) > 0
-		}
-	}
-	return strings.TrimSpace(list[1:len(list)-1]) != "" && json.Valid([]byte(list))
+	return count > 0
 }
 
-func longExponent(rest string) bool {
-	digits := 0
-	for i := 0; i < len(rest); i++ {
-		if c := rest[i]; c >= '0' && c <= '9' {
-			digits++
-		} else if i > 0 || (c != '-' && c != '+') {
-			break
+// countPlainNumbers counts the numbers of a JSON list in one pass, without
+// making them. ok is false for whatever the parser should judge instead:
+// broken text, other values, and numbers that could be out of range.
+func countPlainNumbers(list string) (count int, ok bool) {
+	if len(list) < 2 || list[0] != '[' || list[len(list)-1] != ']' {
+		return 0, false
+	}
+	list = list[1 : len(list)-1]
+	i := 0
+	// digits skips a run of digits and returns its length.
+	digits := func() int {
+		start := i
+		for i < len(list) && list[i] >= '0' && list[i] <= '9' {
+			i++
+		}
+		return i - start
+	}
+	spaces := func() {
+		for i < len(list) && list[i] == ' ' {
+			i++
 		}
 	}
-	return digits > 2
+	for {
+		spaces()
+		if i < len(list) && list[i] == '-' {
+			i++
+		}
+		first := i
+		whole := digits()
+		if whole == 0 || whole > 200 || (whole > 1 && list[first] == '0') {
+			return 0, false
+		}
+		if i < len(list) && list[i] == '.' {
+			i++
+			if digits() == 0 {
+				return 0, false
+			}
+		}
+		if i < len(list) && (list[i] == 'e' || list[i] == 'E') {
+			i++
+			if i < len(list) && (list[i] == '-' || list[i] == '+') {
+				i++
+			}
+			if n := digits(); n == 0 || n > 2 {
+				return 0, false
+			}
+		}
+		count++
+		spaces()
+		if i == len(list) {
+			return count, true
+		}
+		if list[i] != ',' {
+			return 0, false
+		}
+		i++
+	}
 }

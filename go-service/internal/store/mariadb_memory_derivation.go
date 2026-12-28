@@ -242,64 +242,15 @@ func (m *mariadbStore) GetSourceRevision(ctx context.Context, chatSessionID, sou
 	if err := m.ensureDB(); err != nil {
 		return nil, err
 	}
-	source := &MemorySourceRevision{}
-	var sourceMessageID, sourceGenerationID, branchID sql.NullString
-	var supersededByRevision, invalidationReason sql.NullString
-	var userObservedContentHash, assistantObservedContentHash sql.NullString
-	var derivedResultHash sql.NullString
-	var derivedResultJSON sql.NullString
-	var criticInputSnapshotJSON sql.NullString
-	var criticInputSnapshotHash sql.NullString
-	var derivedAdmittedAt sql.NullTime
-	err := m.db.QueryRowContext(ctx, `
-		SELECT id, contract_version, source_revision, chat_session_id,
-		       logical_turn_id, turn_index, source_message_id,
-		       source_generation_id, branch_id, branch_state,
-		       raw_user_content, raw_assistant_content, combined_content_hash,
-		       user_observed_content_hash, assistant_observed_content_hash,
-		       hash_algorithm, host_observed_at_ms, lifecycle_state,
-		       superseded_by_revision, invalidation_reason,
-		       derived_admission_state, derived_admission_version,
-		       derived_extractor_version, derived_index_version,
-		       derived_result_hash, derived_result_json, derived_admitted_at,
-		       critic_input_snapshot_json, critic_input_snapshot_hash,
-		       created_at, updated_at
+	source, err := scanSourceRevision(m.db.QueryRowContext(ctx, `
+		SELECT `+sourceRevisionColumns(ctx)+`
 		FROM memory_source_revisions
 		WHERE chat_session_id = ? AND source_revision = ?
-	`, strings.TrimSpace(chatSessionID), strings.TrimSpace(sourceRevision)).Scan(
-		&source.ID, &source.ContractVersion, &source.SourceRevision,
-		&source.ChatSessionID, &source.LogicalTurnID, &source.TurnIndex,
-		&sourceMessageID, &sourceGenerationID, &branchID, &source.BranchState,
-		&source.UserContent, &source.AssistantContent,
-		&source.CombinedContentHash, &userObservedContentHash,
-		&assistantObservedContentHash, &source.HashAlgorithm,
-		&source.HostObservedAtMS, &source.LifecycleState,
-		&supersededByRevision, &invalidationReason,
-		&source.DerivedAdmissionState, &source.DerivedAdmissionVersion,
-		&source.DerivedExtractorVersion, &source.DerivedIndexVersion,
-		&derivedResultHash, &derivedResultJSON, &derivedAdmittedAt,
-		&criticInputSnapshotJSON, &criticInputSnapshotHash,
-		&source.CreatedAt, &source.UpdatedAt,
-	)
+	`, strings.TrimSpace(chatSessionID), strings.TrimSpace(sourceRevision)))
 	if err == sql.ErrNoRows {
 		return nil, ErrNotFound
 	}
-	if err != nil {
-		return nil, err
-	}
-	source.SourceMessageID = sourceMessageID.String
-	source.SourceGenerationID = sourceGenerationID.String
-	source.BranchID = branchID.String
-	source.UserObservedContentHash = userObservedContentHash.String
-	source.AssistantObservedContentHash = assistantObservedContentHash.String
-	source.SupersededByRevision = supersededByRevision.String
-	source.InvalidationReason = invalidationReason.String
-	source.DerivedResultHash = derivedResultHash.String
-	source.DerivedResultJSON = derivedResultJSON.String
-	source.DerivedAdmittedAt = derivedAdmittedAt.Time
-	source.CriticInputSnapshotJSON = criticInputSnapshotJSON.String
-	source.CriticInputSnapshotHash = criticInputSnapshotHash.String
-	return source, nil
+	return source, err
 }
 
 func (m *mariadbStore) SaveCriticInputSnapshot(
@@ -427,7 +378,7 @@ func (m *mariadbStore) listSourceRevisions(
 	rows, err := m.db.QueryContext(ctx, `
 		SELECT source_revision, chat_session_id, logical_turn_id, turn_index,
 		       source_message_id, source_generation_id, branch_id, branch_state,
-		       raw_user_content, raw_assistant_content, combined_content_hash,
+		       `+rowSelectionFromContext(ctx).columns("raw_user_content, raw_assistant_content", "raw_user_content", "raw_assistant_content")+`, combined_content_hash,
 		       assistant_observed_content_hash, hash_algorithm,
 		       host_observed_at_ms, lifecycle_state
 		FROM memory_source_revisions
@@ -1242,6 +1193,15 @@ func (m *mariadbStore) claimMemoryVectorOperations(ctx context.Context, leaseOwn
 		}
 	}()
 	now = nonZeroTime(now)
+	if items, err := m.claimListedMemoryVectorOperations(ctx, tx, leaseOwner, now, leaseDuration, operation); err != nil {
+		return nil, err
+	} else if len(items) > 0 {
+		if err := tx.Commit(); err != nil {
+			return nil, err
+		}
+		committed = true
+		return items, nil
+	}
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE memory_vector_outbox o
 		JOIN memory_source_revisions s ON s.source_revision = o.source_revision
@@ -1267,6 +1227,18 @@ func (m *mariadbStore) claimMemoryVectorOperations(ctx context.Context, leaseOwn
 		}
 		items = append(items, siblings...)
 	}
+	if err := leaseMemoryVectorOperations(ctx, tx, items, leaseOwner, now, leaseDuration); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	committed = true
+	m.listClaimableMemoryVectorOperations(ctx, now, operation)
+	return items, nil
+}
+
+func leaseMemoryVectorOperations(ctx context.Context, tx *sql.Tx, items []*MemoryVectorOutboxItem, leaseOwner string, now time.Time, leaseDuration time.Duration) error {
 	leaseUntil := now.Add(leaseDuration)
 	for _, claimed := range items {
 		claimed.LeaseOwner = leaseOwner
@@ -1279,29 +1251,22 @@ func (m *mariadbStore) claimMemoryVectorOperations(ctx context.Context, leaseOwn
 			    lease_until = ?, updated_at = ?
 			WHERE id = ?
 		`, leaseOwner, claimed.LeaseUntil, now, claimed.ID); err != nil {
-			return nil, err
+			return err
 		}
 	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-	committed = true
-	return items, nil
+	return nil
 }
 
-func selectMemoryVectorOperationForLease(ctx context.Context, tx *sql.Tx, now time.Time, operation string) (*MemoryVectorOutboxItem, error) {
-	operationClause := ""
-	args := []any{now, now, now}
-	if operation != "" {
-		operationClause = " AND o.operation = ?"
-		args = append(args, operation)
-	}
-	row := tx.QueryRowContext(ctx, `
+// memoryVectorOperationSelect and memoryVectorOperationClaimable pick the
+// operations that may be leased now; the condition takes the time three times.
+const memoryVectorOperationSelect = `
 		SELECT o.id, o.contract_version, o.operation_key, o.operation,
 		       o.chat_session_id, o.source_revision, o.document_id,
 		       o.document_json, o.embedding_ready, o.required_source_state,
 		       o.status, o.attempts, o.retry_after, o.lease_owner,
-		       o.lease_until, o.last_error, o.created_at, o.updated_at
+		       o.lease_until, o.last_error, o.created_at, o.updated_at`
+
+const memoryVectorOperationClaimable = `
 		FROM memory_vector_outbox o
 		JOIN memory_source_revisions s ON s.source_revision = o.source_revision
 		WHERE (
@@ -1336,7 +1301,16 @@ func selectMemoryVectorOperationForLease(ctx context.Context, tx *sql.Tx, now ti
 		      AND prior.document_id = o.document_id
 		      AND prior.id < o.id
 		      AND prior.status IN ('pending', 'leased', 'retryable', 'needs_embedding')
-		  )`+operationClause+`
+		  )`
+
+func selectMemoryVectorOperationForLease(ctx context.Context, tx *sql.Tx, now time.Time, operation string) (*MemoryVectorOutboxItem, error) {
+	operationClause := ""
+	args := []any{now, now, now}
+	if operation != "" {
+		operationClause = " AND o.operation = ?"
+		args = append(args, operation)
+	}
+	row := tx.QueryRowContext(ctx, memoryVectorOperationSelect+memoryVectorOperationClaimable+operationClause+`
 		ORDER BY o.created_at, o.id
 		LIMIT 1 FOR UPDATE
 	`, args...)
@@ -1443,7 +1417,12 @@ func (m *mariadbStore) CoalesceInactiveMemoryVectorDeleteOperations(
 		return 0, fmt.Errorf("chat session id is required")
 	}
 	now = nonZeroTime(now)
-	var total, afterID int64
+	first, err := m.firstWaitingVectorDelete(ctx, chatSessionID)
+	if err != nil || first == 0 {
+		return 0, err
+	}
+	var total int64
+	afterID := first - 1
 	for {
 		staleRejected, err := m.coalesceInactiveMemoryVectorDeleteBatch(ctx, chatSessionID, now, &afterID)
 		if err != nil {

@@ -867,12 +867,8 @@ func (m *mariadbStore) ListReferenceClaims(ctx context.Context, workID, continui
 	if err := rows.Close(); err != nil {
 		return nil, err
 	}
-	for i := range items {
-		knowers, err := m.listReferenceClaimKnowers(ctx, items[i].ClaimID)
-		if err != nil {
-			return nil, err
-		}
-		items[i].KnowerEntityIDs = knowers
+	if err := m.fillReferenceClaimKnowers(ctx, items); err != nil {
+		return nil, err
 	}
 	return items, nil
 }
@@ -909,25 +905,6 @@ func (m *mariadbStore) ReplaceReferenceClaimKnowers(ctx context.Context, claimID
 		}
 	}
 	return tx.Commit()
-}
-
-func (m *mariadbStore) listReferenceClaimKnowers(ctx context.Context, claimID string) ([]string, error) {
-	rows, err := m.db.QueryContext(ctx, `
-		SELECT entity_id FROM reference_claim_knowers WHERE claim_id = ? ORDER BY entity_id
-	`, strings.TrimSpace(claimID))
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []string{}
-	for rows.Next() {
-		var entityID string
-		if err := rows.Scan(&entityID); err != nil {
-			return nil, err
-		}
-		items = append(items, entityID)
-	}
-	return items, rows.Err()
 }
 
 func (m *mariadbStore) DeleteReferenceClaim(ctx context.Context, claimID string) error {

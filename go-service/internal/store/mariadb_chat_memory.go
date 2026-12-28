@@ -53,13 +53,15 @@ func (m *mariadbStore) ListChatLogs(ctx context.Context, chatSessionID string, f
 	if err := m.ensureDB(); err != nil {
 		return nil, err
 	}
+	selection := rowSelectionFromContext(ctx)
+	only, args := selection.where([]any{chatSessionID, fromTurn, fromTurn, toTurn, toTurn})
 	query := `
-		SELECT id, chat_session_id, turn_index, role, content, created_at
+		SELECT ` + selection.columns("id, chat_session_id, turn_index, role, content, created_at", "content") + `
 		FROM chat_logs
-		WHERE chat_session_id = ? AND (? <= 0 OR turn_index >= ?) AND (? <= 0 OR turn_index <= ?)
+		WHERE chat_session_id = ? AND (? <= 0 OR turn_index >= ?) AND (? <= 0 OR turn_index <= ?)` + only + `
 		ORDER BY turn_index ASC, id ASC
 	`
-	rows, err := m.db.QueryContext(ctx, query, chatSessionID, fromTurn, fromTurn, toTurn, toTurn)
+	rows, err := m.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -193,14 +195,14 @@ func (m *mariadbStore) ListMemories(ctx context.Context, chatSessionID string, f
 	if err := m.ensureDB(); err != nil {
 		return nil, err
 	}
+	selection := rowSelectionFromContext(ctx)
+	only, args := selection.where([]any{chatSessionID, fromTurn, fromTurn, toTurn, toTurn})
 	rows, err := m.db.QueryContext(ctx, `
-		SELECT id, chat_session_id, turn_index, summary_json, embedding, embedding_model,
-			importance, emotional_boost, evidence, emotional_intensity,
-			narrative_significance, place_wing, place_room, created_at
+		SELECT `+selection.columns(memoryColumns, memoryLongColumns...)+`
 		FROM memories
-		WHERE chat_session_id = ? AND (? <= 0 OR turn_index >= ?) AND (? <= 0 OR turn_index <= ?)
+		WHERE chat_session_id = ? AND (? <= 0 OR turn_index >= ?) AND (? <= 0 OR turn_index <= ?)`+only+`
 		ORDER BY turn_index ASC, id ASC
-	`, chatSessionID, fromTurn, fromTurn, toTurn, toTurn)
+	`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -248,13 +250,13 @@ func (m *mariadbStore) ListMemoriesRange(ctx context.Context, chatSessionID stri
 			idClause = " OR id IN (" + strings.Join(placeholders, ",") + ")"
 		}
 	}
+	selection := rowSelectionFromContext(ctx)
+	only, args := selection.where(args)
 	rows, err := m.db.QueryContext(ctx, `
-		SELECT id, chat_session_id, turn_index, summary_json, embedding, embedding_model,
-			importance, emotional_boost, evidence, emotional_intensity,
-			narrative_significance, place_wing, place_room, created_at
+		SELECT `+selection.columns(memoryColumns, memoryLongColumns...)+`
 		FROM memories
 		WHERE chat_session_id = ?
-			AND (turn_index < 0 OR ((? <= 0 OR turn_index >= ?) AND (? <= 0 OR turn_index <= ?))`+idClause+`)
+			AND (turn_index < 0 OR ((? <= 0 OR turn_index >= ?) AND (? <= 0 OR turn_index <= ?))`+idClause+`)`+only+`
 		ORDER BY turn_index ASC, id ASC
 	`, args...)
 	if err != nil {
@@ -510,18 +512,22 @@ func (m *mariadbStore) SaveEvidence(ctx context.Context, e *DirectEvidence) erro
 }
 
 func (m *mariadbStore) ListEvidence(ctx context.Context, chatSessionID string) ([]DirectEvidence, error) {
+	return m.queryEvidence(ctx, "chat_session_id = ?", chatSessionID)
+}
+
+// queryEvidence lists the rows matching condition by start turn, then id.
+func (m *mariadbStore) queryEvidence(ctx context.Context, condition string, args ...any) ([]DirectEvidence, error) {
 	if err := m.ensureDB(); err != nil {
 		return nil, err
 	}
+	selection := rowSelectionFromContext(ctx)
+	only, args := selection.where(args)
 	rows, err := m.db.QueryContext(ctx, `
-		SELECT id, chat_session_id, evidence_kind, evidence_text, source_turn_start, source_turn_end,
-			turn_anchor, source_message_ids_json, source_hash, archive_state, capture_stage,
-			capture_verification, committed_gate, lineage_json, repair_needed, tombstoned,
-			superseded_by_id, created_at
+		SELECT `+selection.columns(evidenceColumns, evidenceLongColumns...)+`
 		FROM direct_evidence_records
-		WHERE chat_session_id = ?
+		WHERE `+condition+only+`
 		ORDER BY source_turn_start ASC, id ASC
-	`, chatSessionID)
+	`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -571,11 +577,10 @@ func (m *mariadbStore) ListEvidenceRange(ctx context.Context, chatSessionID stri
 			idClause = " OR id IN (" + strings.Join(placeholders, ",") + ")"
 		}
 	}
+	selection := rowSelectionFromContext(ctx)
+	only, args := selection.where(args)
 	rows, err := m.db.QueryContext(ctx, `
-		SELECT id, chat_session_id, evidence_kind, evidence_text, source_turn_start, source_turn_end,
-			turn_anchor, source_message_ids_json, source_hash, archive_state, capture_stage,
-			capture_verification, committed_gate, lineage_json, repair_needed, tombstoned,
-			superseded_by_id, created_at
+		SELECT `+selection.columns(evidenceColumns, evidenceLongColumns...)+`
 		FROM direct_evidence_records
 		WHERE chat_session_id = ?
 			AND tombstoned = FALSE
@@ -583,7 +588,7 @@ func (m *mariadbStore) ListEvidenceRange(ctx context.Context, chatSessionID stri
 			AND (
 				source_turn_start < 0 OR ((? <= 0 OR GREATEST(source_turn_start, source_turn_end, COALESCE(turn_anchor, 0)) >= ?)
 			 AND (? <= 0 OR GREATEST(source_turn_start, source_turn_end, COALESCE(turn_anchor, 0)) <= ?))`+idClause+`
-			)
+			)`+only+`
 		ORDER BY source_turn_start ASC, id ASC
 	`, args...)
 	if err != nil {
@@ -722,13 +727,15 @@ func (m *mariadbStore) ListAuditLogs(ctx context.Context, chatSessionID string, 
 	if err := m.ensureDB(); err != nil {
 		return nil, err
 	}
+	selection := rowSelectionFromContext(ctx)
+	details, args := selection.auditDetailsColumn()
+	only, args := selection.where(append(args, strings.TrimSpace(chatSessionID), chatSessionID, strings.TrimSpace(eventType), eventType))
 	querySQL := `
-		SELECT id, created_at, event_type, chat_session_id, target_type, target_id, summary, details_json, source
+		SELECT id, created_at, event_type, chat_session_id, target_type, target_id, summary, ` + details + `, source
 		FROM audit_logs
-		WHERE (? = '' OR chat_session_id = ?) AND (? = '' OR event_type = ?)
+		WHERE (? = '' OR chat_session_id = ?) AND (? = '' OR event_type = ?)` + only + `
 		ORDER BY created_at DESC, id DESC
 	`
-	args := []any{strings.TrimSpace(chatSessionID), chatSessionID, strings.TrimSpace(eventType), eventType}
 	if limit > 0 {
 		querySQL += "\nLIMIT ?"
 		args = append(args, limit)

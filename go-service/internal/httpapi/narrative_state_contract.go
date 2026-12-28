@@ -574,6 +574,10 @@ func narrativeLifecycleClaims(claims []narrativeStateClaim, extraction map[strin
 	deltas := mapFromAny(extraction["state_deltas"])
 	resolved = append(resolved, sliceFromAny(deltas["resolved_threads"])...)
 	resolved = append(resolved, sliceFromAny(mapFromAny(deltas["unresolved_threads"])["resolved"])...)
+	threadReadings := []narrativeThreadReading{}
+	if len(resolved) > 0 {
+		threadReadings = readNarrativeThreads(threadByKey)
+	}
 	for i, raw := range resolved {
 		item := mapFromAny(raw)
 		key := normalizeNarrativeLifecycleKey(stringFromMap(item, "lifecycle_key"))
@@ -582,19 +586,9 @@ func narrativeLifecycleClaims(claims []narrativeStateClaim, extraction map[strin
 			subject = extractionStringFromAny(raw)
 		}
 		matches := []store.PendingThread{}
-		for _, thread := range threadByKey {
-			metadata := parseJSONMap(thread.HookMetadataJSON)
-			threadLifecycle := normalizeNarrativeLifecycleKey(stringFromMap(metadata, "lifecycle_key"))
-			matched := key != "" && key == threadLifecycle
-			if key == "" && threadLifecycle == "" {
-				for _, value := range []string{thread.Title, thread.Description, stringFromMap(metadata, "subject"), stringFromMap(metadata, "title")} {
-					if subject != "" && normalizeArtifactDedupeText(subject) == normalizeArtifactDedupeText(value) {
-						matched = true
-					}
-				}
-			}
-			if matched {
-				matches = append(matches, thread)
+		for _, reading := range threadReadings {
+			if reading.resolvedBy(key, subject) {
+				matches = append(matches, reading.thread)
 			}
 		}
 		if len(matches) == 0 && (key != "" || subject != "") {
@@ -1261,97 +1255,9 @@ func restoreNarrativeCurrentStatesAfterRollback(ctx context.Context, st store.St
 			latest[event.OwnerID] = event
 		}
 	}
-	restored := 0
-	storylines, err := st.ListStorylines(ctx, sid)
-	if err != nil && !errors.Is(err, store.ErrNotEnabled) {
-		return 0, err
-	}
-	for _, event := range latest {
-		evidence := parseJSONMap(event.EvidenceJSON)
-		if stringFromMap(evidence, "projection_action") == "remove" {
-			// The latest repair records absence. Its pending snapshot is an
-			// exact undo value, not a narrative current value to resurrect.
-			continue
-		}
-		payload := map[string]any{}
-		if json.Unmarshal([]byte(event.NewValueJSON), &payload) != nil {
-			continue
-		}
-		claim := narrativeStateClaim{
-			Subject:          strings.TrimSpace(extractionStringFromAny(payload["subject"])),
-			StateSlot:        strings.TrimSpace(extractionStringFromAny(payload["state_slot"])),
-			PerspectiveOwner: strings.TrimSpace(extractionStringFromAny(payload["perspective_owner"])),
-		}
-		_, err := currentStore.SaveStatusCurrentValue(ctx, store.StatusCurrentValue{
-			ChatSessionID: sid,
-			RegistryID:    event.RegistryID,
-			StatusKey:     narrativeStateStatusKey,
-			OwnerScope:    event.OwnerScope,
-			OwnerID:       event.OwnerID,
-			OwnerLabel:    narrativeStateOwnerLabel(claim),
-			ValueKind:     "note",
-			ValueJSON:     event.NewValueJSON,
-			EvidenceJSON:  event.EvidenceJSON,
-			SourceTurn:    event.SourceTurn,
-			WriteState:    "current",
-			CreatedAt:     event.CreatedAt,
-			UpdatedAt:     time.Now().UTC(),
-		})
-		if err != nil {
-			return restored, err
-		}
-		if stringFromMap(evidence, "source_revision") == "" && payload["repair_pending_snapshot"] != true {
-			if snapshot := narrativePendingSnapshot(payload); snapshot != nil {
-				if saver, ok := st.(pendingThreadSaver); ok {
-					threads, err := st.ListPendingThreads(ctx, sid, "all")
-					if err != nil {
-						return restored, err
-					}
-					snapshot.ID = 0
-					for _, thread := range threads {
-						if thread.ThreadKey == snapshot.ThreadKey {
-							snapshot.ID = thread.ID
-							break
-						}
-					}
-					snapshot.UpdatedAt = time.Now().UTC()
-					if err := saver.SavePendingThread(ctx, snapshot); err != nil {
-						return restored, err
-					}
-				}
-			}
-		}
-		if snapshot := narrativePendingSnapshot(payload); snapshot != nil {
-			if saver, ok := st.(storylineSaver); ok {
-				item := narrativePendingStoryline(sid, *snapshot, nil, time.Now().UTC())
-				key := stringFromMap(parseJSONMap(item.OngoingTensionsJSON), "lifecycle_key")
-				present := false
-				for _, existing := range storylines {
-					if key != "" {
-						present = stringFromMap(parseJSONMap(existing.OngoingTensionsJSON), "lifecycle_key") == key
-					} else {
-						present = existing.Name == item.Name
-					}
-					if present {
-						break
-					}
-				}
-				if !present {
-					for _, prior := range before.Storylines {
-						priorKey := stringFromMap(parseJSONMap(prior.OngoingTensionsJSON), "lifecycle_key")
-						if (key != "" && key == priorKey) || (key == "" && item.Name == prior.Name) {
-							item.Pinned, item.Suppressed, item.UserCorrected = prior.Pinned, prior.Suppressed, prior.UserCorrected
-							break
-						}
-					}
-					if err := saver.SaveStoryline(ctx, item); err != nil {
-						return restored, err
-					}
-					storylines = append(storylines, *item)
-				}
-			}
-		}
-		restored++
+	restored, err := saveNarrativeRestoredStates(ctx, st, currentStore, sid, latest, before)
+	if err != nil {
+		return restored, err
 	}
 	if len(priorTrust) > 0 {
 		if err := restoreNarrativeManualTrust(ctx, st, sid, before); err != nil {

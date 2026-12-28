@@ -44,7 +44,7 @@ func (s *Server) runAdminRescanWithProgress(ctx context.Context, sid string, req
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return nil, err
 	}
-	memories, err := s.Store.ListMemories(ctx, sid, 0, 0)
+	memories, err := s.Store.ListMemories(store.WithoutEmbeddings(ctx), sid, 0, 0)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return nil, err
 	}
@@ -625,7 +625,7 @@ func (s *Server) runAdminRescanWithProgress(ctx context.Context, sid string, req
 			if listed, listErr := s.Store.ListChatLogs(ctx, sid, 0, 0); listErr == nil {
 				postLogs = listed
 			}
-			if listed, listErr := s.Store.ListMemories(ctx, sid, 0, 0); listErr == nil {
+			if listed, listErr := s.Store.ListMemories(store.WithoutEmbeddings(ctx), sid, 0, 0); listErr == nil {
 				postMemories = listed
 			}
 			if listed, listErr := s.Store.ListEvidence(ctx, sid); listErr == nil {
@@ -779,7 +779,7 @@ func (s *Server) runAdminRescanWithProgress(ctx context.Context, sid string, req
 		if listed, err := s.Store.ListChatLogs(ctx, sid, 0, 0); err == nil {
 			postLogs = listed
 		}
-		if listed, err := s.Store.ListMemories(ctx, sid, 0, 0); err == nil {
+		if listed, err := s.Store.ListMemories(store.WithoutEmbeddings(ctx), sid, 0, 0); err == nil {
 			postMemories = listed
 		}
 		if listed, err := s.Store.ListEvidence(ctx, sid); err == nil {
@@ -918,7 +918,8 @@ func (s *Server) adminRescanSourceProjectionComplete(
 		strings.TrimSpace(source.DerivedResultHash) == "" || strings.TrimSpace(source.DerivedResultJSON) == "" {
 		return false, nil
 	}
-	logs, err := s.Store.ListAuditLogs(ctx, source.ChatSessionID, "critic_ingest_trace", 0)
+	turnOnly := store.WithAuditTarget(ctx, "turn", int64(source.TurnIndex))
+	logs, err := s.Store.ListAuditLogs(turnOnly, source.ChatSessionID, "critic_ingest_trace", 0)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return false, err
 	}
@@ -1597,7 +1598,7 @@ func (s *Server) backfillEpisodeSummariesFromChatLogs(ctx context.Context, sid s
 		interval = normalizedEpisodeInterval(0)
 	}
 	if memories == nil {
-		if listed, err := s.Store.ListMemories(ctx, sid, 0, 0); err == nil {
+		if listed, err := s.Store.ListMemories(store.WithoutEmbeddings(ctx), sid, 0, 0); err == nil {
 			memories = listed
 		}
 	}
@@ -1635,6 +1636,8 @@ func (s *Server) backfillEpisodeSummariesFromChatLogs(ctx context.Context, sid s
 	existingCount := 0
 	skipped := 0
 	partialSkipped := 0
+	// The episodes there are, listed once: this run makes each range only once.
+	existing, existingErr := s.Store.ListEpisodeSummaries(ctx, sid, 0, 0, 0)
 	for fromTurn := minTurn; fromTurn <= maxTurn; fromTurn += interval {
 		fullToTurn := fromTurn + interval - 1
 		if fullToTurn > maxTurn {
@@ -1665,8 +1668,7 @@ func (s *Server) backfillEpisodeSummariesFromChatLogs(ctx context.Context, sid s
 			skipped++
 			continue
 		}
-		existing, err := s.Store.ListEpisodeSummaries(ctx, sid, 0, fromTurn, toTurn)
-		if err == nil {
+		if err := existingErr; err == nil {
 			foundExact := false
 			for _, item := range existing {
 				if item.FromTurn == fromTurn && item.ToTurn == toTurn {

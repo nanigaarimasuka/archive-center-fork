@@ -54,7 +54,7 @@ func (s *Server) buildNarrativeRecallPacketPreview(r *http.Request, sid string, 
 	warnings := []string{}
 	sourceCounts := map[string]int{}
 
-	memories, err := s.Store.ListMemories(ctx, sid, 0, 0)
+	memories, err := s.Store.ListMemories(store.WithoutEmbeddings(ctx), sid, 0, 0)
 	if err != nil && !errors.Is(err, store.ErrNotEnabled) {
 		warnings = append(warnings, "memories_unavailable: "+err.Error())
 	}

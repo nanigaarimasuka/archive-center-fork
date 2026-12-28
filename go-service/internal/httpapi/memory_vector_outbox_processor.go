@@ -82,6 +82,12 @@ func (s *Server) processMemoryVectorOutboxGroupPreferred(
 	if !ok {
 		return nil, store.ErrNotEnabled
 	}
+	embeddingCfg := s.completeTurnExtractionConfig(nil).Embedder
+	if !usesVoyageContextualizedEmbedding(embeddingCfg) {
+		// A contextualized embedding needs the texts of its own turn together;
+		// any other takes texts of any turn.
+		ctx = store.WithVectorGroupsAcrossTurns(ctx)
+	}
 	var items []*store.MemoryVectorOutboxItem
 	var err error
 	if preferredOperation != "" {
@@ -119,12 +125,12 @@ func (s *Server) processMemoryVectorOutboxGroupPreferred(
 	}
 	prepared := map[int64]vector.VectorDocument{}
 	preparationFailures := map[int64]memoryVectorPreparationFailure{}
-	embeddingCfg := s.completeTurnExtractionConfig(nil).Embedder
 	if usesVoyageContextualizedEmbedding(embeddingCfg) {
 		prepared, preparationFailures = prepareVoyageMemoryVectorOperations(vectorCtx, embeddingCfg, items)
 	} else {
 		prepared, preparationFailures = prepareBatchedMemoryVectorOperations(vectorCtx, embeddingCfg, items)
 	}
+	storedTogether := s.upsertMemoryVectorGroup(vectorCtx, items, prepared, embeddingCfg)
 	results := make([]memoryVectorProcessResult, 0, len(items))
 	var firstErr error
 	for _, item := range items {
@@ -138,7 +144,7 @@ func (s *Server) processMemoryVectorOutboxGroupPreferred(
 				copy := document
 				preparedDocument = &copy
 			}
-			itemResult, itemErr = s.processClaimedMemoryVectorOperation(ctx, vectorCtx, outbox, item, preparedDocument, leaseOwner, time.Now().UTC())
+			itemResult, itemErr = s.processClaimedMemoryVectorOperation(ctx, vectorCtx, outbox, item, preparedDocument, storedTogether, leaseOwner, time.Now().UTC())
 		}
 		results = append(results, itemResult)
 		if itemErr != nil && firstErr == nil {
@@ -305,6 +311,7 @@ func (s *Server) processClaimedMemoryVectorOperation(
 	outbox store.MemoryVectorOutboxStore,
 	item *store.MemoryVectorOutboxItem,
 	preparedDocument *vector.VectorDocument,
+	storedTogether []vector.VectorDocument,
 	leaseOwner string,
 	now time.Time,
 ) (memoryVectorProcessResult, error) {
@@ -322,12 +329,6 @@ func (s *Server) processClaimedMemoryVectorOperation(
 			result.CanonicalState = "permanent"
 			result.Failure = err.Error()
 			return result, s.failMemoryVectorOperationPermanently(ctx, outbox, item, leaseOwner, now, "materialized vector document is invalid: "+err.Error())
-		}
-		if strings.TrimSpace(document.ID) == "" {
-			document.ID = item.DocumentID
-		}
-		if strings.TrimSpace(document.ChatSessionID) == "" {
-			document.ChatSessionID = item.ChatSessionID
 		}
 		if document.Metadata != nil {
 			resolvedEmbeddingModel = strings.TrimSpace(extractionStringFromAny(document.Metadata["embedding_model"]))
@@ -360,30 +361,27 @@ func (s *Server) processClaimedMemoryVectorOperation(
 		if resolvedEmbeddingModel == "" {
 			resolvedEmbeddingModel = strings.TrimSpace(embeddingCfg.Model)
 		}
-		if resolvedEmbeddingModel != "" {
-			if document.Metadata == nil {
-				document.Metadata = map[string]any{}
+		finishMemoryVectorDocument(&document, item, resolvedEmbeddingModel)
+		readback := storedTogether
+		if !holdsVectorDocument(storedTogether, item.DocumentID) {
+			if err := s.Vector.Upsert(vectorCtx, item.ChatSessionID, []vector.VectorDocument{document}); err != nil {
+				result.CanonicalState = "retryable"
+				result.Failure = err.Error()
+				return result, s.retryMemoryVectorOperation(ctx, outbox, item, leaseOwner, now, &result, err.Error())
 			}
-			document.Metadata["embedding_model"] = resolvedEmbeddingModel
-		}
-		delete(document.Metadata, "contextualized_embedding_inputs")
-		delete(document.Metadata, "contextualized_embedding_index")
-		if err := s.Vector.Upsert(vectorCtx, item.ChatSessionID, []vector.VectorDocument{document}); err != nil {
-			result.CanonicalState = "retryable"
-			result.Failure = err.Error()
-			return result, s.retryMemoryVectorOperation(ctx, outbox, item, leaseOwner, now, &result, err.Error())
-		}
-		reader, ok := s.Vector.(vector.ExactDocumentReader)
-		if !ok {
-			result.CanonicalState = "retryable"
-			result.Failure = "vector exact readback is not supported"
-			return result, s.retryMemoryVectorOperation(ctx, outbox, item, leaseOwner, now, &result, result.Failure)
-		}
-		readback, readErr := reader.GetDocuments(vectorCtx, []string{item.DocumentID})
-		if readErr != nil {
-			result.CanonicalState = "retryable"
-			result.Failure = "vector upsert readback failed: " + readErr.Error()
-			return result, s.retryMemoryVectorOperation(ctx, outbox, item, leaseOwner, now, &result, result.Failure)
+			reader, ok := s.Vector.(vector.ExactDocumentReader)
+			if !ok {
+				result.CanonicalState = "retryable"
+				result.Failure = "vector exact readback is not supported"
+				return result, s.retryMemoryVectorOperation(ctx, outbox, item, leaseOwner, now, &result, result.Failure)
+			}
+			var readErr error
+			readback, readErr = reader.GetDocuments(vectorCtx, []string{item.DocumentID})
+			if readErr != nil {
+				result.CanonicalState = "retryable"
+				result.Failure = "vector upsert readback failed: " + readErr.Error()
+				return result, s.retryMemoryVectorOperation(ctx, outbox, item, leaseOwner, now, &result, result.Failure)
+			}
 		}
 		if verifyErr := verifyMemoryVectorUpsertReadback(item, document, readback); verifyErr != nil {
 			result.CanonicalState = "retryable"

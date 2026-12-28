@@ -5,6 +5,7 @@ import (
 	"sort"
 	"strings"
 	"unicode/utf16"
+	"unicode/utf8"
 
 	"github.com/risulongmemory/archive-center-go/internal/dto"
 	"github.com/risulongmemory/archive-center-go/internal/store"
@@ -600,8 +601,18 @@ func prepareOR1CHash(value string) string {
 		return ""
 	}
 	var hash int64 = 5381
-	for _, unit := range utf16.Encode([]rune(value)) {
+	add := func(unit rune) {
 		hash = ((hash << 5) + hash + int64(unit)) & 0x7fffffff
+	}
+	// UTF-16 units as the browser counts them, without building the whole
+	// UTF-16 text: replies and prompts are long.
+	for _, char := range value {
+		if high, low := utf16.EncodeRune(char); high != utf8.RuneError {
+			add(high)
+			add(low)
+		} else {
+			add(char)
+		}
 	}
 	return "or1c_" + strings.ToLower(fmt.Sprintf("%s", base36(hash)))
 }

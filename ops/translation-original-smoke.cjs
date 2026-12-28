@@ -25,7 +25,7 @@ const names = [
   'buildLanguageContextTrace','normalizeLanguageContextTrace','detectTextLanguageForTrace','normalizeLanguageCodeForTrace',
   'detectRecentAssistantOutputLanguage','isSupportedMemoryLanguageCode','buildLanguageFallbackChain',
   'buildRollbackAssistantObservations','buildPrepareMessageObservation','buildPrepareTurnHostObservations',
-  'computeActiveChatRescanDryRunPlan','buildActiveChatRescanDbRawMap','buildActiveChatRescanDerivedMap',
+  'computeActiveChatRescanDryRunPlan','forkContextMessagesBefore','buildActiveChatRescanDbRawMap','buildActiveChatRescanDerivedMap',
   'buildActiveChatRescanDryRunRows','buildActiveChatRescanPairsFromDbRawFallback',
   'normalizeActiveChatRescanCompareText','summarizeActiveChatRawMessageShape',
   'buildSessionNormalizeRepairEntriesFromDryRunPlan','sanitizeChatLogRepairEntry','runActiveChatRescanDryRun','escapeAttr','extractActiveChatMessageCount',

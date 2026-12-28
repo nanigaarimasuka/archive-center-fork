@@ -238,7 +238,7 @@ func (s *Server) adminCanonicalMemoryReplayCandidates(
 		!availability.MemoryAdmissionWritesEnabled() {
 		return nil, nil, nil, store.ErrNotEnabled
 	}
-	active, err := lister.ListActiveSourceRevisions(ctx, sid, 0, 0)
+	active, err := lister.ListActiveSourceRevisions(store.WithRowOutline(ctx), sid, 0, 0)
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -257,8 +257,13 @@ func (s *Server) adminCanonicalMemoryReplayCandidates(
 	candidates := make([]adminCanonicalMemoryReplayCandidate, 0, len(active))
 	failedTurns := []int64{}
 	errorsOut := []string{}
+	revisions := make([]string, 0, len(active))
 	for _, listed := range active {
-		source, err := sources.GetSourceRevision(ctx, sid, listed.SourceRevision)
+		revisions = append(revisions, listed.SourceRevision)
+	}
+	reads := readSourceRevisions(ctx, sources, sid, revisions)
+	for _, listed := range active {
+		source, err := reads[listed.SourceRevision].source, reads[listed.SourceRevision].err
 		if err != nil || source == nil {
 			failedTurns = append(failedTurns, int64(listed.TurnIndex))
 			if err == nil {
@@ -303,7 +308,16 @@ func (s *Server) replayAdminCanonicalMemories(
 	progress adminJobProgressFunc,
 	totalCandidates int,
 ) (processed, completed, vectorQueued, skipped int, failedTurns []int64, errorsOut []string) {
-	for _, candidate := range candidates {
+	embedder, _ := ctx.Value(replayEmbedderContextKey{}).(*replayEmbedder)
+	if embedder != nil {
+		aheadCtx, stop := context.WithCancel(ctx)
+		defer stop()
+		embedder.prefetch(aheadCtx, candidates)
+	}
+	for i, candidate := range candidates {
+		if embedder != nil {
+			embedder.save(i)
+		}
 		if ctx.Err() != nil {
 			errorsOut = append(errorsOut, "canonical memory replay canceled: "+ctx.Err().Error())
 			break
@@ -403,9 +417,9 @@ func (s *Server) runAdminReindexJob(ctx context.Context, sid string, req map[str
 	allEvidence := append([]store.DirectEvidence(nil), evidence...)
 	allWorldRules := append([]store.WorldRule(nil), worldRules...)
 	// The checks before anything is changed share one listing of the vectors.
-	checkCtx := withVectorListing(ctx, sid)
+	checkCtx := withVectorCheckRows(withVectorListing(ctx, sid), sid, memories, evidence, worldRules)
 	preIntegrity := s.adminReindexIntegrityReport(checkCtx, sid, allMemories, allEvidence, allWorldRules, strings.TrimSpace(cfg.Embedder.Model))
-	if !dryRun && !force && boolFromAny(preIntegrity["vector_index_current"]) {
+	if !dryRun && !force && len(replayTurns(ctx)) == 0 && boolFromAny(preIntegrity["vector_index_current"]) {
 		result := map[string]any{
 			"status":                 "ok",
 			"source":                 s.storeWriteSource(),
@@ -457,6 +471,9 @@ func (s *Server) runAdminReindexJob(ctx context.Context, sid string, req map[str
 	if !dryRun && !force && !reembedNeedsWholeSession(reembedReasons) {
 		if found, gapErr := s.adminVectorGaps(checkCtx, sid); gapErr == nil {
 			gaps = &found
+			for _, turn := range replayTurns(ctx) {
+				gaps.MissingTurns[turn] = true
+			}
 		} else {
 			vectorGapsError = gapErr.Error()
 		}
@@ -498,8 +515,14 @@ func (s *Server) runAdminReindexJob(ctx context.Context, sid string, req map[str
 	canonicalOwnerUnavailable := false
 	if !dryRun {
 		var err error
+		candidateCtx := ctx
+		if gaps != nil {
+			// Every turn is checked but only the gaps are replayed; those are
+			// read in full below.
+			candidateCtx = store.WithRowOutline(ctx)
+		}
 		canonicalCandidates, invalidSourceTurns, sourceErrors, err =
-			s.adminCanonicalMemoryReplayCandidates(ctx, sid, maxItems, turns)
+			s.adminCanonicalMemoryReplayCandidates(candidateCtx, sid, maxItems, turns)
 		if errors.Is(err, store.ErrNotEnabled) {
 			canonicalOwnerUnavailable = true
 			if len(allMemories) > 0 || len(allEvidence) > 0 {
@@ -578,6 +601,11 @@ func (s *Server) runAdminReindexJob(ctx context.Context, sid string, req map[str
 	canonicalSourcesFound := len(canonicalCandidates) > 0 || turns.active()
 	if gaps != nil {
 		canonicalCandidates = gaps.onlyGapCandidates(canonicalCandidates)
+		var failedReads []int64
+		var readErrors []string
+		canonicalCandidates, failedReads, readErrors = s.withFullSources(ctx, sid, canonicalCandidates)
+		invalidSourceTurns = append(invalidSourceTurns, failedReads...)
+		sourceErrors = append(sourceErrors, readErrors...)
 	}
 	canonicalReplayNeedsEmbedding := false
 	for _, candidate := range canonicalCandidates {
@@ -662,9 +690,15 @@ func (s *Server) runAdminReindexJob(ctx context.Context, sid string, req map[str
 		}
 	}
 	if !dryRun {
+		replayCtx := ctx
+		if lister, ok := s.Vector.(vector.DocumentLister); ok && !force && len(canonicalCandidates) > 0 {
+			if docs, err := listSessionVectors(checkCtx, lister, sid); err == nil {
+				replayCtx = s.withStoredVectors(ctx, sid, cfg.Embedder, docs, allMemories)
+			}
+		}
 		replayProcessed, replayCompleted, replayVectorQueued, replaySkipped, replayFailed, replayErrors :=
 			s.replayAdminCanonicalMemories(
-				ctx, cfg, canonicalCandidates,
+				replayCtx, cfg, canonicalCandidates,
 				s.Vector != nil && strings.TrimSpace(s.Cfg.ChromaEndpoint) != "",
 				progress, totalCandidates,
 			)
@@ -720,7 +754,8 @@ func (s *Server) runAdminReindexJob(ctx context.Context, sid string, req map[str
 	}
 	integrityReport := preIntegrity
 	var postIntegrity map[string]any
-	if !dryRun {
+	// With vectors still queued the check would be premature; none is reported.
+	if !dryRun && vectorReplaysQueued == 0 {
 		if refreshedMemories, err := s.Store.ListMemories(ctx, sid, 0, 0); err == nil {
 			allMemories = refreshedMemories
 		}
@@ -732,10 +767,6 @@ func (s *Server) runAdminReindexJob(ctx context.Context, sid string, req map[str
 		}
 		postIntegrity = s.adminReindexIntegrityReport(withVectorListing(ctx, sid), sid, allMemories, allEvidence, allWorldRules, strings.TrimSpace(cfg.Embedder.Model))
 		integrityReport = postIntegrity
-	}
-	if vectorReplaysQueued > 0 {
-		postIntegrity = nil
-		integrityReport = preIntegrity
 	}
 	postIntegrityStatus := "observed"
 	if dryRun {
@@ -964,7 +995,7 @@ func (s *Server) adminReindexIntegrityReport(ctx context.Context, sid string, me
 		}
 		if canonicalInventoryAvailable {
 			if lister, ok := s.Vector.(vector.DocumentLister); ok {
-				docs, err := listSessionVectors(ctx, lister, sid)
+				docs, err := listSessionVectorOutline(ctx, lister, sid)
 				if err != nil {
 					managedVectorListingError = err.Error()
 				} else {

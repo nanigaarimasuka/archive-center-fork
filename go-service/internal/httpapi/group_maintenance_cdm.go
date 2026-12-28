@@ -80,7 +80,7 @@ func (s *Server) buildMaintenanceContradictionDuplicatePreview(r *http.Request, 
 	warnings := []string{}
 	sourceCounts := map[string]int{}
 
-	memories, err := s.Store.ListMemories(ctx, sid, 0, 0)
+	memories, err := s.Store.ListMemories(store.WithoutEmbeddings(ctx), sid, 0, 0)
 	if err != nil {
 		warnings = append(warnings, "memories_unavailable: "+err.Error())
 	}
@@ -135,20 +135,21 @@ func (s *Server) buildMaintenanceContradictionDuplicatePreview(r *http.Request, 
 func maintenanceCDMScanMemoryDuplicates(memories []store.Memory) []maintenanceCDMCandidate {
 	out := []maintenanceCDMCandidate{}
 	maxScan := minInt(len(memories), 160)
+	texts := maintenanceCDMComparables(memories[:maxScan], maintenanceCDMMemoryText)
 	for i := 0; i < maxScan; i++ {
 		left := memories[i]
-		leftText := maintenanceCDMMemoryText(left)
+		leftText := texts[i].text
 		if strings.TrimSpace(leftText) == "" || !maintenanceCDMMemoryEvidenceBound(left) {
 			continue
 		}
 		for j := i + 1; j < maxScan; j++ {
 			right := memories[j]
-			rightText := maintenanceCDMMemoryText(right)
+			rightText := texts[j].text
 			if strings.TrimSpace(rightText) == "" || !maintenanceCDMMemoryEvidenceBound(right) {
 				continue
 			}
-			score := maintenanceCDMTextSimilarity(leftText, rightText)
-			if score < 0.72 && maintenanceCDMTextFingerprint(leftText) != maintenanceCDMTextFingerprint(rightText) {
+			score := texts[i].similarity(texts[j])
+			if score < 0.72 && texts[i].fingerprint != texts[j].fingerprint {
 				continue
 			}
 			confidence := maintenanceCDMRound(maintenanceCDMMaxFloat(score, 0.78))
@@ -177,6 +178,7 @@ func maintenanceCDMScanMemoryDuplicates(memories []store.Memory) []maintenanceCD
 func maintenanceCDMScanDirectEvidence(items []store.DirectEvidence) []maintenanceCDMCandidate {
 	out := []maintenanceCDMCandidate{}
 	maxScan := minInt(len(items), 160)
+	texts := maintenanceCDMComparables(items[:maxScan], func(item store.DirectEvidence) string { return strings.TrimSpace(item.EvidenceText) })
 	for i := 0; i < maxScan; i++ {
 		left := items[i]
 		if !maintenanceCDMEvidenceEvidenceBound(left) || left.Tombstoned {
@@ -187,14 +189,14 @@ func maintenanceCDMScanDirectEvidence(items []store.DirectEvidence) []maintenanc
 			if !maintenanceCDMEvidenceEvidenceBound(right) || right.Tombstoned {
 				continue
 			}
-			leftText := strings.TrimSpace(left.EvidenceText)
-			rightText := strings.TrimSpace(right.EvidenceText)
+			leftText := texts[i].text
+			rightText := texts[j].text
 			if leftText == "" || rightText == "" {
 				continue
 			}
 			sameHash := left.SourceHash != "" && right.SourceHash != "" && left.SourceHash == right.SourceHash
-			score := maintenanceCDMTextSimilarity(leftText, rightText)
-			if sameHash || score >= 0.78 || maintenanceCDMTextFingerprint(leftText) == maintenanceCDMTextFingerprint(rightText) {
+			score := texts[i].similarity(texts[j])
+			if sameHash || score >= 0.78 || texts[i].fingerprint == texts[j].fingerprint {
 				confidence := maintenanceCDMRound(maintenanceCDMMaxFloat(score, 0.9))
 				out = append(out, maintenanceCDMCandidate{
 					ID:             fmt.Sprintf("direct_evidence_duplicate_%d_%d", left.ID, right.ID),
@@ -272,14 +274,13 @@ func maintenanceCDMScanPendingThreads(threads []store.PendingThread, audits []st
 			})
 		}
 	}
+	texts := maintenanceCDMComparables(openThreads, maintenanceCDMThreadText)
 	for i := 0; i < len(openThreads); i++ {
 		left := openThreads[i]
-		leftText := maintenanceCDMThreadText(left)
 		for j := i + 1; j < len(openThreads); j++ {
 			right := openThreads[j]
-			rightText := maintenanceCDMThreadText(right)
-			score := maintenanceCDMTextSimilarity(leftText, rightText)
-			if score < 0.75 && maintenanceCDMTextFingerprint(leftText) != maintenanceCDMTextFingerprint(rightText) {
+			score := texts[i].similarity(texts[j])
+			if score < 0.75 && texts[i].fingerprint != texts[j].fingerprint {
 				continue
 			}
 			confidence := maintenanceCDMRound(maintenanceCDMMaxFloat(score, 0.8))
@@ -484,26 +485,6 @@ func maintenanceCDMAuditRef(item store.AuditLog) map[string]any {
 	}
 }
 
-func maintenanceCDMTextSimilarity(left, right string) float64 {
-	leftTokens := maintenanceCDMTokens(left)
-	rightTokens := maintenanceCDMTokens(right)
-	if len(leftTokens) == 0 || len(rightTokens) == 0 {
-		return 0
-	}
-	intersection := 0
-	union := map[string]bool{}
-	for token := range leftTokens {
-		union[token] = true
-		if rightTokens[token] {
-			intersection++
-		}
-	}
-	for token := range rightTokens {
-		union[token] = true
-	}
-	return float64(intersection) / float64(len(union))
-}
-
 func maintenanceCDMTokens(text string) map[string]bool {
 	tokens := map[string]bool{}
 	var current []rune
@@ -529,8 +510,7 @@ func maintenanceCDMTokens(text string) map[string]bool {
 	return tokens
 }
 
-func maintenanceCDMTextFingerprint(text string) string {
-	tokens := maintenanceCDMTokens(text)
+func maintenanceCDMTokenFingerprint(tokens map[string]bool) string {
 	ordered := make([]string, 0, len(tokens))
 	for token := range tokens {
 		ordered = append(ordered, token)

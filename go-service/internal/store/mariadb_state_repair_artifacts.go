@@ -110,7 +110,9 @@ func (m *mariadbStore) ListBodyRepairArtifacts(ctx context.Context, sid, entityI
 				evidenceID, _ := strconv.ParseInt(values[len(values)-1].String, 10, 64)
 				linked = evidenceIDs[evidenceID]
 			}
-			if !linked && (!bodyRepairTopic.MatchString(text) || !(entityID != "" && strings.Contains(text, entityID) || name != "" && strings.Contains(strings.ToLower(text), strings.ToLower(name)))) {
+			// Most rows are about someone else; look for the name before the slower
+			// topic pattern.
+			if !linked && (!(entityID != "" && strings.Contains(text, entityID) || name != "" && strings.Contains(strings.ToLower(text), strings.ToLower(name))) || !bodyRepairTopic.MatchString(text)) {
 				continue
 			}
 			change := StateRepairArtifactChange{Table: spec.table, ID: id, Before: map[string]*string{}, After: map[string]*string{}}

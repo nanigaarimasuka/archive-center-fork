@@ -1096,8 +1096,9 @@ func (s *Server) buildCompleteTurnCriticCanonicalContext(ctx context.Context, si
 	warnings := []string{}
 	selectedTurns := map[int]bool{}
 	previousTurnChars := 0
+	readSourceTurn, expectSourceTurns := s.criticSourceTurnReader(ctx, sid, turnIndex)
 	readPair := func(sourceTurn int, kind string) ([]map[string]any, bool) {
-		rows, err := s.Store.ListChatLogs(ctx, sid, sourceTurn, sourceTurn)
+		rows, err := readSourceTurn(sourceTurn)
 		if err != nil {
 			warnings = append(warnings, err.Error())
 			return nil, false
@@ -1139,7 +1140,7 @@ func (s *Server) buildCompleteTurnCriticCanonicalContext(ctx context.Context, si
 			}
 		}
 	}
-	rows, err := s.Store.ListMemories(ctx, sid, 0, maxInt(turnIndex-1, 0))
+	rows, err := s.Store.ListMemories(store.WithoutEmbeddings(ctx), sid, 0, maxInt(turnIndex-1, 0))
 	selectionTrace := map[string]any{}
 	if err != nil {
 		warnings = append(warnings, err.Error())
@@ -1151,9 +1152,16 @@ func (s *Server) buildCompleteTurnCriticCanonicalContext(ctx context.Context, si
 			}
 		}
 		eligible, projectionTrace := projectPrepareTurnGeneralMemories(eligible)
-		selection := selectPrepareTurnMemoryLanes(eligible, query, len(eligible))
+		selection := selectPrepareTurnMemoryLanesWithPreparedRecall(eligible, eligible, query, len(eligible), nil, criticMemorySelectionPreparation(eligible))
 		selectionTrace = selection.Trace
 		selectionTrace["public_projection"] = projectionTrace
+		sourceTurns := map[int]bool{}
+		for _, memory := range selection.Relevant {
+			if !selectedTurns[memory.TurnIndex] {
+				sourceTurns[memory.TurnIndex] = true
+			}
+		}
+		expectSourceTurns(sourceTurns)
 		for _, memory := range selection.Relevant {
 			if !selectedTurns[memory.TurnIndex] {
 				pair, ok := readPair(memory.TurnIndex, "relevant_memory_source_turn")
@@ -1272,7 +1280,7 @@ func (s *Server) buildCompleteTurnCriticCharacterNames(ctx context.Context, sid 
 	})
 	// Short names must not disappear merely because they are the shortest
 	// words in this sentence; keep the existing recall term forms unranked.
-	terms := prepareTurnRecallTerms(query)
+	mentioned := newCriticNameQuery(query)
 	selected := []any{}
 	for _, id := range ids {
 		item := byID[id]
@@ -1282,15 +1290,11 @@ func (s *Server) buildCompleteTurnCriticCharacterNames(ctx context.Context, sid 
 		item["aliases"] = aliases
 		related := false
 		for _, surface := range append([]string{name}, aliases...) {
-			if prepareTurnPrioritySurfaceMatches(query, surface) {
-				related = true
-			}
 			// A short reference can retrieve a full-name candidate without
 			// inventing a surname split or asserting that it is a known alias.
-			for _, term := range terms {
-				if prepareTurnRecallContainsAnchor(surface, term) {
-					related = true
-				}
+			if mentioned.names(surface) || mentioned.hasTermWithin(surface) {
+				related = true
+				break
 			}
 		}
 		if related {
@@ -1348,6 +1352,7 @@ func applyCompleteTurnCriticAuxiliaryBudget(
 	characterNames := sliceFromAny(ledgerBase["character_names"])
 	delete(ledgerBase, "character_names")
 
+	similarity := tokenSimilarityTo(selectionQuery)
 	candidates := []completeTurnCriticAuxiliaryCandidate{}
 	excluded := []map[string]any{}
 	order := 0
@@ -1410,11 +1415,23 @@ func applyCompleteTurnCriticAuxiliaryBudget(
 		})
 		order++
 	}
+	referenceText := func(ref map[string]any) string {
+		return strings.Join([]string{stringFromMap(ref, "subject"), stringFromMap(ref, "title"), stringFromMap(ref, "value"), stringFromMap(ref, "description")}, " ")
+	}
+	referenceTexts := []string{}
+	for _, memory := range relevantMemories {
+		for _, lane := range criticReferenceLanes {
+			for _, raw := range sliceFromAny(memory[lane]) {
+				referenceTexts = append(referenceTexts, referenceText(mapFromAny(raw)))
+			}
+		}
+	}
+	relatedText := requestRelevanceOfTexts(selectionQuery, referenceTexts)
 	seenReferences := map[string]int{}
 	for _, memory := range relevantMemories {
 		turn := intFromAny(memory["turn_index"], 0)
 		summary := stringFromMap(memory, "summary")
-		relevance := simpleTokenSimilarity(selectionQuery, summary)
+		relevance := similarity(summary)
 		memoryID := fmt.Sprint(memory["id"])
 		// Keep the existing memory relevance and its state/thread bundle, but
 		// render structured support as cards instead of repeating the broad prose.
@@ -1442,15 +1459,15 @@ func applyCompleteTurnCriticAuxiliaryBudget(
 				if seenMemoryReferences[identity] {
 					continue
 				}
-				text := strings.Join([]string{stringFromMap(original, "subject"), stringFromMap(original, "title"), stringFromMap(original, "value"), stringFromMap(original, "description")}, " ")
-				if !prepareTurnRequestFirstRelevant(selectionQuery, selectionQuery, text) {
+				text := referenceText(original)
+				if !relatedText[text] {
 					continue
 				}
 				seenMemoryReferences[identity] = true
 				// The compact bundle uses the same existing reference relevance
 				// result; saved space does not admit unrelated sibling references.
 				supportMemory[lane] = append(sliceFromAny(supportMemory[lane]), original)
-				referenceRelevance := simpleTokenSimilarity(selectionQuery, text)
+				referenceRelevance := similarity(text)
 				if index, exists := seenReferences[identity]; exists {
 					// Preserve the best position the same identity already had in the
 					// existing ordering, without queuing another copy of its card.
@@ -1499,20 +1516,33 @@ func applyCompleteTurnCriticAuxiliaryBudget(
 		}
 		candidates = append(candidates, completeTurnCriticAuxiliaryCandidate{
 			Kind: "critic_archive_ledger", ID: id, Order: order,
-			Relevance: simpleTokenSimilarity(selectionQuery, summary), Value: item,
+			Relevance: similarity(summary), Value: item,
 		})
 		order++
 	}
-	for _, rule := range activeWorldRules {
+	type checkedRule struct {
+		persistent, related bool
+		relevance           float64
+	}
+	checkedRules := make([]checkedRule, len(activeWorldRules))
+	prepareTurnParallelFor(len(activeWorldRules), func(i int) {
+		rule := activeWorldRules[i]
 		scope := strings.ToLower(strings.TrimSpace(stringFromMap(rule, "scope")))
 		persistent := scope == "root" || scope == "global"
 		encoded, _ := json.Marshal(rule)
 		text := string(encoded)
-		id := extractionFirstNonEmpty(stringFromMap(rule, "key"), fmt.Sprint(order))
 		related := persistent || prepareTurnRequestFirstRelevant(
 			selectionQuery, selectionQuery, text, stringFromMap(rule, "scope_name"), stringFromMap(rule, "key"),
 		)
-		if !related {
+		checkedRules[i] = checkedRule{persistent: persistent, related: related}
+		if related {
+			checkedRules[i].relevance = similarity(text)
+		}
+	})
+	for i, rule := range activeWorldRules {
+		checked := checkedRules[i]
+		id := extractionFirstNonEmpty(stringFromMap(rule, "key"), fmt.Sprint(order))
+		if !checked.related {
 			excluded = append(excluded, map[string]any{
 				"kind": "active_world_rule", "id": id, "reason": "not_related_to_current_or_previous_turn",
 			})
@@ -1520,7 +1550,7 @@ func applyCompleteTurnCriticAuxiliaryBudget(
 		}
 		candidates = append(candidates, completeTurnCriticAuxiliaryCandidate{
 			Kind: "active_world_rule", ID: id, Order: order,
-			Relevance: simpleTokenSimilarity(selectionQuery, text), Persistent: persistent, Value: rule,
+			Relevance: checked.relevance, Persistent: checked.persistent, Value: rule,
 		})
 		order++
 	}
@@ -1563,41 +1593,8 @@ func applyCompleteTurnCriticAuxiliaryBudget(
 
 	selectedContext := append([]map[string]any(nil), mandatoryContext...)
 	selectedAuxiliaryContext := []map[string]any{}
-	selectedMemories := []map[string]any{}
-	selectMemory := func(candidate completeTurnCriticAuxiliaryCandidate) {
-		for i, existing := range selectedMemories {
-			if fmt.Sprint(existing["id"]) != fmt.Sprint(candidate.Value["id"]) ||
-				intFromAny(existing["turn_index"], 0) != candidate.TurnIndex {
-				continue
-			}
-			if candidate.Kind == "relevant_memory" {
-				selectedMemories[i] = candidate.Value
-				return
-			}
-			merged := cloneMapAny(existing)
-			for _, lane := range []string{"recorded_state_claims", "recorded_pending_threads"} {
-				refs := append([]any(nil), sliceFromAny(existing[lane])...)
-				for _, incoming := range sliceFromAny(candidate.Value[lane]) {
-					found := false
-					for _, present := range refs {
-						if referenceIdentity(mapFromAny(present)) == referenceIdentity(mapFromAny(incoming)) {
-							found = true
-							break
-						}
-					}
-					if !found {
-						refs = append(refs, incoming)
-					}
-				}
-				if len(refs) > 0 {
-					merged[lane] = refs
-				}
-			}
-			selectedMemories[i] = merged
-			return
-		}
-		selectedMemories = append(selectedMemories, candidate.Value)
-	}
+	memorySelection := newCriticMemorySelection(referenceIdentity, latestReferences)
+	length := newCriticAuxiliaryLength(ledgerBase, memorySelection)
 	selectedLedgerItems := []any{}
 	selectedWorldRules := []map[string]any{}
 	selectedCharacterNames := []any{}
@@ -1605,6 +1602,7 @@ func applyCompleteTurnCriticAuxiliaryBudget(
 	selected := []map[string]any{}
 	truncated := []map[string]any{}
 	buildLedger := func() map[string]any {
+		selectedMemories := memorySelection.values()
 		if len(selectedLedgerItems) == 0 && len(selectedMemories) == 0 && len(selectedWorldRules) == 0 && len(selectedCharacterNames) == 0 && len(mapFromAny(ledgerBase["body_tracking"])) == 0 {
 			return nil
 		}
@@ -1627,14 +1625,7 @@ func applyCompleteTurnCriticAuxiliaryBudget(
 					for _, raw := range sliceFromAny(item[lane]) {
 						identity := referenceIdentity(mapFromAny(raw))
 						if !seen[identity] {
-							card := cloneMapAny(latestReferences[identity])
-							if stringFromMap(card, "title") == stringFromMap(card, "subject") {
-								delete(card, "title")
-							}
-							if stringFromMap(card, "description") == stringFromMap(card, "value") {
-								delete(card, "description")
-							}
-							cards = append(cards, card)
+							cards = append(cards, criticReferenceCard(latestReferences[identity]))
 							seen[identity] = true
 						}
 					}
@@ -1650,7 +1641,7 @@ func applyCompleteTurnCriticAuxiliaryBudget(
 				// Share field names once; retain whole values, conditions and source
 				// coordinates. No prose truncation or generated paraphrase is used.
 				fields := []string{}
-				for _, field := range []string{"lifecycle_key", "subject", "state_slot", "value", "transition", "title", "status", "description", "remaining_obligations", "claim_scope", "perspective_owner", "memory_id", "source_turn"} {
+				for _, field := range criticReferenceCardFields {
 					for _, card := range cards {
 						if _, exists := card[field]; exists {
 							fields = append(fields, field)
@@ -1678,23 +1669,12 @@ func applyCompleteTurnCriticAuxiliaryBudget(
 		}
 		return out
 	}
-	measure := func() int {
-		empty, _ := json.Marshal(map[string]any{"context_messages": []map[string]any{}, "archive_ledger": nil})
-		payload, _ := json.Marshal(map[string]any{
-			"context_messages": selectedAuxiliaryContext,
-			"archive_ledger":   buildLedger(),
-		})
-		chars := len([]rune(string(payload))) - len([]rune(string(empty)))
-		if chars < 0 {
-			return 0
-		}
-		return chars
-	}
 	budget := policy.AuxiliaryMaxChars
 	if budget < 0 {
 		budget = 0
 	}
-	used := measure()
+	// The length of the JSON that buildLedger and the context would give.
+	used := length.total()
 	baseChars := used
 	for _, candidate := range candidates {
 		if candidate.Kind == "relevant_memory_source_turn" && !selectedMemoryTurns[candidate.TurnIndex] {
@@ -1704,37 +1684,45 @@ func applyCompleteTurnCriticAuxiliaryBudget(
 			continue
 		}
 		before := used
-		var previousMemories []map[string]any
-		if candidate.Kind == "relevant_memory" || candidate.Kind == "relevant_memory_reference" {
-			previousMemories = append([]map[string]any(nil), selectedMemories...)
-		}
+		var undo func()
 		switch candidate.Kind {
 		case "character_names":
 			selectedCharacterNames = sliceFromAny(candidate.Value["entries"])
+			length.characterNames = jsonCharCount(selectedCharacterNames)
+			undo = func() { selectedCharacterNames, length.characterNames = nil, 0 }
 		case "relevant_memory", "relevant_memory_reference":
-			selectMemory(candidate)
+			undo = memorySelection.add(candidate)
 		case "relevant_memory_source_turn":
+			previous := length.context
+			for _, message := range candidate.Messages {
+				length.context.add(1, jsonCharCount(message))
+			}
 			selectedAuxiliaryContext = append(selectedAuxiliaryContext, candidate.Messages...)
+			undo = func() {
+				selectedAuxiliaryContext = selectedAuxiliaryContext[:len(selectedAuxiliaryContext)-len(candidate.Messages)]
+				length.context = previous
+			}
 		case "critic_archive_ledger":
+			previous := length.ledgerItems
+			length.ledgerItems.add(1, jsonCharCount(candidate.Value))
 			selectedLedgerItems = append(selectedLedgerItems, candidate.Value)
+			undo = func() {
+				selectedLedgerItems = selectedLedgerItems[:len(selectedLedgerItems)-1]
+				length.ledgerItems = previous
+			}
 		case "active_world_rule":
+			previous := length.worldRules
+			length.worldRules.add(1, jsonCharCount(candidate.Value))
 			selectedWorldRules = append(selectedWorldRules, candidate.Value)
+			undo = func() {
+				selectedWorldRules = selectedWorldRules[:len(selectedWorldRules)-1]
+				length.worldRules = previous
+			}
 		}
-		used = measure()
+		used = length.total()
 		if used > budget {
 			attemptedChars := used - before
-			switch candidate.Kind {
-			case "character_names":
-				selectedCharacterNames = nil
-			case "relevant_memory", "relevant_memory_reference":
-				selectedMemories = previousMemories
-			case "relevant_memory_source_turn":
-				selectedAuxiliaryContext = selectedAuxiliaryContext[:len(selectedAuxiliaryContext)-len(candidate.Messages)]
-			case "critic_archive_ledger":
-				selectedLedgerItems = selectedLedgerItems[:len(selectedLedgerItems)-1]
-			case "active_world_rule":
-				selectedWorldRules = selectedWorldRules[:len(selectedWorldRules)-1]
-			}
+			undo()
 			used = before
 			excluded = append(excluded, map[string]any{
 				"kind": candidate.Kind, "id": candidate.ID, "reason": "auxiliary_input_budget_exhausted",
@@ -1773,7 +1761,7 @@ func applyCompleteTurnCriticAuxiliaryBudget(
 	}
 	ledger := buildLedger()
 	covered := map[string]bool{}
-	for _, memory := range selectedMemories {
+	for _, memory := range memorySelection.values() {
 		for _, lane := range []string{"recorded_state_claims", "recorded_pending_threads"} {
 			for _, raw := range sliceFromAny(memory[lane]) {
 				covered[referenceIdentity(mapFromAny(raw))] = true
@@ -1815,39 +1803,15 @@ func buildCompleteTurnCriticIdentityIndex(latest map[string]map[string]any, refe
 		indexReferences[identity] = ref
 	}
 	latest = indexReferences
-	words := func(text string) []string {
-		return strings.FieldsFunc(strings.ToLower(text), func(r rune) bool {
-			return !(r == '_' || r == '-' || unicode.IsLetter(r) || unicode.IsNumber(r))
-		})
-	}
-	mentioned := func(subject string, queryWords []string) bool {
-		parts := words(subject)
-		if len(parts) == 0 {
-			return false
-		}
-		for start := 0; start+len(parts) <= len(queryWords); start++ {
-			match := true
-			for offset, part := range parts {
-				if !slices.Contains(prepareTurnRecallTermForms(queryWords[start+offset]), part) {
-					match = false
-					break
-				}
-			}
-			if match {
-				return true
-			}
-		}
-		return false
-	}
 	identities := make([]string, 0, len(latest))
-	queryWords, currentWords := words(query), words(currentQuery)
+	queryMentions, currentMentions := newSubjectMentions(query), newSubjectMentions(currentQuery)
 	current := map[string]bool{}
 	latestSubject := map[string]int{}
 	for identity, ref := range latest {
 		subject := stringFromMap(ref, "subject")
-		if !covered[identity] && mentioned(subject, queryWords) {
+		if !covered[identity] && queryMentions.has(subject) {
 			identities = append(identities, identity)
-			current[identity] = mentioned(subject, currentWords)
+			current[identity] = currentMentions.has(subject)
 			latestSubject[subject] = maxInt(latestSubject[subject], intFromAny(ref["source_turn"], 0))
 		}
 	}

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"database/sql"
@@ -271,6 +272,8 @@ type sessionMigrationRow struct {
 type sessionMigrationKeyMaps struct {
 	forward map[string]map[string]string
 	inverse map[string]map[string]string
+	// batches collects the map rows of a running copy; nil sends each at once.
+	batches *sessionMigrationMapBatches
 }
 
 type sessionMigrationDeferredFK struct {
@@ -612,6 +615,7 @@ func completeSessionMigrationSnapshotTx(ctx context.Context, tx *sql.Tx, req Ses
 	}
 
 	keyMaps := newSessionMigrationKeyMaps()
+	keyMaps.batches = newSessionMigrationMapBatches()
 	if err := sessionMigrationPrecomputeDeterministicKeys(manifest, sourceRows, req.TargetSessionID, keyMaps); err != nil {
 		return nil, err
 	}
@@ -693,47 +697,59 @@ func completeSessionMigrationSnapshotTx(ctx context.Context, tx *sql.Tx, req Ses
 		}
 	}
 	rowMapCount := 0
+	sourceHashes := make(map[string]string, len(manifest))
 	for _, entry := range manifest {
+		plan, _ := SessionMigrationExecutionPlanFor(entry.Table)
 		if entry.Policy != SessionMigrationPolicyCopy {
+			sourceHashes[entry.Table] = sessionMigrationReadyForParity(entry, plan, sourceRows[entry.Table], req.SourceSessionID)
 			continue
 		}
-		plan, _ := SessionMigrationExecutionPlanFor(entry.Table)
+		copyRows := sessionMigrationTableCopy{
+			tx: tx, migrationID: migrationID, entry: entry, plan: plan, targetSessionID: req.TargetSessionID, maps: keyMaps,
+			copied: func(row sessionMigrationPreparedRow) error {
+				sourceRow, targetRow := row.source, row.target
+				deferred = append(deferred, row.deferred...)
+				rowMapCount++
+				expected, ok := sessionMigrationExpectedVectorDocument(migrationID, entry.Table, plan, sourceRow, targetRow, req.SourceSessionID, req.TargetSessionID)
+				if ok && entry.Table == "precise_memory_units" {
+					ok = sessionMigrationPreciseVectorSourceActive(sourceRow, activeSourceRevisions)
+				}
+				if ok && entry.Table == "memories" {
+					sourceMemoryID := strings.TrimSpace(sourceRow.Values[plan.PrimaryKey[0]].Text)
+					sourceDocumentID := "memory:" + req.SourceSessionID + ":" + sourceMemoryID
+					projection, found := memoryProjectionOps[sourceDocumentID]
+					if !found {
+						return fmt.Errorf("session migration memory public projection authority is missing for %s; run canonical force reindex before retrying migration", sourceDocumentID)
+					}
+					if projection.SourceTurn != sessionMigrationCellInt(sourceRow.Values["turn_index"]) {
+						return fmt.Errorf("session migration memory public projection turn mismatch for %s; run canonical force reindex before retrying migration", sourceDocumentID)
+					}
+					if projection.Operation == "delete" {
+						ok = false
+					} else {
+						expected.DocumentText = projection.DocumentText
+					}
+				}
+				if ok {
+					if previous, duplicate := vectorExpected[expected.ID]; duplicate && previous.SourceTable != expected.SourceTable {
+						return fmt.Errorf("session migration vector expected ID collision %q", expected.ID)
+					}
+					// Only the ids and their tables count from here on.
+					expected.DocumentText, expected.EmbeddingJSON = "", ""
+					vectorExpected[expected.ID] = expected
+				}
+				return nil
+			},
+		}
 		for _, sourceRow := range sourceRows[entry.Table] {
-			targetRow, _, rowDeferred, err := sessionMigrationInsertManifestRow(
-				ctx, tx, migrationID, entry, plan, sourceRow, req.TargetSessionID, keyMaps,
-			)
-			if err != nil {
+			if err := copyRows.add(ctx, sourceRow); err != nil {
 				return nil, fmt.Errorf("session migration copy %s: %w", entry.Table, err)
 			}
-			deferred = append(deferred, rowDeferred...)
-			rowMapCount++
-			expected, ok := sessionMigrationExpectedVectorDocument(migrationID, entry.Table, plan, sourceRow, targetRow, req.SourceSessionID, req.TargetSessionID)
-			if ok && entry.Table == "precise_memory_units" {
-				ok = sessionMigrationPreciseVectorSourceActive(sourceRow, activeSourceRevisions)
-			}
-			if ok && entry.Table == "memories" {
-				sourceMemoryID := strings.TrimSpace(sourceRow.Values[plan.PrimaryKey[0]].Text)
-				sourceDocumentID := "memory:" + req.SourceSessionID + ":" + sourceMemoryID
-				projection, found := memoryProjectionOps[sourceDocumentID]
-				if !found {
-					return nil, fmt.Errorf("session migration memory public projection authority is missing for %s; run canonical force reindex before retrying migration", sourceDocumentID)
-				}
-				if projection.SourceTurn != sessionMigrationCellInt(sourceRow.Values["turn_index"]) {
-					return nil, fmt.Errorf("session migration memory public projection turn mismatch for %s; run canonical force reindex before retrying migration", sourceDocumentID)
-				}
-				if projection.Operation == "delete" {
-					ok = false
-				} else {
-					expected.DocumentText = projection.DocumentText
-				}
-			}
-			if ok {
-				if previous, duplicate := vectorExpected[expected.ID]; duplicate && previous.SourceTable != expected.SourceTable {
-					return nil, fmt.Errorf("session migration vector expected ID collision %q", expected.ID)
-				}
-				vectorExpected[expected.ID] = expected
-			}
 		}
+		if err := copyRows.flush(ctx); err != nil {
+			return nil, fmt.Errorf("session migration copy %s: %w", entry.Table, err)
+		}
+		sourceHashes[entry.Table] = sessionMigrationReadyForParity(entry, plan, sourceRows[entry.Table], req.SourceSessionID)
 	}
 	for _, item := range deferred {
 		targetValue, ok := keyMaps.target(item.Reference.ReferenceTable, item.Reference.ReferenceColumn, item.SourceValue)
@@ -805,12 +821,15 @@ func completeSessionMigrationSnapshotTx(ctx context.Context, tx *sql.Tx, req Ses
 		if err := keyMaps.put("memory_vector_outbox", "id", sourceOutboxID, targetOutboxID); err != nil {
 			return nil, err
 		}
-		if err := sessionMigrationInsertArtifactKeyMapTx(ctx, tx, migrationID, "memory_vector_outbox", "id", sourceOutboxID, targetOutboxID, "alternate_key"); err != nil {
+		if err := keyMaps.recordArtifactKey(ctx, tx, migrationID, "memory_vector_outbox", "id", sourceOutboxID, targetOutboxID, "alternate_key"); err != nil {
 			return nil, err
 		}
 	}
+	if err := keyMaps.batches.flush(ctx, tx); err != nil {
+		return nil, err
+	}
 	if err := sessionMigrationVerifyAndPersistRelationalParity(
-		ctx, tx, migrationID, manifest, sourceRows, req.SourceSessionID, req.TargetSessionID, keyMaps,
+		ctx, tx, migrationID, manifest, sourceRows, sourceHashes, req.TargetSessionID, keyMaps,
 	); err != nil {
 		return nil, err
 	}
@@ -819,15 +838,8 @@ func completeSessionMigrationSnapshotTx(ctx context.Context, tx *sql.Tx, req Ses
 		expectedIDs = append(expectedIDs, id)
 	}
 	sort.Strings(expectedIDs)
-	for _, id := range expectedIDs {
-		doc := vectorExpected[id]
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO session_migration_vector_expected_ids (
-				migration_id, document_id, source_table, source_row_id, observed
-			) VALUES (?, ?, ?, ?, FALSE)
-		`, migrationID, doc.ID, doc.SourceTable, doc.SourceRowID); err != nil {
-			return nil, err
-		}
+	if err := insertSessionMigrationExpectedVectors(ctx, tx, migrationID, expectedIDs, vectorExpected); err != nil {
+		return nil, err
 	}
 	if err := sessionMigrationPersistVectorExpectedParityTx(ctx, tx, migrationID, vectorExpected); err != nil {
 		return nil, err
@@ -1218,21 +1230,17 @@ func sessionMigrationReadManifestRowsMode(
 	defer rows.Close()
 	out := []sessionMigrationRow{}
 	for rows.Next() {
-		scans := make([]any, len(plan.Columns))
+		scans := make([]sessionMigrationCellScanner, len(plan.Columns))
 		dest := make([]any, len(scans))
 		for index := range scans {
 			dest[index] = &scans[index]
 		}
 		if err := rows.Scan(dest...); err != nil {
-			return nil, err
+			return nil, fmt.Errorf("%s: %w", entry.Table, err)
 		}
 		item := sessionMigrationRow{Values: make(map[string]sessionMigrationCell, len(plan.Columns))}
 		for index, column := range plan.Columns {
-			cell, err := sessionMigrationNormalizeDatabaseValue(scans[index])
-			if err != nil {
-				return nil, fmt.Errorf("%s.%s: %w", entry.Table, column, err)
-			}
-			item.Values[column] = cell
+			item.Values[column] = scans[index].cell
 		}
 		out = append(out, item)
 	}
@@ -1424,13 +1432,34 @@ func sessionMigrationInsertManifestRow(
 	targetSessionID string,
 	maps *sessionMigrationKeyMaps,
 ) (sessionMigrationRow, string, []sessionMigrationDeferredFK, error) {
+	row, err := sessionMigrationPrepareRow(entry, plan, source, targetSessionID, maps)
+	if err != nil {
+		return sessionMigrationRow{}, "", nil, err
+	}
+	rows := []sessionMigrationPreparedRow{row}
+	if err := sessionMigrationInsertPreparedRows(ctx, tx, migrationID, entry, plan, rows, maps); err != nil {
+		return sessionMigrationRow{}, "", nil, err
+	}
+	return rows[0].target, rows[0].target.Values[plan.PrimaryKey[0]].Text, rows[0].deferred, nil
+}
+
+// sessionMigrationPrepareRow works out what the copy of a row holds. The key
+// of an auto-increment table is still the source's: the database gives the new
+// one.
+func sessionMigrationPrepareRow(
+	entry SessionMigrationManifestEntry,
+	plan SessionMigrationExecutionPlan,
+	source sessionMigrationRow,
+	targetSessionID string,
+	maps *sessionMigrationKeyMaps,
+) (sessionMigrationPreparedRow, error) {
 	if len(plan.PrimaryKey) != 1 {
-		return sessionMigrationRow{}, "", nil, fmt.Errorf("copy table %s has unsupported composite primary key", entry.Table)
+		return sessionMigrationPreparedRow{}, fmt.Errorf("copy table %s has unsupported composite primary key", entry.Table)
 	}
 	primaryKey := plan.PrimaryKey[0]
 	sourceKey := source.Values[primaryKey]
 	if !sourceKey.Valid || strings.TrimSpace(sourceKey.Text) == "" {
-		return sessionMigrationRow{}, "", nil, fmt.Errorf("source primary key %s is empty", primaryKey)
+		return sessionMigrationPreparedRow{}, fmt.Errorf("source primary key %s is empty", primaryKey)
 	}
 	target := sessionMigrationRow{Values: make(map[string]sessionMigrationCell, len(source.Values))}
 	for column, value := range source.Values {
@@ -1441,13 +1470,13 @@ func sessionMigrationInsertManifestRow(
 	}
 	if entry.Table == "lorebook_reference_scopes" {
 		if err := sessionMigrationRemapLorebookScopeIdentity(&target, targetSessionID); err != nil {
-			return sessionMigrationRow{}, "", nil, err
+			return sessionMigrationPreparedRow{}, err
 		}
 	}
 	if sessionMigrationPrecomputedPrimaryKey(plan.PrimaryKeyMode) {
 		value, ok := maps.target(entry.Table, primaryKey, sourceKey.Text)
 		if !ok {
-			return sessionMigrationRow{}, "", nil, fmt.Errorf("precomputed primary key map missing")
+			return sessionMigrationPreparedRow{}, fmt.Errorf("precomputed primary key map missing")
 		}
 		target.Values[primaryKey] = sessionMigrationCell{Valid: true, Text: value}
 	}
@@ -1458,7 +1487,7 @@ func sessionMigrationInsertManifestRow(
 		}
 		targetValue, ok := maps.target(entry.Table, generated.Column, sourceValue.Text)
 		if !ok {
-			return sessionMigrationRow{}, "", nil, fmt.Errorf("generated key map missing for %s", generated.Column)
+			return sessionMigrationPreparedRow{}, fmt.Errorf("generated key map missing for %s", generated.Column)
 		}
 		target.Values[generated.Column] = sessionMigrationCell{Valid: true, Text: targetValue}
 	}
@@ -1478,77 +1507,97 @@ func sessionMigrationInsertManifestRow(
 		}
 		targetValue, ok := maps.target(fk.ReferenceTable, fk.ReferenceColumn, sourceValue.Text)
 		if !ok {
-			return sessionMigrationRow{}, "", nil, fmt.Errorf("FK %s has no row map for %s.%s=%q",
+			return sessionMigrationPreparedRow{}, fmt.Errorf("FK %s has no row map for %s.%s=%q",
 				fk.Column, fk.ReferenceTable, fk.ReferenceColumn, sourceValue.Text)
 		}
 		target.Values[fk.Column] = sessionMigrationCell{Valid: true, Text: targetValue}
 	}
 	if err := sessionMigrationRemapSemanticReferences(plan, source, &target, maps); err != nil {
-		return sessionMigrationRow{}, "", nil, err
+		return sessionMigrationPreparedRow{}, err
 	}
 	if entry.Table == "memory_source_revisions" {
 		if err := sessionMigrationValidateAdmissionResult(source); err != nil {
-			return sessionMigrationRow{}, "", nil, err
+			return sessionMigrationPreparedRow{}, err
 		}
 		resultHash, _, err := sessionMigrationRemappedAdmissionResult(target)
 		if err != nil {
-			return sessionMigrationRow{}, "", nil, err
+			return sessionMigrationPreparedRow{}, err
 		}
 		if resultHash != "" {
 			target.Values["derived_result_hash"] = sessionMigrationCell{Valid: true, Text: resultHash}
 		}
 	}
-	insertColumns := make([]string, 0, len(plan.Columns))
-	args := make([]any, 0, len(plan.Columns))
-	for _, column := range plan.Columns {
-		if column == primaryKey && plan.PrimaryKeyMode == SessionMigrationKeyAutoIncrement {
-			continue
-		}
-		if sessionMigrationPlanDatabaseGenerated(plan, column) {
-			continue
-		}
-		insertColumns = append(insertColumns, sessionMigrationQuoteIdentifier(column))
-		value := target.Values[column]
-		if value.Valid {
-			args = append(args, value.Text)
-		} else {
-			args = append(args, nil)
-		}
-	}
-	placeholders := make([]string, len(insertColumns))
-	for index := range placeholders {
-		placeholders[index] = "?"
-	}
-	query := "INSERT INTO " + sessionMigrationQuoteIdentifier(entry.Table) + " (" +
-		strings.Join(insertColumns, ",") + ") VALUES (" + strings.Join(placeholders, ",") + ")"
+	return sessionMigrationPreparedRow{source: source, target: target, deferred: deferred}, nil
+}
+
+// sessionMigrationInsertPreparedRows sends the rows as one INSERT and records
+// the keys they got.
+func sessionMigrationInsertPreparedRows(
+	ctx context.Context,
+	tx *sql.Tx,
+	migrationID int64,
+	entry SessionMigrationManifestEntry,
+	plan SessionMigrationExecutionPlan,
+	rows []sessionMigrationPreparedRow,
+	maps *sessionMigrationKeyMaps,
+) error {
+	query, args := sessionMigrationInsertStatement(plan, rows)
 	insertResult, err := tx.ExecContext(ctx, query, args...)
 	if err != nil {
-		return sessionMigrationRow{}, "", nil, err
+		return err
 	}
+	firstID := int64(0)
+	if plan.PrimaryKeyMode == SessionMigrationKeyAutoIncrement {
+		// The rows of one INSERT get consecutive keys, and the result names the
+		// first. The parity check compares every copied row by its key later.
+		firstID, err = insertResult.LastInsertId()
+		if err != nil || firstID <= 0 {
+			return fmt.Errorf("target primary key readback failed: %w", err)
+		}
+	}
+	for index := range rows {
+		if err := sessionMigrationRecordCopiedRow(ctx, tx, migrationID, entry, plan, rows[index], firstID+int64(index), maps); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// sessionMigrationRecordCopiedRow notes the key of a row that is now in the
+// database. insertID counts only for auto-increment tables.
+func sessionMigrationRecordCopiedRow(
+	ctx context.Context,
+	tx *sql.Tx,
+	migrationID int64,
+	entry SessionMigrationManifestEntry,
+	plan SessionMigrationExecutionPlan,
+	row sessionMigrationPreparedRow,
+	insertID int64,
+	maps *sessionMigrationKeyMaps,
+) error {
+	source, target, deferred := row.source, row.target, row.deferred
+	primaryKey := plan.PrimaryKey[0]
+	sourceKey := source.Values[primaryKey]
 	targetKey := target.Values[primaryKey].Text
 	if plan.PrimaryKeyMode == SessionMigrationKeyAutoIncrement {
-		insertID, err := insertResult.LastInsertId()
-		if err != nil || insertID <= 0 {
-			return sessionMigrationRow{}, "", nil, fmt.Errorf("target primary key readback failed: %w", err)
-		}
 		targetKey = strconv.FormatInt(insertID, 10)
 		target.Values[primaryKey] = sessionMigrationCell{Valid: true, Text: targetKey}
 		if err := maps.put(entry.Table, primaryKey, sourceKey.Text, targetKey); err != nil {
-			return sessionMigrationRow{}, "", nil, err
+			return err
 		}
 	}
 	for index := range deferred {
 		deferred[index].TargetKey = targetKey
 	}
-	if err := sessionMigrationInsertArtifactKeyMapTx(ctx, tx, migrationID, entry.Table, primaryKey, sourceKey.Text, targetKey, "copied"); err != nil {
-		return sessionMigrationRow{}, "", nil, err
+	if err := maps.recordArtifactKey(ctx, tx, migrationID, entry.Table, primaryKey, sourceKey.Text, targetKey, "copied"); err != nil {
+		return err
 	}
 	for _, generated := range plan.GeneratedKeys {
 		sourceValue := source.Values[generated.Column]
 		targetValue := target.Values[generated.Column]
 		if sourceValue.Valid && targetValue.Valid {
-			if err := sessionMigrationInsertArtifactKeyMapTx(ctx, tx, migrationID, entry.Table, generated.Column, sourceValue.Text, targetValue.Text, "alternate_key"); err != nil {
-				return sessionMigrationRow{}, "", nil, err
+			if err := maps.recordArtifactKey(ctx, tx, migrationID, entry.Table, generated.Column, sourceValue.Text, targetValue.Text, "alternate_key"); err != nil {
+				return err
 			}
 		}
 	}
@@ -1556,8 +1605,8 @@ func sessionMigrationInsertManifestRow(
 		sourceID, parseSourceErr := strconv.ParseInt(sourceKey.Text, 10, 64)
 		targetID, parseTargetErr := strconv.ParseInt(targetKey, 10, 64)
 		if parseSourceErr == nil && parseTargetErr == nil {
-			if err := insertSessionMigrationRowMap(ctx, tx, migrationID, entry.Table, sourceID, targetID); err != nil {
-				return sessionMigrationRow{}, "", nil, err
+			if err := maps.recordRowID(ctx, tx, migrationID, entry.Table, sourceID, targetID); err != nil {
+				return err
 			}
 		}
 	}
@@ -1567,10 +1616,10 @@ func sessionMigrationInsertManifestRow(
 				migration_id, source_binding_id, target_binding_id, row_status
 			) VALUES (?, ?, ?, 'copied')
 		`, migrationID, sourceKey.Text, targetKey); err != nil {
-			return sessionMigrationRow{}, "", nil, err
+			return err
 		}
 	}
-	return target, targetKey, deferred, nil
+	return nil
 }
 
 func sessionMigrationRemapLorebookScopeIdentity(target *sessionMigrationRow, targetSessionID string) error {
@@ -1609,8 +1658,7 @@ func sessionMigrationRemappedAdmissionResult(row sessionMigrationRow) (string, s
 		return "", "", nil
 	}
 	resultJSON := strings.TrimSpace(row.Values["derived_result_json"].Text)
-	var result any
-	if resultJSON == "" || json.Unmarshal([]byte(resultJSON), &result) != nil || result == nil {
+	if resultJSON == "" || resultJSON == "null" || !json.Valid([]byte(resultJSON)) {
 		return "", "", errors.New("session migration committed derived result is invalid")
 	}
 	admission := &MemoryAdmission{
@@ -1640,9 +1688,16 @@ func sessionMigrationValidateAdmissionResult(row sessionMigrationRow) error {
 	return nil
 }
 
-func sessionMigrationInsertArtifactKeyMapTx(ctx context.Context, tx *sql.Tx, migrationID int64, table, column, source, target, rowStatus string) error {
+func sessionMigrationCheckRowStatus(rowStatus string) error {
 	if rowStatus != "copied" && rowStatus != "alternate_key" {
 		return fmt.Errorf("unsupported session migration row-map status %q", rowStatus)
+	}
+	return nil
+}
+
+func sessionMigrationInsertArtifactKeyMapTx(ctx context.Context, tx *sql.Tx, migrationID int64, table, column, source, target, rowStatus string) error {
+	if err := sessionMigrationCheckRowStatus(rowStatus); err != nil {
+		return err
 	}
 	_, err := tx.ExecContext(ctx, `
 		INSERT INTO session_migration_artifact_row_map (
@@ -1832,7 +1887,8 @@ func sessionMigrationVerifyAndPersistRelationalParity(
 	migrationID int64,
 	manifest []SessionMigrationManifestEntry,
 	sourceRows map[string][]sessionMigrationRow,
-	sourceSessionID, targetSessionID string,
+	sourceHashes map[string]string,
+	targetSessionID string,
 	keyMaps *sessionMigrationKeyMaps,
 ) error {
 	for _, entry := range manifest {
@@ -1841,7 +1897,7 @@ func sessionMigrationVerifyAndPersistRelationalParity(
 		if err != nil {
 			return fmt.Errorf("session migration target parity read %s: %w", entry.Table, err)
 		}
-		sourceHash := sessionMigrationCanonicalRowsHash(entry, plan, sourceRows[entry.Table], sourceSessionID, false, keyMaps)
+		sourceHash := sourceHashes[entry.Table]
 		targetHash := sessionMigrationCanonicalRowsHash(entry, plan, targetRows, targetSessionID, true, keyMaps)
 		evaluation, err := sessionMigrationEvaluateArtifactParity(entry, plan, sourceRows[entry.Table], targetRows, sourceHash, targetHash, keyMaps)
 		if err != nil {
@@ -1921,90 +1977,77 @@ func sessionMigrationEvaluateArtifactParity(
 	return evaluation, nil
 }
 
-func sessionMigrationCanonicalRowsHash(
+func sessionMigrationWriteCanonicalRow(
+	builder *bytes.Buffer,
 	entry SessionMigrationManifestEntry,
 	plan SessionMigrationExecutionPlan,
-	rows []sessionMigrationRow,
-	sessionID string,
+	row sessionMigrationRow,
 	target bool,
 	keyMaps *sessionMigrationKeyMaps,
-) string {
-	encodedRows := make([]string, 0, len(rows))
-	for _, row := range rows {
-		var builder strings.Builder
-		for _, column := range plan.Columns {
-			if sessionMigrationPlanDatabaseGenerated(plan, column) {
-				continue
-			}
-			value := row.Values[column]
-			builder.WriteString(strconv.Itoa(len(column)))
-			builder.WriteByte(':')
-			builder.WriteString(column)
-			builder.WriteByte('=')
-			if !value.Valid {
-				builder.WriteString("-1:")
-				continue
-			}
-			textValue := value.Text
-			if entry.Direct && column == entry.SessionColumn {
-				textValue = "<session>"
-			} else if entry.Table == "lorebook_reference_scopes" && column == "scope_identity_json" {
-				if canonical, ok := sessionMigrationCanonicalLorebookScopeIdentity(textValue); ok {
-					textValue = canonical
-				}
-			} else if entry.Table == "memory_source_revisions" && column == "derived_result_hash" && strings.TrimSpace(textValue) != "" {
-				ownHash, _, ownErr := sessionMigrationRemappedAdmissionResult(row)
-				if ownErr == nil && ownHash != "" && strings.EqualFold(strings.TrimSpace(textValue), ownHash) {
-					canonicalRow := row
-					if target {
-						canonicalRow.Values = make(map[string]sessionMigrationCell, len(row.Values))
-						for key, cell := range row.Values {
-							canonicalRow.Values[key] = cell
-						}
-						if revision := row.Values["source_revision"]; revision.Valid {
-							if sourceRevision, ok := keyMaps.source(entry.Table, "source_revision", revision.Text); ok {
-								canonicalRow.Values["source_revision"] = sessionMigrationCell{Valid: true, Text: sourceRevision}
-							}
-						}
-					}
-					if canonicalHash, _, err := sessionMigrationRemappedAdmissionResult(canonicalRow); err == nil && canonicalHash != "" {
-						textValue = canonicalHash
-					}
-				}
-			} else if !target {
-				textValue = sessionMigrationCanonicalSemanticSourceValue(plan, column, textValue, row)
-			} else if target {
-				if normalized, ok := keyMaps.source(entry.Table, column, textValue); ok {
-					textValue = normalized
-				} else {
-					for _, fk := range plan.ForeignKeys {
-						if fk.Column == column {
-							if normalized, ok := keyMaps.source(fk.ReferenceTable, fk.ReferenceColumn, textValue); ok {
-								textValue = normalized
-							}
-							break
-						}
-					}
-					if normalized, ok := sessionMigrationNormalizeSemanticReference(plan, row, column, textValue, keyMaps); ok {
-						textValue = normalized
-					}
-				}
-			}
-			builder.WriteString(strconv.Itoa(len(textValue)))
-			builder.WriteByte(':')
-			builder.WriteString(textValue)
-			builder.WriteByte(';')
+) {
+	for _, column := range plan.Columns {
+		if sessionMigrationPlanDatabaseGenerated(plan, column) {
+			continue
 		}
-		encodedRows = append(encodedRows, builder.String())
+		value := row.Values[column]
+		builder.WriteString(strconv.Itoa(len(column)))
+		builder.WriteByte(':')
+		builder.WriteString(column)
+		builder.WriteByte('=')
+		if !value.Valid {
+			builder.WriteString("-1:")
+			continue
+		}
+		textValue := value.Text
+		if entry.Direct && column == entry.SessionColumn {
+			textValue = "<session>"
+		} else if entry.Table == "lorebook_reference_scopes" && column == "scope_identity_json" {
+			if canonical, ok := sessionMigrationCanonicalLorebookScopeIdentity(textValue); ok {
+				textValue = canonical
+			}
+		} else if entry.Table == "memory_source_revisions" && column == "derived_result_hash" && strings.TrimSpace(textValue) != "" {
+			ownHash, _, ownErr := sessionMigrationRemappedAdmissionResult(row)
+			if ownErr == nil && ownHash != "" && strings.EqualFold(strings.TrimSpace(textValue), ownHash) {
+				canonicalRow := row
+				if target {
+					canonicalRow.Values = make(map[string]sessionMigrationCell, len(row.Values))
+					for key, cell := range row.Values {
+						canonicalRow.Values[key] = cell
+					}
+					if revision := row.Values["source_revision"]; revision.Valid {
+						if sourceRevision, ok := keyMaps.source(entry.Table, "source_revision", revision.Text); ok {
+							canonicalRow.Values["source_revision"] = sessionMigrationCell{Valid: true, Text: sourceRevision}
+						}
+					}
+				}
+				if canonicalHash, _, err := sessionMigrationRemappedAdmissionResult(canonicalRow); err == nil && canonicalHash != "" {
+					textValue = canonicalHash
+				}
+			}
+		} else if !target {
+			textValue = sessionMigrationCanonicalSemanticSourceValue(plan, column, textValue, row)
+		} else if target {
+			if normalized, ok := keyMaps.source(entry.Table, column, textValue); ok {
+				textValue = normalized
+			} else {
+				for _, fk := range plan.ForeignKeys {
+					if fk.Column == column {
+						if normalized, ok := keyMaps.source(fk.ReferenceTable, fk.ReferenceColumn, textValue); ok {
+							textValue = normalized
+						}
+						break
+					}
+				}
+				if normalized, ok := sessionMigrationNormalizeSemanticReference(plan, row, column, textValue, keyMaps); ok {
+					textValue = normalized
+				}
+			}
+		}
+		builder.WriteString(strconv.Itoa(len(textValue)))
+		builder.WriteByte(':')
+		builder.WriteString(textValue)
+		builder.WriteByte(';')
 	}
-	sort.Strings(encodedRows)
-	hash := sha256.New()
-	for _, encoded := range encodedRows {
-		hash.Write([]byte(encoded))
-		hash.Write([]byte{0})
-	}
-	_ = sessionID
-	return fmt.Sprintf("%x", hash.Sum(nil))
 }
 
 func sessionMigrationCanonicalLorebookScopeIdentity(raw string) (string, bool) {
@@ -2668,7 +2711,8 @@ func sessionMigrationListVectorDocumentsForPlan(
 		 AND arm.source_key = ve.source_row_id
 		 AND arm.row_status <> 'rolled_back'
 		JOIN ` + sessionMigrationQuoteIdentifier(table) + ` t
-		  ON CAST(t.` + sessionMigrationQuoteIdentifier(vectorPlan.IDColumn) + ` AS CHAR CHARACTER SET utf8mb4) COLLATE utf8mb4_unicode_ci = arm.target_key
+		  ON ` + sessionMigrationKeyJoin(vectorPlan.IDColumn) + `
+		 AND CAST(t.` + sessionMigrationQuoteIdentifier(vectorPlan.IDColumn) + ` AS CHAR CHARACTER SET utf8mb4) COLLATE utf8mb4_unicode_ci = arm.target_key
 		WHERE ve.migration_id = ? AND ve.source_table = ?
 		ORDER BY ve.document_id`
 	rows, err := db.QueryContext(ctx, query, vectorPlan.IDColumn, migrationID, table)

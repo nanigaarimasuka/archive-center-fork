@@ -39,7 +39,7 @@ func buildPrepareTurnCharacterMemoryReadContext(ctx context.Context, candidateSt
 		out["failure_reason"] = "active_source_revision_lister_unavailable"
 		return out
 	}
-	sources, err := lister.ListActiveSourceRevisions(ctx, sid, 0, 0)
+	sources, err := lister.ListActiveSourceRevisions(store.WithRowOutline(ctx), sid, 0, 0)
 	if err != nil {
 		out["active_source_status"] = "error"
 		out["failure_reason"] = "active_source_revision_read_failed"

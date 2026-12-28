@@ -26,9 +26,18 @@ var prepareTurnSupportQueries = struct {
 	sync.Mutex
 	entries map[prepareTurnSupportQueryKey]*prepareTurnSupportQuery
 	order   []prepareTurnSupportQueryKey
+	// The query analyzed last. Rules and ledger lanes bring their own anchors
+	// for one query, and only its terms depend on them.
+	analyzed *prepareTurnAnalyzedSupportQuery
 }{entries: map[prepareTurnSupportQueryKey]*prepareTurnSupportQuery{}}
 
 const prepareTurnSupportQueryCacheSize = 32
+
+type prepareTurnAnalyzedSupportQuery struct {
+	query       string
+	pairs       map[string]bool
+	distinctive *prepareTurnDistinctiveQuery
+}
 
 func prepareTurnSupportQueryFor(query string, anchors []string) *prepareTurnSupportQuery {
 	key := prepareTurnSupportQueryKey{query: query}
@@ -44,14 +53,18 @@ func prepareTurnSupportQueryFor(query string, anchors []string) *prepareTurnSupp
 	}
 	cache := &prepareTurnSupportQueries
 	cache.Lock()
-	prepared := cache.entries[key]
+	prepared, analyzed := cache.entries[key], cache.analyzed
 	cache.Unlock()
 	if prepared != nil {
 		return prepared
 	}
-	prepared = &prepareTurnSupportQuery{pairs: prepareTurnRecallPhrasePairs(query), terms: prepareTurnDistinctiveRecallTerms(query, anchors...)}
+	if analyzed == nil || analyzed.query != query {
+		analyzed = &prepareTurnAnalyzedSupportQuery{query: query, pairs: prepareTurnRecallPhrasePairs(query), distinctive: newPrepareTurnDistinctiveQuery(query)}
+	}
+	prepared = &prepareTurnSupportQuery{pairs: analyzed.pairs, terms: analyzed.distinctive.terms(anchors...)}
 	cache.Lock()
 	defer cache.Unlock()
+	cache.analyzed = analyzed
 	if existing := cache.entries[key]; existing != nil {
 		return existing
 	}

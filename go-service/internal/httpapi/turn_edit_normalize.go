@@ -106,7 +106,7 @@ func (s *Server) replayCandidate(ctx context.Context, sid string, items []store.
 			from = item.TurnIndex
 		}
 	}
-	logs, _ := s.Store.ListChatLogs(ctx, sid, 0, 0)
+	logs, _ := s.Store.ListChatLogs(store.WithRowOutline(ctx), sid, 0, 0)
 	turns := map[int]bool{}
 	last := from
 	for _, log := range logs {
@@ -128,7 +128,7 @@ func (s *Server) clearDerivedForReplay(ctx context.Context, sid string, req admi
 		result["reason"] = "not_requested"
 		return result, nil, nil
 	}
-	logs, err := s.Store.ListChatLogs(ctx, sid, 0, 0)
+	logs, err := s.Store.ListChatLogs(store.WithRowOutline(ctx), sid, 0, 0)
 	if err != nil && !errors.Is(err, store.ErrNotFound) {
 		return nil, nil, err
 	}
@@ -186,7 +186,7 @@ func (s *Server) regenerateHierarchyForEditedTurns(ctx context.Context, sid stri
 	}
 	targets := intsToSet(turns)
 	logs, _ := s.Store.ListChatLogs(ctx, sid, 0, 0)
-	memories, _ := s.Store.ListMemories(ctx, sid, 0, 0)
+	memories, _ := s.Store.ListMemories(store.WithoutEmbeddings(ctx), sid, 0, 0)
 	evidence, _ := s.Store.ListEvidence(ctx, sid)
 	episodeInterval := normalizedEpisodeInterval(intFromAny(meta["episode_interval_turns"], 0))
 	// An episode is rebuilt only when every turn in it has its memory again;
@@ -412,7 +412,7 @@ func (s *Server) settleRecoveredFailures(ctx context.Context, sid string, rescan
 	if len(failedItems) == 0 || s.Store == nil {
 		return
 	}
-	memories, err := s.Store.ListMemories(ctx, sid, 0, 0)
+	memories, err := s.Store.ListMemories(store.WithRowOutline(ctx), sid, 0, 0)
 	if err != nil {
 		return
 	}

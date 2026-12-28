@@ -50,7 +50,7 @@ func canonicalCompleteTurnIndex(ctx context.Context, st store.Store, sid string,
 	if requested <= 0 {
 		requested = 1
 	}
-	logs, err := st.ListChatLogs(ctx, sid, 0, 0)
+	logs, err := st.ListChatLogs(store.WithRowOutline(ctx), sid, 0, 0)
 	if err != nil {
 		return requested
 	}

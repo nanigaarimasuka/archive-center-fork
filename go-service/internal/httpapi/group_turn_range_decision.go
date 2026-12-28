@@ -1440,7 +1440,7 @@ func (s *Server) resolveRisuWorldlineObservation(ctx context.Context, req sessio
 		vm.Reason = "parent_active_source_store_unavailable"
 		return vm
 	}
-	parentSources, err := activeSourceLister.ListActiveSourceRevisions(ctx, parentSessionID, 0, 0)
+	parentSources, err := activeSourceLister.ListActiveSourceRevisions(store.WithRowOutline(ctx), parentSessionID, 0, 0)
 	if err != nil {
 		vm.Reason = "parent_active_source_read_unavailable"
 		return vm
@@ -1471,7 +1471,7 @@ func (s *Server) resolveRisuWorldlineObservation(ctx context.Context, req sessio
 			assessmentParentSessionID = parentSessionID
 			return vm
 		}
-		history, historyErr := historyStore.ListSourceRevisions(ctx, parentSessionID, 0, 0)
+		history, historyErr := historyStore.ListSourceRevisions(store.WithRowOutline(ctx), parentSessionID, 0, 0)
 		if historyErr != nil {
 			vm.Reason = "parent_source_history_read_unavailable"
 			vm.CandidateParentID = parentSessionID
@@ -1485,7 +1485,7 @@ func (s *Server) resolveRisuWorldlineObservation(ctx context.Context, req sessio
 			matchingTurns = s.risuWorldlineInheritedSourceTurns(ctx, parentSessionID, parentHostChatID, sourceMessageID, userAnchorMessageID, sourceRole)
 		}
 		if len(matchingTurns) == 0 {
-			if turn := s.risuWorldlineObservedSourceTurn(ctx, observation, parentSessionID, parentHostChatID, sourceMessageID, append(parentSources, history...)); turn > 0 {
+			if turn := s.risuWorldlineObservedSourceTurn(ctx, observation, parentSessionID, parentHostChatID, sourceMessageID, newWorldlineSourceIndex(append(parentSources, history...))); turn > 0 {
 				matchingTurns = []int{turn}
 				confirmedReason = "official_branch_marker_observed_prefix_validated"
 			}
@@ -1826,7 +1826,7 @@ func (s *Server) resolveObservedRisuSessionIdentity(ctx context.Context, req ses
 	if userHash != "" || assistantHash != "" {
 		matched := make([]store.SessionSummary, 0, len(candidates))
 		for _, candidate := range candidates {
-			logs, listErr := s.Store.ListChatLogs(ctx, candidate.ChatSessionID, 0, 0)
+			logs, listErr := s.latestTurnChatLogs(ctx, candidate.ChatSessionID)
 			if listErr != nil {
 				continue
 			}

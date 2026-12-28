@@ -128,7 +128,7 @@ func (s *Server) handleSessionStep7Health(w http.ResponseWriter, r *http.Request
 		}
 	}
 
-	chatLogs, chatLogErr := s.Store.ListChatLogs(ctx, sid, 0, 0)
+	chatLogs, chatLogErr := s.Store.ListChatLogs(store.WithRowOutline(ctx), sid, 0, 0)
 	chatLogs = nonNilSlice(chatLogs)
 
 	storylines, _ := s.Store.ListStorylines(ctx, sid)

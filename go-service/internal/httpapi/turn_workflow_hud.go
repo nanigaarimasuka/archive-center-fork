@@ -1971,7 +1971,9 @@ func cloneTurnWorkflowHUDView(source turnWorkflowHUDViewModel) turnWorkflowHUDVi
 		}
 	}
 	out.Warnings = append([]turnWorkflowHUDNotice(nil), source.Warnings...)
-	out.MemorySelection = cloneTurnWorkflowHUDMemorySelection(source.MemorySelection)
+	// setMemorySelection stores its own copy and nothing changes it afterwards,
+	// so every snapshot of the turn can share its long item list.
+	out.MemorySelection = source.MemorySelection
 	out.CurrentStage = cloneTurnWorkflowHUDStage(source.CurrentStage)
 	if source.Error != nil {
 		errorCopy := *source.Error

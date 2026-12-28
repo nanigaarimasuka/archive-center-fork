@@ -570,7 +570,7 @@ func (s *Server) buildMaintenanceImportanceReweightingTM1c(ctx context.Context, 
 
 func (s *Server) maintenanceTM1cMemories(ctx context.Context, sid string, payload map[string]any) ([]store.Memory, string, string) {
 	if s.Store != nil && strings.TrimSpace(sid) != "" {
-		items, err := s.Store.ListMemories(ctx, sid, 0, 0)
+		items, err := s.Store.ListMemories(store.WithoutEmbeddings(ctx), sid, 0, 0)
 		if err == nil {
 			return items, "store", ""
 		}

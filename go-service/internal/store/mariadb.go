@@ -19,6 +19,9 @@ type mariadbStore struct {
 	// Serializes the short MariaDB transactions that mutate source revisions,
 	// derived projections, retry jobs, and vector outbox rows with ResetAll.
 	memoryDerivationWriteMu sync.Mutex
+	// claimableVectorOperations holds the ids of waiting vector operations by
+	// lane, oldest first; guarded by memoryDerivationWriteMu.
+	claimableVectorOperations map[string][]int64
 }
 
 // OpenMariaDB returns a Store backed by MariaDB.
@@ -27,12 +30,12 @@ func OpenMariaDB(dsn string) (Store, error) {
 	if strings.TrimSpace(dsn) == "" {
 		return nil, ErrNotEnabled
 	}
-	db, err := sql.Open("mysql", dsn)
+	db, err := sql.Open("mysql", mariaDBWithInlineArguments(dsn))
 	if err != nil {
 		return nil, err
 	}
 	db.SetMaxOpenConns(10)
-	db.SetMaxIdleConns(5)
+	db.SetMaxIdleConns(10)
 	return &mariadbStore{db: db}, nil
 }
 

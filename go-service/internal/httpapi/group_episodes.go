@@ -145,7 +145,7 @@ func (s *Server) generateEpisodeSummaryResponse(ctx context.Context, req narrati
 		}
 	}
 
-	ev := s.collectNarrativeEvidence(ctx, req.ChatSessionID)
+	ev := s.collectNarrativeEvidence(ctx, req.ChatSessionID, narrativeChatLogs, narrativeMemories, narrativeDirectEvidence)
 	chatLogs := filterChatLogsForTurnRange(ev.ChatLogs, fromTurn, toTurn, req.normalizedLimit(24))
 	if len(chatLogs) == 0 {
 		return map[string]any{
@@ -260,7 +260,7 @@ func (s *Server) handleChapterGenerate(w http.ResponseWriter, r *http.Request) {
 	}
 
 	interval := normalizedChapterInterval(req.Interval)
-	ev := s.collectNarrativeEvidence(r.Context(), req.ChatSessionID)
+	ev := s.collectNarrativeEvidence(r.Context(), req.ChatSessionID, narrativeEpisodes)
 	episodeChildren := make([]hierarchyChildRange, 0, len(ev.EpisodeSummaries))
 	for _, episode := range ev.EpisodeSummaries {
 		episodeChildren = append(episodeChildren, hierarchyChildRange{FromTurn: episode.FromTurn, ToTurn: episode.ToTurn})
@@ -628,7 +628,7 @@ func (s *Server) handleChapterDryRun(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"status": "error", "detail": "turn_index must be >= 0"})
 		return
 	}
-	ev := s.collectNarrativeEvidence(r.Context(), req.ChatSessionID)
+	ev := s.collectNarrativeEvidence(r.Context(), req.ChatSessionID, narrativeEpisodes)
 	interval := normalizedChapterInterval(req.Interval)
 	episodeChildren := make([]hierarchyChildRange, 0, len(ev.EpisodeSummaries))
 	for _, episode := range ev.EpisodeSummaries {
@@ -708,7 +708,7 @@ func (s *Server) handleChapterSearch(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"status": "error", "detail": "query is required"})
 		return
 	}
-	ev := s.collectNarrativeEvidence(r.Context(), req.ChatSessionID)
+	ev := s.collectNarrativeEvidence(r.Context(), req.ChatSessionID, narrativeEpisodes, narrativeDirectEvidence, narrativeResumePack)
 	fromTurn, toTurn := req.normalizedTurnRange()
 	limit := req.normalizedLimit(3)
 	results := []any{}
@@ -772,7 +772,7 @@ func (s *Server) handleEpisodeSearch(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"status": "error", "detail": "query is required"})
 		return
 	}
-	ev := s.collectNarrativeEvidence(r.Context(), req.ChatSessionID)
+	ev := s.collectNarrativeEvidence(r.Context(), req.ChatSessionID, narrativeEpisodes, narrativeDirectEvidence)
 	fromTurn, toTurn := req.normalizedTurnRange()
 	limit := req.normalizedLimit(3)
 	episodes := filterEpisodes(ev.EpisodeSummaries, req.Query, fromTurn, toTurn, denseSearchStoreLimit(limit))

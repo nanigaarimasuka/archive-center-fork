@@ -414,9 +414,16 @@ func (s *Server) bodyTrackingRoster(ctx context.Context, sid string, config body
 	if s.Store != nil {
 		if reader, ok := s.Store.(store.EntityIdentityCatalogReader); ok {
 			if identities, err := reader.ListActiveEntityIdentities(ctx, sid); err == nil {
+				characterIDs := []string{}
 				for _, item := range identities {
 					if item.ChatSessionID == sid && item.EntityKind == "character" {
-						id := s.characterIdentityRoot(ctx, sid, item.StableEntityID)
+						characterIDs = append(characterIDs, item.StableEntityID)
+					}
+				}
+				rootByID := s.characterIdentityRoots(ctx, sid, characterIDs)
+				for _, item := range identities {
+					if item.ChatSessionID == sid && item.EntityKind == "character" {
+						id := rootByID[item.StableEntityID]
 						if _, exists := byID[id]; !exists || id == item.StableEntityID {
 							byID[id] = map[string]any{"entity_id": id, "character_name": item.CanonicalLabel}
 						}

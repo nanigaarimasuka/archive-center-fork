@@ -100,7 +100,7 @@ func risuWorldlineParentUserAnchor(observation *risuWorldlineObservation, parent
 // A branch copies a Host prefix even when the parent's last complete-turn call
 // has not run yet. Resolve that prefix's turn coordinate without admitting the
 // response, running a Critic, or changing next-input finalization ownership.
-func (s *Server) risuWorldlineObservedSourceTurn(ctx context.Context, observation *risuWorldlineObservation, parentID, parentHostID, sourceID string, sources []store.MemorySourceRevision) int {
+func (s *Server) risuWorldlineObservedSourceTurn(ctx context.Context, observation *risuWorldlineObservation, parentID, parentHostID, sourceID string, sources worldlineSourceIndex) int {
 	messages := risuWorldlineParentMessages(observation, parentHostID, sourceID)
 	if len(messages) == 0 {
 		return 0
@@ -108,7 +108,7 @@ func (s *Server) risuWorldlineObservedSourceTurn(ctx context.Context, observatio
 	type position struct {
 		message risuWorldlineMessageObservation
 		ordinal int
-		logical string
+		userID  string
 	}
 	positions := make([]position, 0, len(messages))
 	completed, userID := 0, ""
@@ -128,20 +128,12 @@ func (s *Server) risuWorldlineObservedSourceTurn(ctx context.Context, observatio
 		default:
 			continue
 		}
-		logical := completeTurnLogicalTurnID(parentID, completeTurnSourceObservation{
-			HostChatID: parentHostID, HostChatIDState: "observed", UserMessageChatID: userID, UserMessageChatIDState: "observed",
-		})
-		positions = append(positions, position{message, ordinal, logical})
+		positions = append(positions, position{message, ordinal, userID})
 	}
 	if len(positions) == 0 || positions[len(positions)-1].message.MessageChatID != sourceID {
 		return 0
 	}
 	target := positions[len(positions)-1].ordinal
-	byMessage, byLogical := map[string][]store.MemorySourceRevision{}, map[string][]store.MemorySourceRevision{}
-	for _, source := range sources {
-		byMessage[source.SourceMessageID] = append(byMessage[source.SourceMessageID], source)
-		byLogical[source.LogicalTurnID] = append(byLogical[source.LogicalTurnID], source)
-	}
 	// Stored coordinates account for existing offsets and earlier deleted rows.
 	// Only positions inside the observed prefix participate; parent future rows
 	// cannot supply an anchor or extend the child's cut.
@@ -149,10 +141,12 @@ func (s *Server) risuWorldlineObservedSourceTurn(ctx context.Context, observatio
 		p := positions[index]
 		var candidates []store.MemorySourceRevision
 		if p.message.Role == "char" && p.message.MessageChatID != "" {
-			candidates = byMessage[p.message.MessageChatID]
+			candidates = sources.byMessage[p.message.MessageChatID]
 		}
 		if len(candidates) == 0 {
-			candidates = byLogical[p.logical]
+			candidates = sources.byLogical[completeTurnLogicalTurnID(parentID, completeTurnSourceObservation{
+				HostChatID: parentHostID, HostChatIDState: "observed", UserMessageChatID: p.userID, UserMessageChatIDState: "observed",
+			})]
 		}
 		if turns := uniqueWorldlineSourceTurns(candidates); len(turns) == 1 {
 			return turns[0] + target - p.ordinal

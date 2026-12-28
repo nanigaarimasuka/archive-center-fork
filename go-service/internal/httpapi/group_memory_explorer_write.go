@@ -854,7 +854,7 @@ func stringFromRawField(raw json.RawMessage) string {
 }
 
 func (s *Server) findMemoryForExplorerPatch(ctx context.Context, sid string, memoryID int64) (store.Memory, bool, error) {
-	items, err := s.Store.ListMemories(ctx, sid, 0, 0)
+	items, err := s.Store.ListMemories(store.WithRowIDs(ctx, []int64{memoryID}), sid, 0, 0)
 	if err != nil {
 		return store.Memory{}, false, err
 	}
@@ -880,7 +880,7 @@ func (s *Server) findKGTripleForExplorerPatch(ctx context.Context, sid string, t
 }
 
 func (s *Server) findEvidenceForExplorerPatch(ctx context.Context, sid string, recordID int64) (store.DirectEvidence, bool, error) {
-	items, err := s.Store.ListEvidence(ctx, sid)
+	items, err := s.Store.ListEvidence(store.WithRowIDs(ctx, []int64{recordID}), sid)
 	if err != nil {
 		return store.DirectEvidence{}, false, err
 	}
@@ -1046,7 +1046,7 @@ func (s *Server) handleRegenerateMemory(w http.ResponseWriter, r *http.Request) 
 	}
 
 	allLogs, _ := s.Store.ListChatLogs(r.Context(), sid, 0, 0)
-	allMemories, _ := s.Store.ListMemories(r.Context(), sid, 0, 0)
+	allMemories, _ := s.Store.ListMemories(store.WithoutEmbeddings(r.Context()), sid, 0, 0)
 	allEvidence, _ := s.Store.ListEvidence(r.Context(), sid)
 	targetTurns := map[int]bool{req.TurnIndex: true}
 	episodeInterval := normalizedEpisodeInterval(intFromAny(req.ClientMeta["episode_interval_turns"], 0))

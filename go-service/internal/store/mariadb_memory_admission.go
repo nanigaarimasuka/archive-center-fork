@@ -850,6 +850,9 @@ func enqueueAdmissionVectorOperation(
 	if documentJSON != "" && !json.Valid([]byte(documentJSON)) {
 		return false, fmt.Errorf("invalid memory vector document JSON")
 	}
+	if VectorSettled(ctx, item) {
+		return false, nil
+	}
 	var operation, sid, revision, documentID, requiredSourceState, status, sourceState string
 	var outboxID int64
 	var leaseUntil sql.NullTime

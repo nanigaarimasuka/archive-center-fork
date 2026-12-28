@@ -674,7 +674,7 @@ func rollbackVectorDocumentIDs(ctx context.Context, st store.Store, sid string, 
 		}
 	}
 
-	memories, err := st.ListMemories(ctx, sid, fromTurn, 0)
+	memories, err := st.ListMemories(store.WithRowOutline(ctx), sid, fromTurn, 0)
 	if err != nil {
 		if !errors.Is(err, store.ErrNotEnabled) {
 			return nil, err
@@ -690,7 +690,7 @@ func rollbackVectorDocumentIDs(ctx context.Context, st store.Store, sid string, 
 		}
 	}
 
-	evidence, err := st.ListEvidence(ctx, sid)
+	evidence, err := st.ListEvidence(store.WithRowOutline(ctx), sid)
 	if err != nil {
 		if !errors.Is(err, store.ErrNotEnabled) {
 			return nil, err

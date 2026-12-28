@@ -402,12 +402,12 @@ func TestMemoryVectorOutboxVoyageClaimsTurnSiblingsForOneContextualizedCall(t *t
 			t.Fatalf("results=%+v", results)
 		}
 	}
-	if len(st.completed) != 3 || len(st.failed) != 0 || len(vec.upserts) != 3 {
+	if len(st.completed) != 3 || len(st.failed) != 0 || len(vec.upserts) != 1 || len(vec.upserts[0]) != 3 {
 		t.Fatalf("completed=%v failed=%v upserts=%#v", st.completed, st.failed, vec.upserts)
 	}
-	for index, upsert := range vec.upserts {
-		if len(upsert) != 1 || len(upsert[0].Embedding) != 2 || upsert[0].Embedding[0] != float32(index+3) {
-			t.Fatalf("upsert %d did not receive stable contextualized index: %#v", index, upsert)
+	for index, document := range vec.upserts[0] {
+		if len(document.Embedding) != 2 || document.Embedding[0] != float32(index+3) {
+			t.Fatalf("document %d did not receive stable contextualized index: %#v", index, document)
 		}
 	}
 }

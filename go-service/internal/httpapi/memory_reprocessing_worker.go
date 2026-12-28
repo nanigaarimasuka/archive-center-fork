@@ -532,7 +532,7 @@ func (s *Server) processAcceptedSourceRevisionWithOptions(
 		[]string{source.UserContent, source.AssistantContent}, "\n",
 	))
 	artifactContext := contextWithStoredMemorySource(processingCtx, source)
-	existingEvidence, _ := s.Store.ListEvidence(processingCtx, source.ChatSessionID)
+	existingEvidence, _ := s.listReplayEvidence(processingCtx, source)
 	saveResult := s.saveCriticExtractionArtifacts(
 		artifactContext,
 		source.ChatSessionID,

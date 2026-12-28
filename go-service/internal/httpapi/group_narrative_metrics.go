@@ -25,7 +25,7 @@ func (s *Server) handleMetricsLC1C(w http.ResponseWriter, r *http.Request) {
 	liveLedgerChars := 0
 
 	if sid != "" && s.Store != nil {
-		logs, err := s.Store.ListChatLogs(ctx, sid, 0, 0)
+		logs, err := s.Store.ListChatLogs(store.WithRowOutline(ctx), sid, 0, 0)
 		if err == nil {
 			for _, l := range logs {
 				if l.TurnIndex > latestTurnIndex {
@@ -909,7 +909,7 @@ func buildLC1LImportedIdeaContractGate(ev narrativeEvidence) map[string]any {
 
 func (s *Server) handleMetricsLC1M(w http.ResponseWriter, r *http.Request) {
 	chatSessionID := r.PathValue("chat_session_id")
-	ev := s.collectNarrativeEvidence(r.Context(), chatSessionID)
+	ev := s.collectNarrativeEvidence(r.Context(), chatSessionID, narrativeAuditDetails)
 
 	splitCompare := buildLC1MSplitPipelineCompare(ev)
 	counts := map[string]any{"episode_summary_count": len(ev.EpisodeSummaries), "chat_log_count": len(ev.ChatLogs)}

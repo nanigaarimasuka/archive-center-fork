@@ -31,7 +31,7 @@ func (s *Server) backfillWorldRulesFromMemories(ctx context.Context, sid string,
 		return result
 	}
 	if memories == nil {
-		listed, err := s.Store.ListMemories(ctx, sid, 0, 0)
+		listed, err := s.Store.ListMemories(store.WithoutEmbeddings(ctx), sid, 0, 0)
 		if err != nil && !errors.Is(err, store.ErrNotFound) && !errors.Is(err, store.ErrNotEnabled) {
 			result["status"] = "partial_error"
 			result["error"] = err.Error()
