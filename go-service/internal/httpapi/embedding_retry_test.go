@@ -51,11 +51,11 @@ func TestEmbeddingRetriesServerErrorsUpToTheCount(t *testing.T) {
 func TestEmbeddingRetryGivesEachTryItsOwnTimeout(t *testing.T) {
 	server, calls := embeddingRetryTestServer(t, func(call int32, w http.ResponseWriter) {
 		if call == 1 {
-			time.Sleep(300 * time.Millisecond)
+			time.Sleep(1500 * time.Millisecond)
 		}
 		_, _ = w.Write([]byte(embeddingRetryTestOK))
 	})
-	if _, _, err := callQueryEmbedding(context.Background(), embeddingRetryTestConfig(server.URL, 100, 1), "q"); err != nil || *calls != 2 {
+	if _, _, err := callQueryEmbedding(context.Background(), embeddingRetryTestConfig(server.URL, 700, 1), "q"); err != nil || *calls != 2 {
 		t.Fatalf("err=%v calls=%d, want the timed-out try retried", err, *calls)
 	}
 }
