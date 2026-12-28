@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"sort"
 	"strings"
 	"time"
@@ -166,286 +167,167 @@ func (s *Server) backfillWorldRulesFromChatLogs(ctx context.Context, sid string,
 	for _, rule := range existingRules {
 		seen[worldRuleDedupeSignature(rule.Scope, rule.ScopeName, rule.Key)] = true
 	}
-	now := time.Now().UTC()
-	generated := 0
-	existing := 0
-	skipped := 0
-	candidates := 0
-	auditRuns := 0
-	traces := []map[string]any{}
-	if progress != nil {
-		progress(map[string]any{
-			"status":           "running",
-			"stage":            "raw_world_rule_backfill",
-			"phase":            "chunk_scan_start",
-			"candidate_count":  len(chunks),
-			"processed":        0,
-			"generated":        0,
-			"existing":         0,
-			"skipped_count":    0,
-			"progress_percent": 0,
-		})
+	backfill := &worldRuleBackfill{
+		Server: s, ctx: ctx, sid: sid, cfg: cfg, saver: saver, progress: progress,
+		now: time.Now().UTC(), chunkCount: len(chunks), seen: seen, traces: []map[string]any{},
 	}
+	backfill.report("running", "chunk_scan_start", 0, nil)
 	for idx, chunk := range chunks {
-		select {
-		case <-ctx.Done():
+		if err := ctx.Err(); err != nil {
 			result["status"] = "partial_error"
-			result["error"] = ctx.Err().Error()
-			if progress != nil {
-				progress(map[string]any{
-					"status":           "error",
-					"stage":            "raw_world_rule_backfill",
-					"phase":            "canceled",
-					"candidate_count":  len(chunks),
-					"processed":        auditRuns,
-					"generated":        generated,
-					"existing":         existing,
-					"skipped_count":    skipped,
-					"progress_percent": adminJobProgressPercent(auditRuns, len(chunks)),
-					"error":            ctx.Err().Error(),
-				})
-			}
+			result["error"] = err.Error()
+			backfill.report("error", "canceled", idx, map[string]any{"error": err.Error()})
 			return result
-		default:
 		}
-		auditRuns++
-		if progress != nil {
-			progress(map[string]any{
-				"status":           "running",
-				"stage":            "raw_world_rule_backfill",
-				"phase":            "llm_call_start",
-				"candidate_count":  len(chunks),
-				"processed":        idx,
-				"chunk_index":      idx + 1,
-				"chunk_count":      len(chunks),
-				"start_turn":       chunk.startTurn,
-				"end_turn":         chunk.endTurn,
-				"generated":        generated,
-				"existing":         existing,
-				"skipped_count":    skipped,
-				"progress_percent": adminJobProgressPercent(idx, len(chunks)),
-			})
-		}
-		audited, trace := s.runCompleteTurnWorldRuleAudit(
-			ctx,
-			sid,
-			chunk.endTurn,
-			"Session-level world rule audit from raw chat logs. Extract only durable rules grounded in the transcript.",
-			chunk.text,
-			nil,
-			map[string]any{},
-			cfg,
-		)
-		traces = append(traces, map[string]any{
-			"start_turn": chunk.startTurn,
-			"end_turn":   chunk.endTurn,
-			"trace":      trace,
-		})
-		if progress != nil {
-			progress(map[string]any{
-				"status":           "running",
-				"stage":            "raw_world_rule_backfill",
-				"phase":            "llm_response_received",
-				"candidate_count":  len(chunks),
-				"processed":        idx,
-				"chunk_index":      idx + 1,
-				"chunk_count":      len(chunks),
-				"start_turn":       chunk.startTurn,
-				"end_turn":         chunk.endTurn,
-				"generated":        generated,
-				"existing":         existing,
-				"skipped_count":    skipped,
-				"last_trace":       trace,
-				"progress_percent": adminJobProgressPercent(idx, len(chunks)),
-			})
-		}
-		if stringFromMap(trace, "status") == "error" {
-			skipped++
-			if progress != nil {
-				progress(map[string]any{
-					"status":           "running",
-					"stage":            "raw_world_rule_backfill",
-					"phase":            "llm_call_error",
-					"candidate_count":  len(chunks),
-					"processed":        idx + 1,
-					"chunk_index":      idx + 1,
-					"chunk_count":      len(chunks),
-					"start_turn":       chunk.startTurn,
-					"end_turn":         chunk.endTurn,
-					"generated":        generated,
-					"existing":         existing,
-					"skipped_count":    skipped,
-					"last_trace":       trace,
-					"progress_percent": adminJobProgressPercent(idx+1, len(chunks)),
-				})
-			}
-			continue
-		}
-		if progress != nil {
-			progress(map[string]any{
-				"status":           "running",
-				"stage":            "raw_world_rule_backfill",
-				"phase":            "parse_start",
-				"candidate_count":  len(chunks),
-				"processed":        idx,
-				"chunk_index":      idx + 1,
-				"chunk_count":      len(chunks),
-				"start_turn":       chunk.startTurn,
-				"end_turn":         chunk.endTurn,
-				"progress_percent": adminJobProgressPercent(idx, len(chunks)),
-			})
-		}
-		rawRules := worldRuleItemsForSave(audited)
-		if progress != nil {
-			progress(map[string]any{
-				"status":                "running",
-				"stage":                 "raw_world_rule_backfill",
-				"phase":                 "parse_done",
-				"candidate_count":       len(chunks),
-				"processed":             idx,
-				"chunk_index":           idx + 1,
-				"chunk_count":           len(chunks),
-				"start_turn":            chunk.startTurn,
-				"end_turn":              chunk.endTurn,
-				"chunk_rule_candidates": len(rawRules),
-				"progress_percent":      adminJobProgressPercent(idx, len(chunks)),
-			})
-		}
-		chunkGeneratedBefore := generated
-		chunkExistingBefore := existing
-		chunkSkippedBefore := skipped
-		for _, raw := range rawRules {
-			ruleMap := mapFromAny(raw)
-			key := strings.TrimSpace(extractionFirstNonEmpty(stringFromMap(ruleMap, "key"), stringFromMap(ruleMap, "name")))
-			if key == "" {
-				skipped++
-				continue
-			}
-			scope := store.NormalizeWorldRuleScope(extractionFirstNonEmpty(stringFromMap(ruleMap, "scope"), "session"))
-			scopeName := stringFromMap(ruleMap, "scope_name")
-			sig := worldRuleDedupeSignature(scope, scopeName, key)
-			candidates++
-			if seen[sig] {
-				existing++
-				continue
-			}
-			seen[sig] = true
-			if progress != nil {
-				progress(map[string]any{
-					"status":           "running",
-					"stage":            "raw_world_rule_backfill",
-					"phase":            "save_start",
-					"candidate_count":  len(chunks),
-					"processed":        idx,
-					"chunk_index":      idx + 1,
-					"chunk_count":      len(chunks),
-					"start_turn":       chunk.startTurn,
-					"end_turn":         chunk.endTurn,
-					"rule_key":         key,
-					"rule_scope":       scope,
-					"rule_scope_name":  scopeName,
-					"generated":        generated,
-					"existing":         existing,
-					"skipped_count":    skipped,
-					"progress_percent": adminJobProgressPercent(idx, len(chunks)),
-				})
-			}
-			err := saver.SaveWorldRule(ctx, &store.WorldRule{
-				ChatSessionID: sid,
-				Scope:         scope,
-				ScopeName:     scopeName,
-				Category:      extractionFirstNonEmpty(stringFromMap(ruleMap, "category"), "raw_chat_audit"),
-				Key:           key,
-				ValueJSON:     normalizeWorldRuleValueJSON(extractionFirstNonEmpty(stringFromMap(ruleMap, "value"), stringFromMap(ruleMap, "value_json"), mustCompactJSON(ruleMap))),
-				Genre:         stringFromMap(ruleMap, "genre"),
-				SourceTurn:    chunk.endTurn,
-				CreatedAt:     now,
-				UpdatedAt:     now,
-			})
-			if err != nil {
-				result["status"] = "partial_error"
-				result["error"] = err.Error()
-				result["candidate"] = candidates
-				result["generated"] = generated
-				result["existing"] = existing
-				result["skipped"] = skipped
-				result["audit_runs"] = auditRuns
-				result["audit_trace"] = traces
-				if progress != nil {
-					progress(map[string]any{
-						"status":           "error",
-						"stage":            "raw_world_rule_backfill",
-						"phase":            "save_error",
-						"candidate_count":  len(chunks),
-						"processed":        idx + 1,
-						"chunk_index":      idx + 1,
-						"chunk_count":      len(chunks),
-						"start_turn":       chunk.startTurn,
-						"end_turn":         chunk.endTurn,
-						"generated":        generated,
-						"existing":         existing,
-						"skipped_count":    skipped,
-						"error":            err.Error(),
-						"progress_percent": adminJobProgressPercent(idx+1, len(chunks)),
-					})
-				}
-				return result
-			}
-			generated++
-			if progress != nil {
-				progress(map[string]any{
-					"status":           "running",
-					"stage":            "raw_world_rule_backfill",
-					"phase":            "save_done",
-					"candidate_count":  len(chunks),
-					"processed":        idx,
-					"chunk_index":      idx + 1,
-					"chunk_count":      len(chunks),
-					"start_turn":       chunk.startTurn,
-					"end_turn":         chunk.endTurn,
-					"rule_key":         key,
-					"rule_scope":       scope,
-					"rule_scope_name":  scopeName,
-					"generated":        generated,
-					"existing":         existing,
-					"skipped_count":    skipped,
-					"progress_percent": adminJobProgressPercent(idx, len(chunks)),
-				})
-			}
-		}
-		if progress != nil {
-			progress(map[string]any{
-				"status":           "running",
-				"stage":            "raw_world_rule_backfill",
-				"phase":            "chunk_done",
-				"candidate_count":  len(chunks),
-				"processed":        idx + 1,
-				"chunk_index":      idx + 1,
-				"chunk_count":      len(chunks),
-				"start_turn":       chunk.startTurn,
-				"end_turn":         chunk.endTurn,
-				"generated":        generated,
-				"existing":         existing,
-				"skipped_count":    skipped,
-				"chunk_generated":  generated - chunkGeneratedBefore,
-				"chunk_existing":   existing - chunkExistingBefore,
-				"chunk_skipped":    skipped - chunkSkippedBefore,
-				"last_trace":       trace,
-				"progress_percent": adminJobProgressPercent(idx+1, len(chunks)),
-			})
+		if err := backfill.chunk(idx, chunk); err != nil {
+			result["status"] = "partial_error"
+			result["error"] = err.Error()
+			backfill.fill(result)
+			return result
 		}
 	}
 	result["status"] = "ok"
-	result["candidate"] = candidates
-	result["generated"] = generated
-	result["existing"] = existing
-	result["skipped"] = skipped
-	result["audit_runs"] = auditRuns
-	result["audit_trace"] = traces
-	if candidates == 0 {
+	backfill.fill(result)
+	if backfill.candidates == 0 {
 		result["reason"] = "raw_audit_returned_no_world_rules"
 	}
 	return result
+}
+
+// worldRuleBackfill asks for the world rules of one stretch of the chat after
+// another and saves those the session does not have yet.
+type worldRuleBackfill struct {
+	*Server
+	ctx        context.Context
+	sid        string
+	cfg        completeTurnLLMConfig
+	saver      worldRuleSaver
+	progress   adminJobProgressFunc
+	now        time.Time
+	chunkCount int
+	seen       map[string]bool
+
+	candidates, generated, existing, skipped, auditRuns int
+	traces                                              []map[string]any
+}
+
+func (backfill *worldRuleBackfill) fill(result map[string]any) {
+	result["candidate"] = backfill.candidates
+	result["generated"] = backfill.generated
+	result["existing"] = backfill.existing
+	result["skipped"] = backfill.skipped
+	result["audit_runs"] = backfill.auditRuns
+	result["audit_trace"] = backfill.traces
+}
+
+func (backfill *worldRuleBackfill) report(status, phase string, processed int, more map[string]any) {
+	if backfill.progress == nil {
+		return
+	}
+	update := map[string]any{
+		"status":           status,
+		"stage":            "raw_world_rule_backfill",
+		"phase":            phase,
+		"candidate_count":  backfill.chunkCount,
+		"processed":        processed,
+		"generated":        backfill.generated,
+		"existing":         backfill.existing,
+		"skipped_count":    backfill.skipped,
+		"progress_percent": adminJobProgressPercent(processed, backfill.chunkCount),
+	}
+	maps.Copy(update, more)
+	backfill.progress(update)
+}
+
+func (backfill *worldRuleBackfill) chunk(idx int, chunk worldRuleAuditChatLogChunk) error {
+	report := func(status, phase string, processed int, more map[string]any) {
+		update := map[string]any{
+			"chunk_index": idx + 1,
+			"chunk_count": backfill.chunkCount,
+			"start_turn":  chunk.startTurn,
+			"end_turn":    chunk.endTurn,
+		}
+		maps.Copy(update, more)
+		backfill.report(status, phase, processed, update)
+	}
+	backfill.auditRuns++
+	report("running", "llm_call_start", idx, nil)
+	audited, trace := backfill.runCompleteTurnWorldRuleAudit(
+		backfill.ctx,
+		backfill.sid,
+		chunk.endTurn,
+		"Session-level world rule audit from raw chat logs. Extract only durable rules grounded in the transcript.",
+		chunk.text,
+		nil,
+		map[string]any{},
+		backfill.cfg,
+	)
+	backfill.traces = append(backfill.traces, map[string]any{
+		"start_turn": chunk.startTurn,
+		"end_turn":   chunk.endTurn,
+		"trace":      trace,
+	})
+	report("running", "llm_response_received", idx, map[string]any{"last_trace": trace})
+	if stringFromMap(trace, "status") == "error" {
+		backfill.skipped++
+		report("running", "llm_call_error", idx+1, map[string]any{"last_trace": trace})
+		return nil
+	}
+	report("running", "parse_start", idx, nil)
+	rawRules := worldRuleItemsForSave(audited)
+	report("running", "parse_done", idx, map[string]any{"chunk_rule_candidates": len(rawRules)})
+	generated, existing, skipped := backfill.generated, backfill.existing, backfill.skipped
+	for _, raw := range rawRules {
+		rule := backfill.newRule(mapFromAny(raw), chunk.endTurn)
+		if rule == nil {
+			continue
+		}
+		about := map[string]any{"rule_key": rule.Key, "rule_scope": rule.Scope, "rule_scope_name": rule.ScopeName}
+		report("running", "save_start", idx, about)
+		if err := backfill.saver.SaveWorldRule(backfill.ctx, rule); err != nil {
+			report("error", "save_error", idx+1, map[string]any{"error": err.Error()})
+			return err
+		}
+		backfill.generated++
+		report("running", "save_done", idx, about)
+	}
+	report("running", "chunk_done", idx+1, map[string]any{
+		"chunk_generated": backfill.generated - generated,
+		"chunk_existing":  backfill.existing - existing,
+		"chunk_skipped":   backfill.skipped - skipped,
+		"last_trace":      trace,
+	})
+	return nil
+}
+
+// newRule returns the rule to save, or nil when it has no name or is there already.
+func (backfill *worldRuleBackfill) newRule(raw map[string]any, turn int) *store.WorldRule {
+	key := strings.TrimSpace(extractionFirstNonEmpty(stringFromMap(raw, "key"), stringFromMap(raw, "name")))
+	if key == "" {
+		backfill.skipped++
+		return nil
+	}
+	scope := store.NormalizeWorldRuleScope(extractionFirstNonEmpty(stringFromMap(raw, "scope"), "session"))
+	scopeName := stringFromMap(raw, "scope_name")
+	backfill.candidates++
+	signature := worldRuleDedupeSignature(scope, scopeName, key)
+	if backfill.seen[signature] {
+		backfill.existing++
+		return nil
+	}
+	backfill.seen[signature] = true
+	return &store.WorldRule{
+		ChatSessionID: backfill.sid,
+		Scope:         scope,
+		ScopeName:     scopeName,
+		Category:      extractionFirstNonEmpty(stringFromMap(raw, "category"), "raw_chat_audit"),
+		Key:           key,
+		ValueJSON:     normalizeWorldRuleValueJSON(extractionFirstNonEmpty(stringFromMap(raw, "value"), stringFromMap(raw, "value_json"), mustCompactJSON(raw))),
+		Genre:         stringFromMap(raw, "genre"),
+		SourceTurn:    turn,
+		CreatedAt:     backfill.now,
+		UpdatedAt:     backfill.now,
+	}
 }
 
 type worldRuleAuditChatLogChunk struct {

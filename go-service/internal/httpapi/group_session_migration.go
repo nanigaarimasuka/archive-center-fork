@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -567,298 +568,302 @@ func (s *Server) handleSessionMigrateReindex(w http.ResponseWriter, r *http.Requ
 		GeneratedAt:            time.Now().UTC().Format(time.RFC3339),
 	}
 
-	manifestDirect, manifestIndirect, manifestImplemented := store.SessionMigrationManifestSummary()
-	if manifestImplemented != manifestDirect+manifestIndirect {
-		resp.Blocked = true
-		resp.BlockedReasons = append(resp.BlockedReasons, "session_migration_manifest_executor_incomplete")
-		resp.Warnings = append(resp.Warnings, store.SessionMigrationManifestReleaseBlockers()...)
-		writeJSON(w, http.StatusOK, resp)
-		return
-	}
-
-	migrationVectorStore, ok := s.Store.(store.SessionMigrationVectorStore)
-	if !ok {
-		resp.Blocked = true
-		resp.BlockedReasons = append(resp.BlockedReasons, "session_migration_vector_store_unavailable")
-		writeJSON(w, http.StatusOK, resp)
-		return
-	}
-	parityStore, ok := s.Store.(store.SessionMigrationVectorParityStore)
-	if !ok {
-		resp.Blocked = true
-		resp.BlockedReasons = append(resp.BlockedReasons, "session_migration_vector_parity_store_unavailable")
-		writeJSON(w, http.StatusOK, resp)
-		return
-	}
-	if s.Vector == nil {
-		resp.Blocked = true
-		resp.BlockedReasons = append(resp.BlockedReasons, "vector_store_unavailable")
-		writeJSON(w, http.StatusOK, resp)
-		return
-	}
-	if strings.TrimSpace(s.Cfg.ChromaEndpoint) == "" {
-		resp.Blocked = true
-		resp.BlockedReasons = append(resp.BlockedReasons, "chroma_endpoint_not_configured")
-		writeJSON(w, http.StatusOK, resp)
-		return
-	}
-	if s.VectorOpenError != nil {
-		resp.Blocked = true
-		resp.BlockedReasons = append(resp.BlockedReasons, "chroma_open_error")
-		resp.Errors = append(resp.Errors, s.VectorOpenError.Error())
-		writeJSON(w, http.StatusOK, resp)
-		return
-	}
-	parityContext, err := parityStore.GetSessionMigrationVectorParityContext(r.Context(), req.MigrationID)
-	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			resp.Blocked = true
-			resp.BlockedReasons = append(resp.BlockedReasons, "migration_not_found")
-			writeJSON(w, http.StatusOK, resp)
+	reindex := &sessionMigrationReindex{Server: s, ctx: r.Context(), resp: &resp}
+	for _, step := range []func() (bool, error){
+		reindex.prepare, reindex.checkCandidates, reindex.projectMemories, reindex.checkEmbedder,
+		reindex.embedContextualized, reindex.write, reindex.verify,
+	} {
+		goOn, err := step()
+		if err != nil {
+			writeInternalError(w, err.Error())
 			return
 		}
-		writeInternalError(w, err.Error())
-		return
+		if !goOn {
+			break
+		}
 	}
-	resp.TargetSessionID = parityContext.TargetSessionID
-	resp.ExpectedVectorIDs = len(parityContext.ExpectedIDs)
+	writeJSON(w, http.StatusOK, resp)
+}
 
-	candidates, err := migrationVectorStore.ListSessionMigrationVectorDocuments(r.Context(), req.MigrationID)
-	if err != nil {
-		writeInternalError(w, err.Error())
-		return
+// sessionMigrationReindex writes the search vectors of a migrated session. Each
+// step tells whether to go on with the next; when not, resp says why.
+type sessionMigrationReindex struct {
+	*Server
+	ctx             context.Context
+	resp            *sessionMigrationReindexResponse
+	vectors         store.SessionMigrationVectorStore
+	parity          store.SessionMigrationVectorParityStore
+	targetSessionID string
+	candidates      []store.SessionMigrationVectorDocument
+	embedder        completeTurnEmbeddingConfig
+	contextualized  map[string][]float32
+}
+
+// stop records why the reindex cannot go on; an empty status leaves the one there is.
+func (resp *sessionMigrationReindexResponse) stop(status, reason string, errs ...error) (bool, error) {
+	resp.Blocked = true
+	resp.BlockedReasons = append(resp.BlockedReasons, reason)
+	for _, err := range errs {
+		resp.Errors = append(resp.Errors, err.Error())
 	}
-	resp.Candidates = len(candidates)
+	if status != "" {
+		resp.VerificationStatus = status
+	}
+	return false, nil
+}
+
+func (reindex *sessionMigrationReindex) prepare() (bool, error) {
+	manifestDirect, manifestIndirect, manifestImplemented := store.SessionMigrationManifestSummary()
+	if manifestImplemented != manifestDirect+manifestIndirect {
+		reindex.resp.Blocked = true
+		reindex.resp.BlockedReasons = append(reindex.resp.BlockedReasons, "session_migration_manifest_executor_incomplete")
+		reindex.resp.Warnings = append(reindex.resp.Warnings, store.SessionMigrationManifestReleaseBlockers()...)
+		return false, nil
+	}
+
+	vectors, ok := reindex.Store.(store.SessionMigrationVectorStore)
+	if !ok {
+		return reindex.resp.stop("", "session_migration_vector_store_unavailable")
+	}
+	parity, ok := reindex.Store.(store.SessionMigrationVectorParityStore)
+	if !ok {
+		return reindex.resp.stop("", "session_migration_vector_parity_store_unavailable")
+	}
+	if reindex.Vector == nil {
+		return reindex.resp.stop("", "vector_store_unavailable")
+	}
+	if strings.TrimSpace(reindex.Cfg.ChromaEndpoint) == "" {
+		return reindex.resp.stop("", "chroma_endpoint_not_configured")
+	}
+	if reindex.VectorOpenError != nil {
+		return reindex.resp.stop("", "chroma_open_error", reindex.VectorOpenError)
+	}
+	reindex.vectors, reindex.parity = vectors, parity
+	return true, nil
+}
+
+// checkCandidates makes sure that the documents to write are exactly those the
+// migration recorded.
+func (reindex *sessionMigrationReindex) checkCandidates() (bool, error) {
+	parityContext, err := reindex.parity.GetSessionMigrationVectorParityContext(reindex.ctx, reindex.resp.MigrationID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return reindex.resp.stop("", "migration_not_found")
+		}
+		return false, err
+	}
+	reindex.resp.TargetSessionID = parityContext.TargetSessionID
+	reindex.resp.ExpectedVectorIDs = len(parityContext.ExpectedIDs)
+
+	var listErr error
+	reindex.candidates, listErr = reindex.vectors.ListSessionMigrationVectorDocuments(reindex.ctx, reindex.resp.MigrationID)
+	if listErr != nil {
+		return false, listErr
+	}
+	reindex.resp.Candidates = len(reindex.candidates)
 	expectedSet := make(map[string]bool, len(parityContext.ExpectedIDs))
 	for _, id := range parityContext.ExpectedIDs {
 		expectedSet[strings.TrimSpace(id)] = true
 	}
-	candidateSet := make(map[string]bool, len(candidates))
-	targetSessionID := strings.TrimSpace(parityContext.TargetSessionID)
-	for _, candidate := range candidates {
+	candidateSet := make(map[string]bool, len(reindex.candidates))
+	reindex.targetSessionID = strings.TrimSpace(parityContext.TargetSessionID)
+	for _, candidate := range reindex.candidates {
 		candidateID := strings.TrimSpace(candidate.ID)
 		if candidateID == "" || candidateSet[candidateID] {
-			resp.Blocked = true
-			resp.BlockedReasons = append(resp.BlockedReasons, "duplicate_or_empty_vector_candidate_id")
+			reindex.resp.Blocked = true
+			reindex.resp.BlockedReasons = append(reindex.resp.BlockedReasons, "duplicate_or_empty_vector_candidate_id")
 			continue
 		}
 		candidateSet[candidateID] = true
 		if !expectedSet[candidateID] {
-			resp.UnexpectedVectorIDs = append(resp.UnexpectedVectorIDs, candidateID)
+			reindex.resp.UnexpectedVectorIDs = append(reindex.resp.UnexpectedVectorIDs, candidateID)
 		}
-		if strings.TrimSpace(candidate.ChatSessionID) != targetSessionID {
-			resp.Blocked = true
-			resp.BlockedReasons = append(resp.BlockedReasons, "vector_candidate_target_session_mismatch")
+		if strings.TrimSpace(candidate.ChatSessionID) != reindex.targetSessionID {
+			reindex.resp.Blocked = true
+			reindex.resp.BlockedReasons = append(reindex.resp.BlockedReasons, "vector_candidate_target_session_mismatch")
 		}
 		if strings.TrimSpace(candidate.DocumentText) == "" {
-			resp.Skipped++
-			resp.SkippedIDs = append(resp.SkippedIDs, candidate.ID)
+			reindex.resp.Skipped++
+			reindex.resp.SkippedIDs = append(reindex.resp.SkippedIDs, candidate.ID)
 			continue
 		}
 	}
 	for _, expectedID := range parityContext.ExpectedIDs {
 		if !candidateSet[strings.TrimSpace(expectedID)] {
-			resp.MissingVectorIDs = append(resp.MissingVectorIDs, expectedID)
+			reindex.resp.MissingVectorIDs = append(reindex.resp.MissingVectorIDs, expectedID)
 		}
 	}
-	if resp.Blocked || resp.Skipped > 0 || len(resp.MissingVectorIDs) > 0 || len(resp.UnexpectedVectorIDs) > 0 || len(candidates) != len(parityContext.ExpectedIDs) {
-		resp.Blocked = true
-		resp.BlockedReasons = append(resp.BlockedReasons, "vector_candidate_expected_id_mismatch")
-		resp.VerificationStatus = "candidate_parity_failed"
-		writeJSON(w, http.StatusOK, resp)
-		return
+	if reindex.resp.Blocked || reindex.resp.Skipped > 0 || len(reindex.resp.MissingVectorIDs) > 0 || len(reindex.resp.UnexpectedVectorIDs) > 0 || len(reindex.candidates) != len(parityContext.ExpectedIDs) {
+		return reindex.resp.stop("candidate_parity_failed", "vector_candidate_expected_id_mismatch")
 	}
-	memoryCandidates := false
-	for _, candidate := range candidates {
-		if candidate.Tier == "memory" && candidate.SourceTable == "memories" {
-			memoryCandidates = true
-			break
-		}
+	return true, nil
+}
+
+// projectMemories replaces the text of memories by the one that is searched.
+func (reindex *sessionMigrationReindex) projectMemories() (bool, error) {
+	if !slices.ContainsFunc(reindex.candidates, func(candidate store.SessionMigrationVectorDocument) bool {
+		return candidate.Tier == "memory" && candidate.SourceTable == "memories"
+	}) {
+		return true, nil
 	}
-	if memoryCandidates {
-		memories, err := s.Store.ListMemories(store.WithoutEmbeddings(r.Context()), targetSessionID, 0, 0)
-		if err != nil {
-			writeInternalError(w, err.Error())
-			return
-		}
-		memoryByID := make(map[int64]store.Memory, len(memories))
-		for _, memory := range memories {
-			memoryByID[memory.ID] = memory
-		}
-		for index := range candidates {
-			candidate := &candidates[index]
-			if candidate.Tier != "memory" || candidate.SourceTable != "memories" {
-				continue
-			}
-			memoryID, err := strconv.ParseInt(strings.TrimSpace(candidate.SourceRowID), 10, 64)
-			memory, found := memoryByID[memoryID]
-			if err != nil || memoryID <= 0 || !found || strings.TrimSpace(memory.ChatSessionID) != targetSessionID {
-				resp.Blocked = true
-				resp.BlockedReasons = append(resp.BlockedReasons, "vector_candidate_expected_id_mismatch")
-				resp.VerificationStatus = "candidate_parity_failed"
-				writeJSON(w, http.StatusOK, resp)
-				return
-			}
-			projection := buildPublicMemoryProjection(parseJSONMap(memory.SummaryJSON), memory.Evidence)
-			if !projection.Eligible || strings.TrimSpace(projection.SearchText.Text) == "" {
-				resp.Blocked = true
-				resp.BlockedReasons = append(resp.BlockedReasons, "vector_candidate_expected_id_mismatch")
-				resp.VerificationStatus = "candidate_parity_failed"
-				writeJSON(w, http.StatusOK, resp)
-				return
-			}
-			candidate.DocumentText = projection.SearchText.Text
-			// The copied canonical embedding may predate the public projection.
-			// Re-embed the exact projected text instead of reusing that vector.
-			candidate.EmbeddingJSON = ""
-		}
+	memories, err := reindex.Store.ListMemories(store.WithoutEmbeddings(reindex.ctx), reindex.targetSessionID, 0, 0)
+	if err != nil {
+		return false, err
 	}
-	embeddingConfig := s.completeTurnExtractionConfig(map[string]any{}).Embedder
-	needsEmbedding := usesVoyageContextualizedEmbedding(embeddingConfig)
-	for _, candidate := range candidates {
+	memoryByID := make(map[int64]store.Memory, len(memories))
+	for _, memory := range memories {
+		memoryByID[memory.ID] = memory
+	}
+	for index := range reindex.candidates {
+		candidate := &reindex.candidates[index]
+		if candidate.Tier != "memory" || candidate.SourceTable != "memories" {
+			continue
+		}
+		memoryID, err := strconv.ParseInt(strings.TrimSpace(candidate.SourceRowID), 10, 64)
+		memory, found := memoryByID[memoryID]
+		if err != nil || memoryID <= 0 || !found || strings.TrimSpace(memory.ChatSessionID) != reindex.targetSessionID {
+			return reindex.resp.stop("candidate_parity_failed", "vector_candidate_expected_id_mismatch")
+		}
+		projection := buildPublicMemoryProjection(parseJSONMap(memory.SummaryJSON), memory.Evidence)
+		if !projection.Eligible || strings.TrimSpace(projection.SearchText.Text) == "" {
+			return reindex.resp.stop("candidate_parity_failed", "vector_candidate_expected_id_mismatch")
+		}
+		candidate.DocumentText = projection.SearchText.Text
+		// The copied canonical embedding may predate the public projection.
+		// Re-embed the exact projected text instead of reusing that vector.
+		candidate.EmbeddingJSON = ""
+	}
+	return true, nil
+}
+
+func (reindex *sessionMigrationReindex) checkEmbedder() (bool, error) {
+	reindex.embedder = reindex.completeTurnExtractionConfig(map[string]any{}).Embedder
+	needsEmbedding := usesVoyageContextualizedEmbedding(reindex.embedder)
+	for _, candidate := range reindex.candidates {
 		if len(parseFloat32JSONList(candidate.EmbeddingJSON)) == 0 {
 			needsEmbedding = true
 			break
 		}
 	}
-	if needsEmbedding && !embeddingConfig.hasConfig() {
-		resp.Blocked = true
-		resp.BlockedReasons = append(resp.BlockedReasons, "embedding_config_unavailable")
-		resp.VerificationStatus = "embedding_preflight_failed"
-		writeJSON(w, http.StatusOK, resp)
-		return
+	if needsEmbedding && !reindex.embedder.hasConfig() {
+		return reindex.resp.stop("embedding_preflight_failed", "embedding_config_unavailable")
 	}
-	contextualizedEmbeddings := map[string][]float32{}
-	if usesVoyageContextualizedEmbedding(embeddingConfig) && len(candidates) > 0 {
-		turnItems := make([]contextualizedEmbeddingItem, 0, len(candidates))
-		standalone := make([]store.SessionMigrationVectorDocument, 0, len(candidates))
-		for _, candidate := range candidates {
-			if candidate.ContextTurnKnown {
-				turnItems = append(turnItems, contextualizedEmbeddingItem{
-					Key: candidate.ID, Text: candidate.DocumentText,
-					TurnIndex: candidate.ContextTurnIndex, ContextTurnKnown: true, NeedsEmbedding: true,
-				})
-			} else {
-				standalone = append(standalone, candidate)
-			}
+	return true, nil
+}
+
+// embedContextualized embeds the documents of a turn together, for the provider
+// that can use what stands around each.
+func (reindex *sessionMigrationReindex) embedContextualized() (bool, error) {
+	reindex.contextualized = map[string][]float32{}
+	if !usesVoyageContextualizedEmbedding(reindex.embedder) || len(reindex.candidates) == 0 {
+		return true, nil
+	}
+	turnItems := make([]contextualizedEmbeddingItem, 0, len(reindex.candidates))
+	standalone := make([]store.SessionMigrationVectorDocument, 0, len(reindex.candidates))
+	for _, candidate := range reindex.candidates {
+		if candidate.ContextTurnKnown {
+			turnItems = append(turnItems, contextualizedEmbeddingItem{
+				Key: candidate.ID, Text: candidate.DocumentText,
+				TurnIndex: candidate.ContextTurnIndex, ContextTurnKnown: true, NeedsEmbedding: true,
+			})
+		} else {
+			standalone = append(standalone, candidate)
 		}
-		if len(turnItems) > 0 {
-			resp.EmbeddingCallAttempted = true
-			grouped, _, err := callContextualizedEmbeddingItems(r.Context(), embeddingConfig, nil, turnItems)
-			if err != nil {
-				resp.Blocked = true
-				resp.BlockedReasons = append(resp.BlockedReasons, "embedding_failed")
-				resp.Errors = append(resp.Errors, err.Error())
-				resp.VerificationStatus = "embedding_failed"
-				writeJSON(w, http.StatusOK, resp)
-				return
-			}
-			for _, item := range turnItems {
-				contextualizedEmbeddings[item.Key] = parseFloat32JSONList(grouped[item.Key])
-				if len(contextualizedEmbeddings[item.Key]) == 0 {
-					resp.Blocked = true
-					resp.BlockedReasons = append(resp.BlockedReasons, "embedding_result_invalid")
-					resp.VerificationStatus = "embedding_failed"
-					writeJSON(w, http.StatusOK, resp)
-					return
-				}
-			}
+	}
+	if len(turnItems) > 0 {
+		reindex.resp.EmbeddingCallAttempted = true
+		grouped, _, err := callContextualizedEmbeddingItems(reindex.ctx, reindex.embedder, nil, turnItems)
+		if err != nil {
+			return reindex.resp.stop("embedding_failed", "embedding_failed", err)
 		}
-		for _, candidate := range standalone {
-			resp.EmbeddingCallAttempted = true
-			grouped, _, err := callDocumentEmbeddings(r.Context(), embeddingConfig, []string{candidate.DocumentText})
-			if err != nil {
-				resp.Blocked = true
-				resp.BlockedReasons = append(resp.BlockedReasons, "embedding_failed")
-				resp.Errors = append(resp.Errors, err.Error())
-				resp.VerificationStatus = "embedding_failed"
-				writeJSON(w, http.StatusOK, resp)
-				return
-			}
-			contextualizedEmbeddings[candidate.ID] = parseFloat32JSONList(grouped[0])
-			if len(contextualizedEmbeddings[candidate.ID]) == 0 {
-				resp.Blocked = true
-				resp.BlockedReasons = append(resp.BlockedReasons, "embedding_result_invalid")
-				resp.VerificationStatus = "embedding_failed"
-				writeJSON(w, http.StatusOK, resp)
-				return
+		for _, item := range turnItems {
+			reindex.contextualized[item.Key] = parseFloat32JSONList(grouped[item.Key])
+			if len(reindex.contextualized[item.Key]) == 0 {
+				return reindex.resp.stop("embedding_failed", "embedding_result_invalid")
 			}
 		}
 	}
-	before, err := s.Vector.Count(r.Context(), targetSessionID)
+	for _, candidate := range standalone {
+		reindex.resp.EmbeddingCallAttempted = true
+		grouped, _, err := callDocumentEmbeddings(reindex.ctx, reindex.embedder, []string{candidate.DocumentText})
+		if err != nil {
+			return reindex.resp.stop("embedding_failed", "embedding_failed", err)
+		}
+		reindex.contextualized[candidate.ID] = parseFloat32JSONList(grouped[0])
+		if len(reindex.contextualized[candidate.ID]) == 0 {
+			return reindex.resp.stop("embedding_failed", "embedding_result_invalid")
+		}
+	}
+	return true, nil
+}
+
+func (reindex *sessionMigrationReindex) write() (bool, error) {
+	before, err := reindex.Vector.Count(reindex.ctx, reindex.targetSessionID)
 	if err != nil {
-		resp.Blocked = true
-		resp.BlockedReasons = append(resp.BlockedReasons, "target_chroma_count_unavailable")
-		resp.Errors = append(resp.Errors, err.Error())
-		writeJSON(w, http.StatusOK, resp)
-		return
+		return reindex.resp.stop("", "target_chroma_count_unavailable", err)
 	}
-	resp.TargetVectorCountBefore = before
+	reindex.resp.TargetVectorCountBefore = before
 	// The documents are embedded and written in groups, so a failure keeps the
 	// groups before it. Running this step again writes the same documents.
-	if !s.writeSessionMigrationVectors(r.Context(), req.MigrationID, embeddingConfig, candidates, contextualizedEmbeddings, migrationVectorStore, &resp) {
-		writeJSON(w, http.StatusOK, resp)
-		return
+	if !reindex.writeSessionMigrationVectors(reindex.ctx, reindex.resp.MigrationID, reindex.embedder, reindex.candidates, reindex.contextualized, reindex.vectors, reindex.resp) {
+		return false, nil
 	}
-	after, err := s.Vector.Count(r.Context(), targetSessionID)
+	return true, nil
+}
+
+// verify reads the written vectors back and compares their ids with the recorded ones.
+func (reindex *sessionMigrationReindex) verify() (bool, error) {
+	after, err := reindex.Vector.Count(reindex.ctx, reindex.targetSessionID)
 	if err != nil {
-		resp.Errors = append(resp.Errors, err.Error())
-		resp.VerificationStatus = "verification_count_failed"
-		_ = migrationVectorStore.UpdateSessionMigrationVectorStatus(r.Context(), req.MigrationID, "vector_reindex_unverified", resp.Upserted, mustCompactJSON(resp.Errors))
-		writeJSON(w, http.StatusOK, resp)
-		return
+		reindex.resp.Errors = append(reindex.resp.Errors, err.Error())
+		reindex.resp.VerificationStatus = "verification_count_failed"
+		_ = reindex.vectors.UpdateSessionMigrationVectorStatus(reindex.ctx, reindex.resp.MigrationID, "vector_reindex_unverified", reindex.resp.Upserted, mustCompactJSON(reindex.resp.Errors))
+		return false, nil
 	}
-	resp.TargetVectorCountAfter = after
-	lister, ok := s.Vector.(vector.DocumentLister)
+	reindex.resp.TargetVectorCountAfter = after
+	lister, ok := reindex.Vector.(vector.DocumentLister)
 	if !ok {
-		resp.Blocked = true
-		resp.BlockedReasons = append(resp.BlockedReasons, "vector_document_list_unavailable")
-		resp.VerificationStatus = "exact_id_readback_unavailable"
-		writeJSON(w, http.StatusOK, resp)
-		return
+		return reindex.resp.stop("exact_id_readback_unavailable", "vector_document_list_unavailable")
 	}
-	actualIDs, err := listSessionVectorIDs(r.Context(), lister, targetSessionID)
+	actualIDs, err := listSessionVectorIDs(reindex.ctx, lister, reindex.targetSessionID)
 	if err != nil {
-		resp.Errors = append(resp.Errors, err.Error())
-		resp.VerificationStatus = "exact_id_readback_failed"
-		writeJSON(w, http.StatusOK, resp)
-		return
+		reindex.resp.Errors = append(reindex.resp.Errors, err.Error())
+		reindex.resp.VerificationStatus = "exact_id_readback_failed"
+		return false, nil
 	}
-	parity, err := parityStore.VerifySessionMigrationVectorParity(
-		r.Context(), req.MigrationID, store.SessionMigrationProofOperationSourceLock, actualIDs,
+	parity, err := reindex.parity.VerifySessionMigrationVectorParity(
+		reindex.ctx, reindex.resp.MigrationID, store.SessionMigrationProofOperationSourceLock, actualIDs,
 	)
 	if err != nil {
 		var blocker *store.SessionMigrationBlockerError
 		if errors.As(err, &blocker) {
-			resp.Blocked = true
-			resp.VerificationStatus = blocker.Code
-			resp.BlockedReasons = append(resp.BlockedReasons, blocker.Code)
+			reindex.resp.Blocked = true
+			reindex.resp.VerificationStatus = blocker.Code
+			reindex.resp.BlockedReasons = append(reindex.resp.BlockedReasons, blocker.Code)
 			if parity != nil {
-				resp.ActualVectorIDs = len(parity.ActualIDs)
-				resp.MissingVectorIDs = append([]string(nil), parity.MissingIDs...)
-				resp.UnexpectedVectorIDs = append([]string(nil), parity.UnexpectedIDs...)
+				reindex.resp.ActualVectorIDs = len(parity.ActualIDs)
+				reindex.resp.MissingVectorIDs = append([]string(nil), parity.MissingIDs...)
+				reindex.resp.UnexpectedVectorIDs = append([]string(nil), parity.UnexpectedIDs...)
 			}
-			writeJSON(w, http.StatusOK, resp)
-			return
+			return false, nil
 		}
-		writeInternalError(w, err.Error())
-		return
+		return false, err
 	}
-	resp.WriteAttempted = true
-	resp.ActualVectorIDs = len(parity.ActualIDs)
-	resp.MissingVectorIDs = append([]string(nil), parity.MissingIDs...)
-	resp.UnexpectedVectorIDs = append([]string(nil), parity.UnexpectedIDs...)
-	resp.ManifestParityVerified = parity.Verified
+	reindex.resp.WriteAttempted = true
+	reindex.resp.ActualVectorIDs = len(parity.ActualIDs)
+	reindex.resp.MissingVectorIDs = append([]string(nil), parity.MissingIDs...)
+	reindex.resp.UnexpectedVectorIDs = append([]string(nil), parity.UnexpectedIDs...)
+	reindex.resp.ManifestParityVerified = parity.Verified
 	if parity.Verified {
-		resp.VerificationStatus = "exact_id_parity_verified"
-		resp.ReadyForSourceLock = true
-		resp.ReadyForLive = false
+		reindex.resp.VerificationStatus = "exact_id_parity_verified"
+		reindex.resp.ReadyForSourceLock = true
+		reindex.resp.ReadyForLive = false
 	} else {
-		resp.Blocked = true
-		resp.VerificationStatus = "exact_id_parity_mismatch"
-		resp.BlockedReasons = append(resp.BlockedReasons, "vector_expected_id_parity_mismatch")
+		reindex.resp.Blocked = true
+		reindex.resp.VerificationStatus = "exact_id_parity_mismatch"
+		reindex.resp.BlockedReasons = append(reindex.resp.BlockedReasons, "vector_expected_id_parity_mismatch")
 	}
-	writeJSON(w, http.StatusOK, resp)
+	return true, nil
 }
 
 type sessionMigrationLockSourceRequest struct {

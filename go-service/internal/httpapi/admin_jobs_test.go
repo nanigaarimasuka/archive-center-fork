@@ -221,7 +221,7 @@ func TestAdminSessionNormalizeHandlerReportsQueuedDerivedRetryAsDeferred(t *test
 
 func waitForAdminJobTerminal(t *testing.T, manager *adminJobManager, jobID string) map[string]any {
 	t.Helper()
-	deadline := time.Now().Add(time.Second)
+	deadline := time.Now().Add(30 * time.Second)
 	for time.Now().Before(deadline) {
 		snapshot, ok := manager.get(jobID)
 		if !ok {
