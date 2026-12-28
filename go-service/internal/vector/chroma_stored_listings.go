@@ -32,8 +32,8 @@ type storedListing struct {
 
 const (
 	// Listings of a session's whole history are large, and one user works in
-	// one or two sessions at a time.
-	storedListingsKept = 2
+	// one or two sessions at a time, with two listings each.
+	storedListingsKept = 4
 	// Past this many changes reading everything again is no slower.
 	storedListingMaxChanged = 2000
 )

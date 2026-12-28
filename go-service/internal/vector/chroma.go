@@ -219,14 +219,7 @@ func cosineSimilarity(left, right []float32) (float64, bool) {
 	if len(left) == 0 || len(left) != len(right) {
 		return 0, false
 	}
-	var dot, leftNorm, rightNorm float64
-	for i := range left {
-		l := float64(left[i])
-		r := float64(right[i])
-		dot += l * r
-		leftNorm += l * l
-		rightNorm += r * r
-	}
+	dot, leftNorm, rightNorm := dotProduct(left, right), dotProduct(left, left), dotProduct(right, right)
 	if leftNorm == 0 || rightNorm == 0 {
 		return 0, false
 	}

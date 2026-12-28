@@ -124,7 +124,7 @@ type memoryInjectionBaselineCandidate struct {
 }
 
 func memoryInjectionBaselineFingerprint(text string) string {
-	normalized := strings.ToLower(strings.Join(strings.Fields(strings.TrimSpace(text)), " "))
+	normalized := collapseTextKey(text)
 	if normalized == "" {
 		return ""
 	}
@@ -391,8 +391,12 @@ func buildMemoryInjectionBaseline41(
 
 	inputFingerprint := memoryInjectionBaselineFingerprint(rawUserInput)
 	recentFingerprints := map[string][]string{}
-	for _, item := range chatLogs {
-		if fingerprint := memoryInjectionBaselineFingerprint(item.Content); fingerprint != "" {
+	logFingerprints := make([]string, len(chatLogs))
+	prepareTurnParallelFor(len(chatLogs), func(i int) {
+		logFingerprints[i] = memoryInjectionBaselineFingerprint(chatLogs[i].Content)
+	})
+	for i, item := range chatLogs {
+		if fingerprint := logFingerprints[i]; fingerprint != "" {
 			recentFingerprints[fingerprint] = append(recentFingerprints[fingerprint], fmt.Sprintf("chat_log:%s:%d", sessionID, item.ID))
 		}
 	}

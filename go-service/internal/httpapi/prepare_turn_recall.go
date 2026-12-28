@@ -253,7 +253,11 @@ func (s *Server) prepareTurnVectorShadowWithPreciseCandidateLimits(ctx context.C
 			queryCounts[pass+".response_bytes"] += size
 		})
 	}
-	passContexts["precise"] = vector.WithExhaustiveSearch(passContexts["precise"])
+	// Both passes read few enough documents to compare every one here; the
+	// session's other documents are searched by Chroma's index.
+	for _, pass := range []string{"memory", "precise"} {
+		passContexts[pass] = vector.WithExhaustiveSearch(passContexts[pass])
+	}
 	memoryFilter := `tier == "memory"`
 	preciseMemoryFilter := `source_table == "precise_memory_units"`
 	preciseCandidateCount := 0
@@ -1712,7 +1716,7 @@ func prepareTurnRecallTerms(text string) []string {
 	const seenWord, seenForm = 1, 2
 	seen := map[string]int{}
 	out := []string{}
-	for term := range strings.FieldsFuncSeq(strings.ToLower(text), prepareTurnRecallTermBreak) {
+	for term := range strings.FieldsFuncSeq(lowerText(text), prepareTurnRecallTermBreak) {
 		term = strings.TrimSpace(term)
 		if term == "" || seen[term]&seenWord != 0 {
 			continue
@@ -2898,7 +2902,10 @@ func collapsePrepareTurnWorldRules(items []store.WorldRule) []store.WorldRule {
 }
 
 func collapseTextKey(text string) string {
-	text = strings.ToLower(strings.TrimSpace(text))
+	if collapsedText(text) {
+		return text
+	}
+	text = lowerText(strings.TrimSpace(text))
 	if text == "" {
 		return ""
 	}

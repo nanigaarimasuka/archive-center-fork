@@ -203,6 +203,7 @@ func prepareTurnBuildReadingForms(candidates []prepareTurnPriorityMemoryCandidat
 	if preparation != nil {
 		groups, forms = preparation.readingGroups, preparation.readingForms
 	}
+	prepareTurnAddReadingGroups(candidates, sources, sourceOf, groups)
 	// Keys are resolved in candidate order. A form the request does not have
 	// yet is built once, from its first candidate; builds are independent of
 	// each other and run concurrently.
@@ -225,11 +226,6 @@ func prepareTurnBuildReadingForms(candidates []prepareTurnPriorityMemoryCandidat
 		source := sources[sourceOf[i]]
 		group := prepareTurnMemoryGroupKey{source.key, c.Reading.Path}
 		groupID := groups[group]
-		if groupID == "" {
-			b, _ := json.Marshal(group)
-			groupID = fmt.Sprintf("%x", sha256.Sum256(b))
-			groups[group] = groupID
-		}
 		formKey := prepareTurnMemoryFormKey{groupID, preparation.readingFingerprint(c.Reading), c.Reading.references(source.factIDs)}
 		if form := forms[formKey]; form != nil {
 			knownForm[i] = form
@@ -282,6 +278,29 @@ func prepareTurnBuildReadingForms(candidates []prepareTurnPriorityMemoryCandidat
 		c.FinalScore = c.weightedScore()
 	}
 	prepareTurnScoreReadingGroups(candidates)
+}
+
+// prepareTurnAddReadingGroups gives the readings' new groups their ids.
+func prepareTurnAddReadingGroups(candidates []prepareTurnPriorityMemoryCandidate, sources []*prepareTurnReadingSourceRefs, sourceOf []int32, groups map[prepareTurnMemoryGroupKey]string) {
+	added := []prepareTurnMemoryGroupKey{}
+	for i := range candidates {
+		if candidates[i].Reading == nil {
+			continue
+		}
+		group := prepareTurnMemoryGroupKey{sources[sourceOf[i]].key, candidates[i].Reading.Path}
+		if _, known := groups[group]; !known {
+			groups[group] = ""
+			added = append(added, group)
+		}
+	}
+	ids := make([]string, len(added))
+	prepareTurnParallelFor(len(added), func(i int) {
+		encoded, _ := json.Marshal(added[i])
+		ids[i] = fmt.Sprintf("%x", sha256.Sum256(encoded))
+	})
+	for i, group := range added {
+		groups[group] = ids[i]
+	}
 }
 
 // references is the reading's part of its form's key that its contents do not

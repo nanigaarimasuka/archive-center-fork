@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/risulongmemory/archive-center-go/internal/store"
 )
@@ -1973,7 +1974,7 @@ func prepareTurnBuildPriorityTurnSummaries(resolved []prepareTurnPriorityMemoryC
 				SourceOccurrence: candidate.SourceOccurrence,
 				SourceTurn:       candidate.SourceTurn,
 				CompleteText:     strings.TrimSpace(candidate.ParentLineText),
-				Chars:            len([]rune(strings.TrimSpace(candidate.ParentLineText))),
+				Chars:            utf8.RuneCountInString(strings.TrimSpace(candidate.ParentLineText)),
 			}
 			bySource[key] = summary
 			order = append(order, key)
@@ -2025,59 +2026,12 @@ func prepareTurnBuildPriorityTurnSummaries(resolved []prepareTurnPriorityMemoryC
 			summary.SourceTurn = candidate.SourceTurn
 		}
 	}
-	summaries := make([]prepareTurnPriorityTurnSummaryCandidate, 0, len(order))
-	for _, key := range order {
-		summary := bySource[key]
-		// A complete historical summary can win instead of its identical atomic
-		// promise. Preserve the same current/evidence reading in that route too.
-		var form *prepareTurnMemoryForm
-		seen := map[string]bool{}
-		seenRuns := map[*prepareTurnLinkedRun]bool{}
-		for _, candidate := range linkedBySource[key] {
-			run, runAt := candidate.Minimum.linkedRun()
-			for i := 0; i < len(candidate.Minimum.Parts); i++ {
-				if run != nil && i == runAt && seenRuns[run] {
-					i += len(run.parts) - 1
-					continue
-				}
-				part := candidate.Minimum.Parts[i]
-				if !strings.HasPrefix(part.Key, "@lifecycle/") && !strings.HasPrefix(part.Key, "@temporal/") && !strings.HasPrefix(part.Key, "@current/") && !strings.HasPrefix(part.Key, "@knowledge/") {
-					continue
-				}
-				if form == nil {
-					form = &prepareTurnMemoryForm{Group: candidate.Minimum.Group, Parts: []*prepareTurnMemoryFormPart{{Key: "/@summary", Text: summary.CompleteText}}}
-					if summary.Minimum != nil {
-						*form = *summary.Minimum
-						form.Parts = append([]*prepareTurnMemoryFormPart(nil), summary.Minimum.Parts...)
-					} else if summary.CompleteText == candidate.CompleteText {
-						*form = *candidate.Minimum
-						form.Parts = append([]*prepareTurnMemoryFormPart(nil), candidate.Minimum.Parts...)
-					}
-					for _, existing := range form.Parts {
-						seen[existing.Key] = true
-					}
-				}
-				if !seen[part.Key] {
-					form.Parts = append(form.Parts, part)
-					seen[part.Key] = true
-				}
-			}
-			if run != nil {
-				seenRuns[run] = true
-			}
-		}
-		if form != nil {
-			lines := make([]string, 0, len(form.Parts))
-			for _, part := range form.Parts {
-				lines = append(lines, part.Text)
-			}
-			form.Text = strings.Join(lines, "\n")
-			form.partsText = false
-			form.Chars = len([]rune(form.Text))
-			summary.Minimum = form
-		}
-		summaries = append(summaries, *summary)
-	}
+	summaries := make([]prepareTurnPriorityTurnSummaryCandidate, len(order))
+	prepareTurnParallelFor(len(order), func(i int) {
+		summary := bySource[order[i]]
+		summary.Minimum = prepareTurnSummaryForm(summary, linkedBySource[order[i]])
+		summaries[i] = *summary
+	})
 	sort.SliceStable(summaries, func(i, j int) bool {
 		if summaries[i].FinalScore != summaries[j].FinalScore {
 			return summaries[i].FinalScore > summaries[j].FinalScore
@@ -2091,6 +2045,60 @@ func prepareTurnBuildPriorityTurnSummaries(resolved []prepareTurnPriorityMemoryC
 		summaries[index].FinalRank = index + 1
 	}
 	return summaries
+}
+
+// prepareTurnSummaryForm is a summary's form with the state, time and knowledge
+// parts of its member facts, or its own form when they have none. A complete
+// historical summary can win instead of its identical atomic promise, so it
+// needs the same current and evidence reading.
+func prepareTurnSummaryForm(summary *prepareTurnPriorityTurnSummaryCandidate, members []*prepareTurnPriorityMemoryCandidate) *prepareTurnMemoryForm {
+	var form *prepareTurnMemoryForm
+	seen := map[string]bool{}
+	seenRuns := map[*prepareTurnLinkedRun]bool{}
+	for _, candidate := range members {
+		run, runAt := candidate.Minimum.linkedRun()
+		for i := 0; i < len(candidate.Minimum.Parts); i++ {
+			if run != nil && i == runAt && seenRuns[run] {
+				i += len(run.parts) - 1
+				continue
+			}
+			part := candidate.Minimum.Parts[i]
+			if !strings.HasPrefix(part.Key, "@lifecycle/") && !strings.HasPrefix(part.Key, "@temporal/") && !strings.HasPrefix(part.Key, "@current/") && !strings.HasPrefix(part.Key, "@knowledge/") {
+				continue
+			}
+			if form == nil {
+				form = &prepareTurnMemoryForm{Group: candidate.Minimum.Group, Parts: []*prepareTurnMemoryFormPart{{Key: "/@summary", Text: summary.CompleteText}}}
+				if summary.Minimum != nil {
+					*form = *summary.Minimum
+					form.Parts = append([]*prepareTurnMemoryFormPart(nil), summary.Minimum.Parts...)
+				} else if summary.CompleteText == candidate.CompleteText {
+					*form = *candidate.Minimum
+					form.Parts = append([]*prepareTurnMemoryFormPart(nil), candidate.Minimum.Parts...)
+				}
+				for _, existing := range form.Parts {
+					seen[existing.Key] = true
+				}
+			}
+			if !seen[part.Key] {
+				form.Parts = append(form.Parts, part)
+				seen[part.Key] = true
+			}
+		}
+		if run != nil {
+			seenRuns[run] = true
+		}
+	}
+	if form == nil {
+		return summary.Minimum
+	}
+	lines := make([]string, 0, len(form.Parts))
+	for _, part := range form.Parts {
+		lines = append(lines, part.Text)
+	}
+	form.Text = strings.Join(lines, "\n")
+	form.partsText = false
+	form.Chars = utf8.RuneCountInString(form.Text)
+	return form
 }
 
 func prepareTurnPrioritySummaryMap(candidate prepareTurnPriorityTurnSummaryCandidate) map[string]any {

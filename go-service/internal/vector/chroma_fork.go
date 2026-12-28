@@ -31,7 +31,7 @@ func (s *chromaStore) searchQuery(ctx context.Context, ref string, body map[stri
 				observeQueryResponse(ctx, path, observedBytes, observedStatus)
 			}
 		}
-		if !s.batchedSearchQuery(lightCtx, shared, path, light, &out) {
+		if !s.batchedSearchQuery(lightCtx, shared, ref, path, light, &out) {
 			observed = false
 			if _, err := s.doJSONDecode(lightCtx, http.MethodPost, path, light, decode, http.StatusOK); err != nil {
 				report()
@@ -57,7 +57,7 @@ func (s *chromaStore) searchQuery(ctx context.Context, ref string, body map[stri
 
 // batchedSearchQuery answers a one-vector query from a request shared with
 // other searches. A response is observed by the search that sent it.
-func (s *chromaStore) batchedSearchQuery(ctx context.Context, shared *SharedEmbeddings, path string, body map[string]any, out *chromaQueryResponse) bool {
+func (s *chromaStore) batchedSearchQuery(ctx context.Context, shared *SharedEmbeddings, ref, path string, body map[string]any, out *chromaQueryResponse) bool {
 	vectors, _ := body["query_embeddings"].([][]float32)
 	lane, ok := queryLaneKey(path, body)
 	if len(vectors) != 1 || !ok {
@@ -71,8 +71,14 @@ func (s *chromaStore) batchedSearchQuery(ctx context.Context, shared *SharedEmbe
 		batch["query_embeddings"] = vectors
 		var response chromaQueryResponse
 		decode := func(data []byte) error { return decodeChromaQueryResponse(data, &response) }
-		_, err := s.doJSONDecode(ctx, http.MethodPost, path, batch, decode, http.StatusOK)
-		return response, err
+		stored := storedEmbeddingsFrom(ctx)
+		if stored != nil {
+			batch["include"] = []string{"distances"}
+		}
+		if _, err := s.doJSONDecode(ctx, http.MethodPost, path, batch, decode, http.StatusOK); err != nil || stored == nil {
+			return response, err
+		}
+		return response, s.addStoredContents(ctx, ref, stored, &response)
 	})
 	if ok {
 		*out = answer

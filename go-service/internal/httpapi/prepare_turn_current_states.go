@@ -349,7 +349,7 @@ func prepareTurnFactSourceText(fact *prepareTurnPriorityMemoryFact) string {
 }
 
 func prepareTurnStateWords(text string) []string {
-	return strings.FieldsFunc(strings.ToLower(text), func(r rune) bool {
+	return strings.FieldsFunc(lowerText(text), func(r rune) bool {
 		return !unicode.IsLetter(r) && !unicode.IsNumber(r) && r != '_' && r != '-'
 	})
 }

@@ -1247,20 +1247,6 @@ func normalizePrepareTurnEntityNeedle(text string) string {
 }
 
 // The needle characters of already trimmed text.
-func prepareTurnEntityNeedleChars(text string) string {
-	text = strings.ToLower(text)
-	if text == "" {
-		return ""
-	}
-	var b strings.Builder
-	b.Grow(len(text)) // Size hint only; kept runes rarely exceed the source bytes.
-	for _, r := range text {
-		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r > 127 {
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
-}
 
 func prepareTurnMemoryOwnerLabel(ownerKey, ownerName string) string {
 	if text := strings.TrimSpace(ownerName); text != "" {

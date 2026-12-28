@@ -151,6 +151,7 @@ func (s *chromaStore) sharedSearchEmbeddings(ctx context.Context, ref string, sh
 // one while a write runs.
 type storedEmbeddings struct {
 	byID     *otter.Cache[string, []float32]
+	contents *otter.Cache[string, storedContent]
 	listings storedListings
 }
 
@@ -165,7 +166,7 @@ func newStoredEmbeddings() *storedEmbeddings {
 		Weigher: func(id string, embedding []float32) uint32 {
 			return uint32(min(4*len(embedding)+len(id), math.MaxUint32))
 		},
-	})}
+	}), contents: newStoredContents()}
 }
 
 type storedEmbeddingsKey struct{}
@@ -198,6 +199,7 @@ func (c *storedEmbeddings) clear() {
 		return
 	}
 	c.byID.InvalidateAll()
+	c.contents.InvalidateAll()
 	c.listings.clear()
 }
 
@@ -216,5 +218,6 @@ func (c *storedEmbeddings) forget(docs []VectorDocument) {
 	c.listings.forget(docs)
 	for _, doc := range docs {
 		c.byID.Invalidate(strings.TrimSpace(doc.ID))
+		c.contents.Invalidate(strings.TrimSpace(doc.ID))
 	}
 }

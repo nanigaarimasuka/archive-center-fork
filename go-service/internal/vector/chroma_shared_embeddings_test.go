@@ -415,15 +415,16 @@ func TestStoredEmbeddingsServeLaterRequests(t *testing.T) {
 	if again := search(); chroma.gets != gets || !sameVectorDocuments(again, first) {
 		t.Fatalf("second request fetched again (%d gets, was %d) or changed results", chroma.gets, gets)
 	}
-	// Writing one document refetches only it, with its new value.
+	// Writing one document refetches only it, with its new value: its contents
+	// and its embedding.
 	target := first[0]
 	changed := []float32{.9, .8, .7, .6}
 	if err := store.Upsert(context.Background(), "s0", []VectorDocument{{ID: target.ID, Embedding: changed, DocumentText: target.DocumentText}}); err != nil {
 		t.Fatal(err)
 	}
 	after := search()
-	if chroma.gets != gets+1 {
-		t.Fatalf("gets after one write = %d, want %d", chroma.gets, gets+1)
+	if chroma.gets != gets+2 {
+		t.Fatalf("gets after one write = %d, want %d", chroma.gets, gets+2)
 	}
 	want, err := store.Search(context.Background(), "s0", vector, 30, "")
 	if err != nil {

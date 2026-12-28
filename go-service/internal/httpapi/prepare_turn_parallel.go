@@ -3,6 +3,7 @@ package httpapi
 import (
 	"runtime"
 	"sync"
+	"sync/atomic"
 )
 
 // prepareTurnParallelFor runs fn for every index in [0, n) on up to
@@ -15,18 +16,14 @@ func prepareTurnParallelFor(n int, fn func(int)) {
 		}
 		return
 	}
-	var next sync.Mutex
-	index := 0
+	var next atomic.Int64
 	var wg sync.WaitGroup
 	for w := 0; w < workers; w++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for {
-				next.Lock()
-				i := index
-				index++
-				next.Unlock()
+				i := int(next.Add(1) - 1)
 				if i >= n {
 					return
 				}

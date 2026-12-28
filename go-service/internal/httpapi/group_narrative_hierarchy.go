@@ -859,7 +859,7 @@ func denseEvidencePromotionFields(evidence []store.DirectEvidence, fromTurn, toT
 		if !denseEvidenceOverlaps(ev, fromTurn, toTurn) {
 			continue
 		}
-		text := strings.ToLower(strings.TrimSpace(ev.EvidenceKind + " " + ev.EvidenceText + " " + ev.LineageJSON))
+		text := lowerText(ev.EvidenceKind + " " + ev.EvidenceText + " " + ev.LineageJSON)
 		if denseTextHasAny(text, []string{"relationship", "trust", "ally", "friend", "bond", "betray", "love", "rival"}) {
 			relationshipCount++
 		}

@@ -49,6 +49,7 @@ type prepareTurnLexicalParts struct {
 	byText    map[string]*prepareTurnLexicalPart
 	byStorage map[prepareTurnTextStorage]*prepareTurnLexicalPart
 	byRun     map[*prepareTurnLinkedRun]*prepareTurnLexicalPart
+	seenInRun []*prepareTurnLinkedRun // by term id: see run
 	count     int32
 }
 
@@ -143,14 +144,17 @@ func (l *prepareTurnLexicalParts) run(run *prepareTurnLinkedRun) *prepareTurnLex
 		return part
 	}
 	part := &prepareTurnLexicalPart{id: l.nextID()}
-	seen := map[int32]bool{}
+	// Terms are marked with the run they were last seen in.
+	if missing := len(l.lexicon.terms) - len(l.seenInRun); missing > 0 {
+		l.seenInRun = append(l.seenInRun, make([]*prepareTurnLinkedRun, missing)...)
+	}
 	var needle strings.Builder
 	for _, value := range run.parts {
 		one := l.part(value.Value)
 		needle.WriteString(one.needle)
 		for _, id := range one.termIDs {
-			if !seen[id] {
-				seen[id] = true
+			if l.seenInRun[id] != run {
+				l.seenInRun[id] = run
 				part.termIDs = append(part.termIDs, id)
 			}
 		}

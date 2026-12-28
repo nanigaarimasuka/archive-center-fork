@@ -1,10 +1,11 @@
 package vector
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"math"
-	"sort"
+	"slices"
 	"sync"
 )
 
@@ -67,31 +68,38 @@ func (s *chromaStore) exhaustiveSearch(ctx context.Context, ref string, query []
 	if !listing.ok {
 		return nil, false
 	}
-	var queryLen float64
-	for _, value := range query {
-		queryLen += float64(value) * float64(value)
-	}
+	queryLen := dotProduct(query, query)
 	if queryLen == 0 {
 		return nil, false
 	}
-	docs := make([]VectorDocument, len(listing.docs))
-	for i, doc := range listing.docs {
-		if len(doc.Embedding) != len(query) {
+	// Only the scores are sorted; documents are large to move around.
+	type scored struct {
+		at              int
+		dot, similarity float64
+	}
+	queryNorm := math.Sqrt(queryLen)
+	ranked := make([]scored, len(listing.docs))
+	for i := range listing.docs {
+		embedding := listing.docs[i].Embedding
+		if len(embedding) != len(query) {
 			return nil, false
 		}
-		var dot float64
-		for j, value := range doc.Embedding {
-			dot += float64(query[j]) * float64(value)
-		}
-		doc.Distance = math.Max(0, queryLen+listing.squaredLen[i]-2*dot)
-		doc.Similarity = math.Max(-1, math.Min(1, dot/(math.Sqrt(queryLen)*math.Sqrt(listing.squaredLen[i]))))
+		dot := dotProduct(query, embedding)
+		similarity := math.Max(-1, math.Min(1, dot/(queryNorm*math.Sqrt(listing.squaredLen[i]))))
+		ranked[i] = scored{i, dot, similarity}
+	}
+	slices.SortFunc(ranked, func(a, b scored) int {
+		return cmp.Or(cmp.Compare(b.similarity, a.similarity), cmp.Compare(a.at, b.at))
+	})
+	docs := make([]VectorDocument, min(limit, len(ranked)))
+	for i := range docs {
+		found := ranked[i]
+		doc := listing.docs[found.at]
+		doc.Distance = math.Max(0, queryLen+listing.squaredLen[found.at]-2*found.dot)
+		doc.Similarity = found.similarity
 		doc.SimilarityAvailable = true
 		doc.SimilaritySource = "cosine_from_query_and_stored_embedding"
 		docs[i] = doc
-	}
-	sort.SliceStable(docs, func(i, j int) bool { return docs[i].Similarity > docs[j].Similarity })
-	if len(docs) > limit {
-		docs = docs[:limit]
 	}
 	return docs, true
 }
@@ -136,12 +144,29 @@ func (s *chromaStore) fillExhaustiveListing(ctx context.Context, ref string, sha
 	}
 	squaredLen := make([]float64, len(docs))
 	for i := range docs {
-		for _, value := range docs[i].Embedding {
-			squaredLen[i] += float64(value) * float64(value)
-		}
+		squaredLen[i] = dotProduct(docs[i].Embedding, docs[i].Embedding)
 		if squaredLen[i] == 0 {
 			return
 		}
 	}
 	listing.docs, listing.squaredLen, listing.ok = docs, squaredLen, true
+}
+
+// dotProduct adds up four values at a time, so the processor need not wait
+// for each sum before starting the next.
+func dotProduct(a, b []float32) float64 {
+	var s0, s1, s2, s3 float64
+	b = b[:len(a)]
+	i := 0
+	for ; i+4 <= len(a); i += 4 {
+		x, y := a[i:i+4:i+4], b[i:i+4:i+4]
+		s0 += float64(x[0]) * float64(y[0])
+		s1 += float64(x[1]) * float64(y[1])
+		s2 += float64(x[2]) * float64(y[2])
+		s3 += float64(x[3]) * float64(y[3])
+	}
+	for ; i < len(a); i++ {
+		s0 += float64(a[i]) * float64(b[i])
+	}
+	return s0 + s1 + s2 + s3
 }

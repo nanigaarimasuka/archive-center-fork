@@ -1140,5 +1140,5 @@ func sanitizeLegacyReversibleStateDeltas(value any) map[string]any {
 }
 
 func comparableEntityKey(raw string) string {
-	return strings.ToLower(strings.Join(strings.Fields(strings.TrimSpace(raw)), " "))
+	return collapseTextKey(raw)
 }
