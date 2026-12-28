@@ -3,7 +3,9 @@ package httpapi
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -547,8 +549,10 @@ func collectDenseJSONStrings(value any, out *[]string, limit int) {
 				}
 			}
 		}
-		for _, item := range v {
-			collectDenseJSONStrings(item, out, limit)
+		// The other keys follow in a fixed order, so that the same row gives the
+		// same list every time.
+		for _, key := range slices.Sorted(maps.Keys(v)) {
+			collectDenseJSONStrings(v[key], out, limit)
 			if limit > 0 && len(*out) >= limit {
 				return
 			}
