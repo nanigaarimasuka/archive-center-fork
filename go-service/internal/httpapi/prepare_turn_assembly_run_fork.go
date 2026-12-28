@@ -222,6 +222,7 @@ func (run *prepareTurnAssembly) startOutput() {
 		rawTurnsInRequestFrom:      run.input.RawTurnsInRequestFrom,
 		overflowMinRelevance:       run.input.OverflowMinRelevance,
 		preparation:                run.preparation,
+		singleSelection:            run.input.SingleSelection,
 		LanguageContext:            run.languageContext,
 		PerspectiveContext:         run.perspectiveContext,
 		PriorityEntityAliases:      run.entityIdentityAliases,
@@ -1486,6 +1487,16 @@ func (run *prepareTurnAssembly) setDeliveryBudget() {
 	run.deliveryBudgetContext.Query, run.deliveryBudgetContext.QuerySource = run.priorityMemoryQuery, run.priorityMemoryQuerySource
 	run.deliveryBudgetContext.QuerySet = run.priorityMemoryQuerySet
 	run.out.attachSourceContext(&run.out)
+}
+
+// releaseSources lets go of everything that was only needed to choose and write
+// the text.
+func (out *prepareTurnInjectionAssembly) releaseSources() {
+	out.preparation, out.supplementProjection, out.attachSourceContext = nil, nil, nil
+	out.priorityCandidates, out.priorityTurnSummaries = nil, nil
+	out.prioritySuperseded, out.priorityIdentityMetadata = nil, nil
+	out.authoritySelectionScores, out.protectedFactKeys = nil, nil
+	out.PriorityFactSeeds, out.PrioritySourceMetadata = nil, nil
 }
 
 // finish hands over the output and forgets it: the functions kept with the

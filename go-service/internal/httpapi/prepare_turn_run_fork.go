@@ -1312,6 +1312,7 @@ func (run *prepareTurnRun) assembleMemory() {
 			}
 			assemblyInput.Measurement = run.measurement
 			assemblyInput.LeanItems = queryEmbeddingCacheAllowed(run.r.Context())
+			assemblyInput.SingleSelection = run.multiConfigErr != nil || !run.multiConfig.Enabled && !run.multiConfig.Jev.Enabled
 			if run.reads.recall != nil {
 				assemblyInput.RecallMemories, _, _ = run.reads.recall.wait()
 			}
@@ -1538,6 +1539,7 @@ func (run *prepareTurnRun) assembleMemory() {
 		run.injectionAssembly.Preprocessing.AssemblyTiming = run.memoryAssemblyTiming
 	}
 	run.reads.recall, run.priorityPreciseUnits, run.prioritySemanticFacts = nil, nil, nil
+	run.injectionAssembly.releaseSources()
 }
 
 // recallReferences adds what the original work says about the scene.

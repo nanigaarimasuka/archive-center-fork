@@ -82,6 +82,9 @@ type prepareTurnAssemblyInput struct {
 	OverflowMinRelevance         *float64
 	// LeanItems leaves out what only debug mode shows.
 	LeanItems bool
+	// SingleSelection is set when no AI preprocessing chooses again from the
+	// candidates, so that no copy of them has to be kept.
+	SingleSelection bool
 	// RecallMemories are analyses made ahead of the assembly, if any.
 	RecallMemories map[prepareTurnMemoryKey]prepareTurnRecallMemory `json:"-"`
 }

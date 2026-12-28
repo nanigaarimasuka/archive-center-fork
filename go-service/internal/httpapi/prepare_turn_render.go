@@ -799,6 +799,7 @@ type prepareTurnInjectionAssembly struct {
 	rawTurnsInRequestFrom      int
 	overflowMinRelevance       *float64
 	preparation                *prepareTurnRequestPreparation
+	singleSelection            bool // nothing chooses again from the same candidates
 	supplementProjection       func(map[string]any, prepareTurnMemorySelectionContext) prepareTurnInjectionAssembly
 	attachSourceContext        func(*prepareTurnInjectionAssembly)
 	Preprocessing              *multiAgentSelection

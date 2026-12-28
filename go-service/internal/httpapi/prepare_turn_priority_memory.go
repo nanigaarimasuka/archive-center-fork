@@ -2184,6 +2184,9 @@ func prepareTurnResolvePrioritySourcePool(out *prepareTurnInjectionAssembly, que
 	}
 	turnSummaries := prepareTurnBuildPriorityTurnSummaries(resolved, currentQuery...)
 	resolved, turnSummaries = prepareTurnDropRawTurnsInRequest(out, resolved, turnSummaries)
+	if out.singleSelection {
+		return resolved, turnSummaries, superseded, identityMetadata
+	}
 	// Source snapshots precede both AI ordering and final delivery rendering.
 	out.priorityCandidates, out.priorityTurnSummaries = clonePrepareTurnPriorityCandidatePool(resolved, turnSummaries)
 	out.prioritySuperseded, _ = clonePrepareTurnPriorityCandidatePool(superseded, nil)
