@@ -42,7 +42,7 @@ func cachedPublicMemoryProjection(summaryJSON, evidence string) (publicMemoryPro
 	if projected, found := publicMemoryProjectionCache.GetIfPresent(key); found {
 		return projected, projected.eligible
 	}
-	projection := buildPublicMemoryProjection(parseJSONMap(summaryJSON), evidence)
+	projection := buildPublicMemoryProjection(parseJSONMapShared(summaryJSON), evidence)
 	projected := publicMemoryProjected{searchText: projection.SearchText.Text, aliasCount: projection.SearchText.AliasCount}
 	if projection.Eligible {
 		projected = publicMemoryProjected{
@@ -86,7 +86,7 @@ func newMemorySearchTextSet(items []string) *memorySearchTextSet {
 }
 
 func memorySearchTextKey(text string) string {
-	return strings.ToLower(strings.Join(strings.Fields(text), " "))
+	return collapseTextKey(text)
 }
 
 func (set *memorySearchTextSet) add(value string) {

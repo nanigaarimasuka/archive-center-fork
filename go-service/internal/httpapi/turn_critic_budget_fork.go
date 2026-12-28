@@ -275,7 +275,7 @@ func (l *criticAuxiliaryLength) ledgerChars() int {
 func tokenSimilarityTo(query string) func(string) float64 {
 	count := func(text string) map[string]int {
 		tokens := map[string]int{}
-		for _, token := range strings.Fields(strings.ToLower(text)) {
+		for token := range strings.FieldsSeq(lowerText(text)) {
 			tokens[token]++
 		}
 		return tokens

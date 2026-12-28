@@ -219,11 +219,11 @@ func prepareTurnMemoryPartDisplay(p prepareTurnMemoryPart) (string, bool) {
 	case "source_revision", "direct_evidence_ids", "evidence_refs", "repair_source_revision", "progression source":
 		return "", false
 	case "observed_at":
-		if value := parseJSONMap(p.Value); len(value) > 0 {
+		if value := parseJSONMapShared(p.Value); len(value) > 0 {
 			return storyTimePromptCoordinate(value), true
 		}
 	case "progression details", "occurrence_time", "effective_time", "validity", "learned_time":
-		if value := parseJSONMap(p.Value); len(value) > 0 {
+		if value := parseJSONMapShared(p.Value); len(value) > 0 {
 			return prepareTurnMemoryDisplayFields(value), true
 		}
 	}
@@ -522,7 +522,7 @@ func prepareTurnCharacterFieldCurrentReadings(narrative, reversible []store.Stat
 	}
 	subjectSlotCounts := reversibleSubjectSlotCounts(reversible)
 	for _, current := range reversible {
-		projection := parseJSONMap(current.ValueJSON)
+		projection := parseJSONMapShared(current.ValueJSON)
 		if stringFromMap(projection, "version") != reversibleStateContractVersion {
 			continue
 		}
@@ -577,7 +577,7 @@ func prepareTurnAttachCharacterFieldContext(out *prepareTurnInjectionAssembly, s
 		seed.Fact.ExplicitRefs = appendUniqueStringValues(seed.Fact.ExplicitRefs, prepareTurnKnowledgeRefs(provenance)...)
 		// Split readings use /state while the stored field owner uses /status.
 		// Read metadata only from this exact containing field, never a sibling.
-		var containing any = map[string]any{"status": parseJSONMap(state.StatusJSON), "personality": parseJSONMap(state.PersonalityJSON), "appearance": parseJSONMap(state.AppearanceJSON), "relationships": parseJSONMap(state.RelationshipsJSON)}
+		var containing any = map[string]any{"status": parseJSONMapShared(state.StatusJSON), "personality": parseJSONMapShared(state.PersonalityJSON), "appearance": parseJSONMapShared(state.AppearanceJSON), "relationships": parseJSONMapShared(state.RelationshipsJSON)}
 		pieces := strings.Split(strings.TrimPrefix(path, "/"), "/")
 		for _, piece := range pieces[:maxInt(len(pieces)-1, 0)] {
 			piece = strings.ReplaceAll(strings.ReplaceAll(piece, "~1", "/"), "~0", "~")

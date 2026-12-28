@@ -83,7 +83,7 @@ func prepareTurnClosedThreads(threads []store.PendingThread) *prepareTurnClosedT
 		}
 		set.threads = append(set.threads, prepareTurnClosedThread{
 			from: from, resolved: thread.ResolvedTurn,
-			key:   normalizeNarrativeLifecycleKey(stringFromMap(parseJSONMap(thread.HookMetadataJSON), "lifecycle_key")),
+			key:   normalizeNarrativeLifecycleKey(stringFromMap(parseJSONMapShared(thread.HookMetadataJSON), "lifecycle_key")),
 			match: prepareTurnPriorityRelevanceScorer(nil, description, readText),
 			part: &prepareTurnMemoryPart{
 				Key:           fmt.Sprintf("@lifecycle/resolved_thread/%d", thread.ID),

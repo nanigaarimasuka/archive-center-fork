@@ -1008,7 +1008,7 @@ func buildPrepareTurnAssembly(input prepareTurnAssemblyInput, assembleDelivery b
 					prepareTurnPriorityStoredRowID(pt.ID), maxInt(pt.SourceTurn, maxInt(pt.CreatedTurn, pt.LastSeenTurn)), importance, importancePresent, "general", "", nil)
 				// Keep the stored identity so the current-state reading owner can
 				// attach progress and evidence without rewriting historical text.
-				lifecycleKey := normalizeNarrativeLifecycleKey(stringFromMap(parseJSONMap(pt.HookMetadataJSON), "lifecycle_key"))
+				lifecycleKey := normalizeNarrativeLifecycleKey(stringFromMap(parseJSONMapShared(pt.HookMetadataJSON), "lifecycle_key"))
 				for i := seedStart; i < len(out.PriorityFactSeeds); i++ {
 					out.PriorityFactSeeds[i].Fact.LifecycleKey = lifecycleKey
 					var clock map[string]any
@@ -1101,7 +1101,7 @@ func buildPrepareTurnAssembly(input prepareTurnAssemblyInput, assembleDelivery b
 		if _, needed := recollectionTimes[key]; !needed {
 			continue
 		}
-		observed := mapFromAny(mapFromAny(parseJSONMap(memory.SummaryJSON)["temporal_context"])["observed_at"])
+		observed := mapFromAny(mapFromAny(parseJSONMapShared(memory.SummaryJSON)["temporal_context"])["observed_at"])
 		if len(observed) > 0 {
 			recollectionTimes[key] = map[string]any{"observed_at": observed}
 		}
@@ -1928,7 +1928,7 @@ func prepareTurnCanonicalKnownCharacterNames(layers []store.CanonicalStateLayer)
 		}
 	}
 	for _, layer := range layers {
-		payload := parseJSONMap(layer.Content)
+		payload := parseJSONMapShared(layer.Content)
 		switch strings.TrimSpace(layer.LayerType) {
 		case "relationship_state":
 			left, right := prepareTurnStoredRelationshipActors(payload)

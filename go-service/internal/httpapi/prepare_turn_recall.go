@@ -1356,12 +1356,13 @@ type prepareTurnRecallEvidence struct {
 
 // Prepared source text is immutable and reused only within one prepare request.
 type prepareTurnRecallMemory struct {
-	text        string
-	anchors     []string
-	terms       map[string]bool
-	words       []string
-	distinctive []string
-	protected   bool
+	text          string
+	anchors       []string
+	anchorNeedles []string // of each anchor, normalized as the query is
+	terms         map[string]bool
+	words         []string
+	distinctive   []string
+	protected     bool
 }
 
 func prepareTurnPrepareRecallMemory(item store.Memory) prepareTurnRecallMemory {
@@ -1371,7 +1372,12 @@ func prepareTurnPrepareRecallMemory(item store.Memory) prepareTurnRecallMemory {
 	for _, term := range prepareTurnRecallTerms(text) {
 		terms[term] = true
 	}
-	return prepareTurnRecallMemory{text: text, anchors: prepareTurnMemoryStructuredAnchors(item), terms: terms,
+	anchors := prepareTurnMemoryStructuredAnchors(item)
+	needles := make([]string, len(anchors))
+	for i, anchor := range anchors {
+		needles[i] = normalizePrepareTurnEntityNeedle(anchor)
+	}
+	return prepareTurnRecallMemory{text: text, anchors: anchors, anchorNeedles: needles, terms: terms,
 		words: prepareTurnRecallWords(text), distinctive: prepareTurnDistinctiveRecallTerms(text),
 		protected: len(sliceFromAny(parsed["protected_secrets"])) > 0 || len(sliceFromAny(parsed["character_identity_accuracy"])) > 0}
 }
@@ -1384,14 +1390,14 @@ func prepareTurnMemoryRecallMatcher(query string) func(prepareTurnRecallMemory) 
 	distinctive := newPrepareTurnDistinctiveQuery(query)
 	termsByAnchors := map[string][]string{"": distinctive.terms()}
 	// The query is fixed for this matcher: normalize it once, and decide each
-	// distinct anchor once, exactly as prepareTurnRecallContainsAnchor does.
+	// distinct anchor needle once, as prepareTurnRecallContainsAnchor does.
 	queryNeedle := normalizePrepareTurnEntityNeedle(query)
-	anchorMatches := map[string]bool{}
-	containsAnchor := func(anchor string) bool {
-		matched, ok := anchorMatches[anchor]
+	needleMatches := map[string]bool{}
+	containsNeedle := func(needle string) bool {
+		matched, ok := needleMatches[needle]
 		if !ok {
-			matched = strings.TrimSpace(anchor) != "" && strings.Contains(queryNeedle, normalizePrepareTurnEntityNeedle(anchor))
-			anchorMatches[anchor] = matched
+			matched = strings.Contains(queryNeedle, needle)
+			needleMatches[needle] = matched
 		}
 		return matched
 	}
@@ -1400,8 +1406,8 @@ func prepareTurnMemoryRecallMatcher(query string) func(prepareTurnRecallMemory) 
 			return prepareTurnRecallEvidence{}
 		}
 		evidence := prepareTurnRecallEvidence{}
-		for _, anchor := range item.anchors {
-			if containsAnchor(anchor) {
+		for i, anchor := range item.anchors {
+			if strings.TrimSpace(anchor) != "" && containsNeedle(item.anchorNeedles[i]) {
 				evidence.StructuredAnchors = append(evidence.StructuredAnchors, anchor)
 			}
 		}
@@ -2043,38 +2049,32 @@ func selectPrepareTurnMemoryLanesWithPreparedRecall(memories, vectorHydrationMem
 		independentMatchers = append(independentMatchers, prepared.recallMatcher(extractionStringFromAny(raw)))
 	}
 	queryTermCount := len(prepareTurnRecallTerms(query))
+	eligible := []int{} // of scored
 	for _, item := range clean {
 		key := prepareTurnMemoryLaneKey(item)
-		relevance := 0.0
 		evidence := prepareTurnRecallEvidence{}
 		if queryPresent {
 			evidence = matcher(item)
-			// The questions share most of their terms; a term already merged
-			// needs no comparison with the collected ones.
-			var merged map[string]bool
+			var terms *memorySearchTextSet
 			for _, match := range independentMatchers {
 				independent := match(item)
 				if independent.Eligible {
 					evidence.Eligible = true
 					evidence.ExactPhrase = evidence.ExactPhrase || independent.ExactPhrase
 					evidence.LexicalOverlap = evidence.LexicalOverlap || independent.LexicalOverlap
-					if merged == nil {
-						merged = map[string]bool{}
+					if terms == nil {
+						terms = newMemorySearchTextSet(evidence.OverlapTerms)
 					}
 					for _, term := range independent.OverlapTerms {
-						if merged[term] {
-							continue
-						}
-						merged[term] = true
-						evidence.OverlapTerms = appendUniqueMemorySearchText(evidence.OverlapTerms, term)
+						terms.add(term)
 					}
 				}
 			}
+			if terms != nil {
+				evidence.OverlapTerms = terms.items
+			}
 			if evidence.Eligible {
-				relevance = prepared.similarity(query, item)
-				if relevance == 0 {
-					relevance = float64(len(evidence.OverlapTerms)) / float64(maxInt(queryTermCount, 1))
-				}
+				eligible = append(eligible, len(scored))
 				relevantCandidates++
 			} else {
 				lexicalRejectedCandidates++
@@ -2096,11 +2096,19 @@ func selectPrepareTurnMemoryLanesWithPreparedRecall(memories, vectorHydrationMem
 		scored = append(scored, scoredMemory{
 			item:       item,
 			key:        key,
-			relevance:  relevance,
 			evidence:   evidence,
 			importance: item.Importance,
 			recency:    recency,
 		})
+	}
+
+	relevances := prepared.similaritiesOf(query, len(eligible), func(i int) store.Memory { return scored[eligible[i]].item })
+	for i, at := range eligible {
+		candidate := &scored[at]
+		candidate.relevance = relevances[i]
+		if candidate.relevance == 0 {
+			candidate.relevance = float64(len(candidate.evidence.OverlapTerms)) / float64(maxInt(queryTermCount, 1))
+		}
 	}
 
 	sort.SliceStable(scored, func(i, j int) bool {
@@ -2463,7 +2471,7 @@ func prepareTurnProtectedPerspectiveContext(perspectiveContext map[string]any, m
 		add(state.CharacterName)
 	}
 	for _, item := range memories {
-		parsed := parseJSONMap(item.SummaryJSON)
+		parsed := parseJSONMapShared(item.SummaryJSON)
 		for _, key := range []string{"characters", "character_names", "people"} {
 			for _, value := range memorySearchStringValues(parsed[key]) {
 				add(value)

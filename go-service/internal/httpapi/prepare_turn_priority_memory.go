@@ -1048,7 +1048,7 @@ func prepareTurnPrioritySemanticFactsFromAny(value any) []prepareTurnPrioritySem
 }
 
 func prepareTurnPriorityFactsFromMemory(item store.Memory) ([]prepareTurnPriorityMemoryFact, string) {
-	parsed := parseJSONMap(item.SummaryJSON)
+	parsed := parseJSONMapShared(item.SummaryJSON)
 	temporal := mapFromAny(parsed["temporal_context"])
 	facts := []prepareTurnPriorityMemoryFact{}
 	for _, key := range []string{

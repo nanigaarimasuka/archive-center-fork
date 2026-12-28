@@ -638,7 +638,7 @@ func prepareTurnMemoryInjectionLineText(item store.Memory, summary string, langu
 			"protected_secret_guarded":        true,
 			"protected_identity_pov_scoped":   guard.POVScoped,
 		}
-		return prepareTurnProtectedCardFromParsed(parseJSONMap(item.SummaryJSON), guard.LineText, perspectiveContext), lineTrace
+		return prepareTurnProtectedCardFromParsed(parseJSONMapShared(item.SummaryJSON), guard.LineText, perspectiveContext), lineTrace
 	}
 	parts := []string{summary}
 	rawEvidence := prepareTurnMemoryRawEvidenceLines(item)
@@ -1077,7 +1077,7 @@ func protectedSecretRequiresGuard(item map[string]any, policyKey string) bool {
 
 func prepareTurnMemoryRawEvidenceLines(item store.Memory) []string {
 	out := []string{}
-	evidence := parseJSONMap(item.Evidence)
+	evidence := parseJSONMapShared(item.Evidence)
 	for _, value := range memorySearchStringValues(evidence["evidence_excerpts"]) {
 		value = strings.TrimSpace(value)
 		if value != "" {
@@ -1474,7 +1474,7 @@ func buildPrepareTurnKnowledgeIndex(input prepareTurnAssemblyInput) *prepareTurn
 		addNode(key, session, payload, prepareTurnOwnKnowledgeBoundary(payload))
 	}
 	for _, m := range input.Memories {
-		parsed := parseJSONMap(m.SummaryJSON)
+		parsed := parseJSONMapShared(m.SummaryJSON)
 		addSource("memories", m.ID, m.ChatSessionID, parsed)
 		fields := make([]string, 0, len(parsed))
 		for field := range parsed {
@@ -1520,8 +1520,8 @@ func buildPrepareTurnKnowledgeIndex(input prepareTurnAssemblyInput) *prepareTurn
 		}
 	}
 	for _, pt := range input.PendingThreads {
-		p := parseJSONMap(pt.HookMetadataJSON)
-		for k, v := range parseJSONMap(pt.DetailsJSON) {
+		p := maps.Clone(parseJSONMapShared(pt.HookMetadataJSON))
+		for k, v := range parseJSONMapShared(pt.DetailsJSON) {
 			if _, ok := p[k]; !ok {
 				p[k] = v
 			}
@@ -1531,8 +1531,8 @@ func buildPrepareTurnKnowledgeIndex(input prepareTurnAssemblyInput) *prepareTurn
 		addSource("pending_threads", pt.ID, pt.ChatSessionID, p)
 	}
 	for _, sl := range input.Storylines {
-		p := parseJSONMap(sl.KeyPointsJSON)
-		for key, value := range parseJSONMap(sl.OngoingTensionsJSON) {
+		p := maps.Clone(parseJSONMapShared(sl.KeyPointsJSON))
+		for key, value := range parseJSONMapShared(sl.OngoingTensionsJSON) {
 			if _, exists := p[key]; !exists {
 				p[key] = value
 			}
@@ -1542,25 +1542,25 @@ func buildPrepareTurnKnowledgeIndex(input prepareTurnAssemblyInput) *prepareTurn
 		addSource("storylines", sl.ID, sl.ChatSessionID, p)
 	}
 	for _, es := range input.EpisodeSummaries {
-		p := parseJSONMap(es.OpenLoopsJSON)
+		p := maps.Clone(parseJSONMapShared(es.OpenLoopsJSON))
 		p["source_refs"] = appendUniqueStringValues(prepareTurnKnowledgeJSONRefs(es.OpenLoopsJSON), append(prepareTurnKnowledgeJSONRefs(es.KeyEvents), prepareTurnKnowledgeJSONRefs(es.RelationshipChangesJSON)...)...)
 		p["summary"] = es.SummaryText
 		addSource("episode_summaries", es.ID, es.ChatSessionID, p)
 	}
 	for _, ev := range input.Evidence {
-		p := parseJSONMap(ev.LineageJSON)
+		p := maps.Clone(parseJSONMapShared(ev.LineageJSON))
 		p["source_refs"] = prepareTurnKnowledgeJSONRefs(ev.LineageJSON)
 		p["text"] = ev.EvidenceText
 		addSource("direct_evidence_records", ev.ID, ev.ChatSessionID, p)
 	}
 	for _, cs := range input.CharacterStates {
-		addSource("character_states", cs.ID, cs.ChatSessionID, map[string]any{"status": parseJSONMap(cs.StatusJSON), "personality": parseJSONMap(cs.PersonalityJSON), "appearance": parseJSONMap(cs.AppearanceJSON), "relationships": parseJSONMap(cs.RelationshipsJSON)})
+		addSource("character_states", cs.ID, cs.ChatSessionID, map[string]any{"status": parseJSONMapShared(cs.StatusJSON), "personality": parseJSONMapShared(cs.PersonalityJSON), "appearance": parseJSONMapShared(cs.AppearanceJSON), "relationships": parseJSONMapShared(cs.RelationshipsJSON)})
 	}
 	for _, rule := range input.WorldRules {
-		addSource("world_rules", rule.ID, rule.ChatSessionID, parseJSONMap(rule.ValueJSON))
+		addSource("world_rules", rule.ID, rule.ChatSessionID, parseJSONMapShared(rule.ValueJSON))
 	}
 	for _, layer := range input.CanonicalLayers {
-		addSource("canonical_state_layers", layer.ID, layer.ChatSessionID, parseJSONMap(layer.Content))
+		addSource("canonical_state_layers", layer.ID, layer.ChatSessionID, parseJSONMapShared(layer.Content))
 	}
 	if pack := input.ResumePack; pack != nil {
 		if chapter := pack.Chapter; chapter != nil {

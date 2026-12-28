@@ -190,7 +190,7 @@ func buildPublicMemoryProjection(extraction map[string]any, storedEvidence strin
 		}
 	}
 	appendEvidence(extraction["evidence_excerpts"])
-	appendEvidence(parseJSONMap(storedEvidence)["evidence_excerpts"])
+	appendEvidence(parseJSONMapShared(storedEvidence)["evidence_excerpts"])
 	if len(publicEvidence) > 0 {
 		projected["evidence_excerpts"] = append([]string(nil), publicEvidence...)
 		// These excerpts already passed the existing item-level public projection.
@@ -569,7 +569,7 @@ func completeTurnMemorySearchText(summary string, extraction map[string]any, con
 }
 
 func memorySearchTextFromMemory(mem store.Memory) memorySearchTextBuild {
-	return buildPublicMemoryProjection(parseJSONMap(mem.SummaryJSON), mem.Evidence).SearchText
+	return buildPublicMemoryProjection(parseJSONMapShared(mem.SummaryJSON), mem.Evidence).SearchText
 }
 
 func memorySummaryFromParsed(parsed map[string]any) string {
@@ -633,7 +633,7 @@ func memorySearchEvidenceFromExtraction(extraction map[string]any, content strin
 
 func memorySearchEvidenceFromStoredMemory(mem store.Memory) []string {
 	out := []string{}
-	evidence := parseJSONMap(mem.Evidence)
+	evidence := parseJSONMapShared(mem.Evidence)
 	for _, excerpt := range memorySearchStringValues(evidence["evidence_excerpts"]) {
 		if clean := strings.TrimSpace(excerpt); clean != "" {
 			out = appendUniqueMemorySearchText(out, clean)
@@ -806,7 +806,7 @@ func appendUniqueMemorySearchText(items []string, value string) []string {
 }
 
 func memoryVectorLanguageMetadata(mem store.Memory) map[string]string {
-	parsed := parseJSONMap(mem.SummaryJSON)
+	parsed := parseJSONMapShared(mem.SummaryJSON)
 	languageContext := completeTurnLanguageContextFromExtraction(parsed)
 	contract := mapFromAny(parsed["memory_write_contract"])
 	return memoryVectorLanguageMetadataFromContext(languageContext, contract)

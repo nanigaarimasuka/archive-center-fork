@@ -87,7 +87,7 @@ type prepareTurnGuardKey struct {
 
 func (p *prepareTurnRequestPreparation) sourceMap(raw string) map[string]any {
 	if p == nil {
-		return parseJSONMap(raw)
+		return parseJSONMapShared(raw)
 	}
 	value, ok := p.payload(raw).(map[string]any)
 	if !ok || value == nil {
@@ -172,7 +172,12 @@ func (p *prepareTurnRequestPreparation) payload(raw string) any {
 		return value
 	}
 	defer p.measurement().start("assembly.row_parse").end()
-	value := parseSurfacePayload(raw)
+	var value any
+	if parsed := parseJSONMapCached(strings.TrimSpace(raw)); parsed != nil {
+		value = parsed
+	} else {
+		value = parseSurfacePayload(raw)
+	}
 	p.payloads[raw] = value
 	return value
 }
@@ -200,18 +205,32 @@ func prepareTurnPreparedSplitFact(out *prepareTurnInjectionAssembly, line string
 	return facts
 }
 
-func (p *prepareTurnRequestPreparation) similarity(query string, item store.Memory) float64 {
-	values := p.similarities[query]
-	if values == nil {
-		values = map[prepareTurnMemoryKey]float64{}
-		p.similarities[query] = values
+// similaritiesOf is the word similarity of n memories to the query. New ones
+// are compared on several CPUs.
+func (p *prepareTurnRequestPreparation) similaritiesOf(query string, n int, memory func(int) store.Memory) []float64 {
+	known := p.similarities[query]
+	if known == nil {
+		known = map[prepareTurnMemoryKey]float64{}
+		p.similarities[query] = known
 	}
-	if value, ok := values[prepareTurnMemoryKeyOf(item)]; ok {
-		return value
+	keys, texts := make([]prepareTurnMemoryKey, n), make([]string, n)
+	missing := []int{}
+	values := make([]float64, n)
+	for i := range keys {
+		item := memory(i)
+		keys[i] = prepareTurnMemoryKeyOf(item)
+		value, ok := known[keys[i]]
+		if values[i] = value; !ok {
+			texts[i] = p.recallSource(item).text
+			missing = append(missing, i)
+		}
 	}
-	value := p.similarityTo(query)(p.recallSource(item).text)
-	values[prepareTurnMemoryKeyOf(item)] = value
-	return value
+	similarity := p.similarityTo(query)
+	prepareTurnParallelFor(len(missing), func(i int) { values[missing[i]] = similarity(texts[missing[i]]) })
+	for _, i := range missing {
+		known[keys[i]] = values[i]
+	}
+	return values
 }
 
 func (p *prepareTurnRequestPreparation) summary(item store.Memory) string {

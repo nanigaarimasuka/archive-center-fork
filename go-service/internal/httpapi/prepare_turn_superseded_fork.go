@@ -31,7 +31,7 @@ func prepareTurnSupersessions(memories []store.Memory) map[int64][]prepareTurnSu
 		if !strings.Contains(memory.SummaryJSON, "superseded_memories") {
 			continue
 		}
-		for _, raw := range sliceFromAny(parseJSONMap(memory.SummaryJSON)["superseded_memories"]) {
+		for _, raw := range sliceFromAny(parseJSONMapShared(memory.SummaryJSON)["superseded_memories"]) {
 			item := mapFromAny(raw)
 			target := int64(intFromAny(item["memory_id"], 0))
 			targetTurn, known := turns[target]
