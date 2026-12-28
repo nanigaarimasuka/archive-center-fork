@@ -129,241 +129,309 @@ func emptyWorldlineTopologyViewModel(currentSessionID, selectedSessionID, reason
 }
 
 func buildWorldlineTopologyViewModel(snapshot store.WorldlineTopologySnapshot, currentSessionID, selectedSessionID string) worldlineTopologyViewModel {
-	currentSessionID = strings.TrimSpace(currentSessionID)
-	selectedSessionID = strings.TrimSpace(selectedSessionID)
 	vm := emptyWorldlineTopologyViewModel(currentSessionID, selectedSessionID, "topology_ready")
 	vm.State = "ready"
 	vm.Truncated = snapshot.Truncated || snapshot.TurnsTruncated
-	partialReasons := map[string]bool{}
-	if snapshot.Truncated {
-		partialReasons["family_limit_reached"] = true
-	}
-	if snapshot.TurnsTruncated {
-		partialReasons["turn_limit_reached"] = true
-	}
-
-	sessionSet := map[string]bool{}
-	for _, rawSessionID := range snapshot.SessionIDs {
-		if sessionID := strings.TrimSpace(rawSessionID); sessionID != "" {
-			sessionSet[sessionID] = true
-		}
-	}
-	anchorSessionID := strings.TrimSpace(snapshot.AnchorSessionID)
-	if anchorSessionID != "" {
-		sessionSet[anchorSessionID] = true
-	}
-	sessionIDs := make([]string, 0, len(sessionSet))
-	for sessionID := range sessionSet {
-		sessionIDs = append(sessionIDs, sessionID)
-	}
-	sort.Strings(sessionIDs)
-	if len(sessionIDs) == 0 || anchorSessionID == "" {
+	topology := newWorldlineTopology(snapshot)
+	if len(topology.sessionIDs) == 0 || topology.anchorSessionID == "" {
 		vm.State = "unavailable"
 		vm.Reason = "session_anchor_unavailable"
 		return vm
 	}
+	topology.resolveLineage()
+	topology.cutCycles()
+	topology.collectComponent()
+	topology.collectChildren()
+	topology.assignLanes()
+	topology.placeTurns(topology.ownCompletedTurns())
+	topology.linkTurns()
+	topology.linkForks()
+	topology.markPaths(&vm)
+	topology.fill(&vm)
+	return vm
+}
 
-	recordsBySession := make(map[string][]store.ForkLineageRecord, len(sessionIDs))
-	for _, record := range snapshot.LineageRecords {
+// worldlineTopology is the family tree of a chat while it is laid out: which
+// session was copied from which, the lane of each, and a node for every
+// completed turn a session has of its own.
+type worldlineTopology struct {
+	snapshot        store.WorldlineTopologySnapshot
+	partialReasons  map[string]bool
+	sessionSet      map[string]bool
+	sessionIDs      []string
+	anchorSessionID string
+
+	authoritativeCandidates map[string]worldlineTopologyCandidate // the confirmed parent of a session
+	graphCandidates         map[string]worldlineTopologyCandidate // the same, when the parent is in this family
+	unsafeOwnership         map[string]bool                       // sessions whose turns cannot be told from the parent's
+	lineageReasonBySession  map[string]string
+
+	componentSessions map[string]bool // the sessions connected to the anchor
+	childrenByParent  map[string][]string
+	orderedSessionIDs []string
+	laneBySession     map[string]int
+	usedLanes         map[int]bool
+
+	ownedTurnsBySession map[string][]int
+	nodeIDBySessionTurn map[string]map[int]string
+	nodesByID           map[string]*worldlineTopologyNode
+	edges               []worldlineTopologyEdge
+}
+
+func newWorldlineTopology(snapshot store.WorldlineTopologySnapshot) *worldlineTopology {
+	topology := &worldlineTopology{snapshot: snapshot, partialReasons: map[string]bool{}}
+	if snapshot.Truncated {
+		topology.partialReasons["family_limit_reached"] = true
+	}
+	if snapshot.TurnsTruncated {
+		topology.partialReasons["turn_limit_reached"] = true
+	}
+	topology.sessionSet = map[string]bool{}
+	for _, rawSessionID := range snapshot.SessionIDs {
+		if sessionID := strings.TrimSpace(rawSessionID); sessionID != "" {
+			topology.sessionSet[sessionID] = true
+		}
+	}
+	topology.anchorSessionID = strings.TrimSpace(snapshot.AnchorSessionID)
+	if topology.anchorSessionID != "" {
+		topology.sessionSet[topology.anchorSessionID] = true
+	}
+	topology.sessionIDs = make([]string, 0, len(topology.sessionSet))
+	for sessionID := range topology.sessionSet {
+		topology.sessionIDs = append(topology.sessionIDs, sessionID)
+	}
+	sort.Strings(topology.sessionIDs)
+	return topology
+}
+
+func (topology *worldlineTopology) resolveLineage() {
+	recordsBySession := make(map[string][]store.ForkLineageRecord, len(topology.sessionIDs))
+	for _, record := range topology.snapshot.LineageRecords {
 		childSessionID := strings.TrimSpace(record.ChatSessionID)
-		if !sessionSet[childSessionID] {
+		if !topology.sessionSet[childSessionID] {
 			continue
 		}
 		recordsBySession[childSessionID] = append(recordsBySession[childSessionID], record)
 	}
 
-	authoritativeCandidates := make(map[string]worldlineTopologyCandidate, len(sessionIDs))
-	graphCandidates := make(map[string]worldlineTopologyCandidate, len(sessionIDs))
-	unsafeOwnership := make(map[string]bool, len(sessionIDs))
-	lineageReasonBySession := make(map[string]string, len(sessionIDs))
-	for _, childSessionID := range sessionIDs {
-		candidateByTuple := map[string]worldlineTopologyCandidate{}
-		hasInvalidConfirmedV2 := false
-		hasUnresolvedV2 := false
-		hasLegacy := false
-		for _, record := range recordsBySession[childSessionID] {
-			if record.ContractVersion != store.RisuWorldlineForkLineageContractVersion {
-				hasLegacy = true
-				continue
-			}
-			if record.LineageState != "confirmed" {
-				hasUnresolvedV2 = true
-				continue
-			}
-			if strings.TrimSpace(record.IdempotencyKey) == "" {
-				hasInvalidConfirmedV2 = true
-				continue
-			}
-			parentSessionID := strings.TrimSpace(record.CopiedFromSessionID)
-			forkSourceMessageID := strings.TrimSpace(record.ForkSourceMessageID)
-			sourceBoundaryTurn, boundaryOK := worldlineInheritedThroughTurn(record.ForkTurn, record.ForkSourceRole)
-			if parentSessionID == "" || parentSessionID == childSessionID || forkSourceMessageID == "" || !boundaryOK {
-				hasInvalidConfirmedV2 = true
-				continue
-			}
-			candidate := worldlineTopologyCandidate{
-				ChildSessionID:      childSessionID,
-				ParentSessionID:     parentSessionID,
-				ForkTurn:            record.ForkTurn,
-				ForkSourceMessageID: forkSourceMessageID,
-				ForkSourceRole:      strings.TrimSpace(record.ForkSourceRole),
-				SourceBoundaryTurn:  sourceBoundaryTurn,
-			}
-			candidateByTuple[worldlineTopologyCandidateKey(candidate)] = candidate
-		}
+	topology.authoritativeCandidates = make(map[string]worldlineTopologyCandidate, len(topology.sessionIDs))
+	topology.graphCandidates = make(map[string]worldlineTopologyCandidate, len(topology.sessionIDs))
+	topology.unsafeOwnership = make(map[string]bool, len(topology.sessionIDs))
+	topology.lineageReasonBySession = make(map[string]string, len(topology.sessionIDs))
+	for _, childSessionID := range topology.sessionIDs {
+		topology.resolveSession(childSessionID, recordsBySession[childSessionID])
+	}
+}
 
-		switch {
-		case hasInvalidConfirmedV2:
-			unsafeOwnership[childSessionID] = true
-			lineageReasonBySession[childSessionID] = "confirmed_v2_tuple_invalid"
-		case len(candidateByTuple) > 1:
-			unsafeOwnership[childSessionID] = true
-			lineageReasonBySession[childSessionID] = "confirmed_v2_tuple_conflict"
-		case len(candidateByTuple) == 1:
-			var candidate worldlineTopologyCandidate
-			for _, value := range candidateByTuple {
-				candidate = value
-			}
-			authoritativeCandidates[childSessionID] = candidate
-			if sessionSet[candidate.ParentSessionID] {
-				graphCandidates[childSessionID] = candidate
-			} else {
-				lineageReasonBySession[childSessionID] = "parent_outside_current_family"
-			}
-		case hasUnresolvedV2:
-			unsafeOwnership[childSessionID] = true
-			lineageReasonBySession[childSessionID] = "unresolved_v2_lineage"
-		case hasLegacy:
-			unsafeOwnership[childSessionID] = true
-			lineageReasonBySession[childSessionID] = "legacy_lineage_non_authoritative"
+// resolveSession finds the parent of a session. Only one confirmed record, or
+// several that agree, make it certain.
+func (topology *worldlineTopology) resolveSession(childSessionID string, records []store.ForkLineageRecord) {
+	candidateByTuple := map[string]worldlineTopologyCandidate{}
+	hasInvalidConfirmedV2 := false
+	hasUnresolvedV2 := false
+	hasLegacy := false
+	for _, record := range records {
+		if record.ContractVersion != store.RisuWorldlineForkLineageContractVersion {
+			hasLegacy = true
+			continue
 		}
+		if record.LineageState != "confirmed" {
+			hasUnresolvedV2 = true
+			continue
+		}
+		if strings.TrimSpace(record.IdempotencyKey) == "" {
+			hasInvalidConfirmedV2 = true
+			continue
+		}
+		parentSessionID := strings.TrimSpace(record.CopiedFromSessionID)
+		forkSourceMessageID := strings.TrimSpace(record.ForkSourceMessageID)
+		sourceBoundaryTurn, boundaryOK := worldlineInheritedThroughTurn(record.ForkTurn, record.ForkSourceRole)
+		if parentSessionID == "" || parentSessionID == childSessionID || forkSourceMessageID == "" || !boundaryOK {
+			hasInvalidConfirmedV2 = true
+			continue
+		}
+		candidate := worldlineTopologyCandidate{
+			ChildSessionID:      childSessionID,
+			ParentSessionID:     parentSessionID,
+			ForkTurn:            record.ForkTurn,
+			ForkSourceMessageID: forkSourceMessageID,
+			ForkSourceRole:      strings.TrimSpace(record.ForkSourceRole),
+			SourceBoundaryTurn:  sourceBoundaryTurn,
+		}
+		candidateByTuple[worldlineTopologyCandidateKey(candidate)] = candidate
 	}
 
-	cycleMembers := worldlineTopologyCycleMembers(graphCandidates, sessionIDs)
+	switch {
+	case hasInvalidConfirmedV2:
+		topology.unsafeOwnership[childSessionID] = true
+		topology.lineageReasonBySession[childSessionID] = "confirmed_v2_tuple_invalid"
+	case len(candidateByTuple) > 1:
+		topology.unsafeOwnership[childSessionID] = true
+		topology.lineageReasonBySession[childSessionID] = "confirmed_v2_tuple_conflict"
+	case len(candidateByTuple) == 1:
+		var candidate worldlineTopologyCandidate
+		for _, value := range candidateByTuple {
+			candidate = value
+		}
+		topology.authoritativeCandidates[childSessionID] = candidate
+		if topology.sessionSet[candidate.ParentSessionID] {
+			topology.graphCandidates[childSessionID] = candidate
+		} else {
+			topology.lineageReasonBySession[childSessionID] = "parent_outside_current_family"
+		}
+	case hasUnresolvedV2:
+		topology.unsafeOwnership[childSessionID] = true
+		topology.lineageReasonBySession[childSessionID] = "unresolved_v2_lineage"
+	case hasLegacy:
+		topology.unsafeOwnership[childSessionID] = true
+		topology.lineageReasonBySession[childSessionID] = "legacy_lineage_non_authoritative"
+	}
+}
+
+func (topology *worldlineTopology) cutCycles() {
+	cycleMembers := worldlineTopologyCycleMembers(topology.graphCandidates, topology.sessionIDs)
 	for sessionID := range cycleMembers {
-		unsafeOwnership[sessionID] = true
-		lineageReasonBySession[sessionID] = "confirmed_v2_cycle_cut"
-		delete(graphCandidates, sessionID)
+		topology.unsafeOwnership[sessionID] = true
+		topology.lineageReasonBySession[sessionID] = "confirmed_v2_cycle_cut"
+		delete(topology.graphCandidates, sessionID)
 	}
-	for childSessionID, candidate := range graphCandidates {
+	for childSessionID, candidate := range topology.graphCandidates {
 		if cycleMembers[candidate.ParentSessionID] {
-			lineageReasonBySession[childSessionID] = "confirmed_v2_cycle_cut"
-			delete(graphCandidates, childSessionID)
+			topology.lineageReasonBySession[childSessionID] = "confirmed_v2_cycle_cut"
+			delete(topology.graphCandidates, childSessionID)
 		}
 	}
+}
 
-	adjacentSessions := make(map[string][]string, len(sessionIDs))
-	for childSessionID, candidate := range graphCandidates {
+func (topology *worldlineTopology) collectComponent() {
+	adjacentSessions := make(map[string][]string, len(topology.sessionIDs))
+	for childSessionID, candidate := range topology.graphCandidates {
 		adjacentSessions[candidate.ParentSessionID] = append(adjacentSessions[candidate.ParentSessionID], childSessionID)
 		adjacentSessions[childSessionID] = append(adjacentSessions[childSessionID], candidate.ParentSessionID)
 	}
-	componentSessions := map[string]bool{anchorSessionID: true}
-	queue := []string{anchorSessionID}
+	topology.componentSessions = map[string]bool{topology.anchorSessionID: true}
+	queue := []string{topology.anchorSessionID}
 	for len(queue) > 0 {
 		sessionID := queue[0]
 		queue = queue[1:]
 		sort.Strings(adjacentSessions[sessionID])
 		for _, adjacentSessionID := range adjacentSessions[sessionID] {
-			if componentSessions[adjacentSessionID] {
+			if topology.componentSessions[adjacentSessionID] {
 				continue
 			}
-			componentSessions[adjacentSessionID] = true
+			topology.componentSessions[adjacentSessionID] = true
 			queue = append(queue, adjacentSessionID)
 		}
 	}
-	for sessionID := range componentSessions {
-		if reason := lineageReasonBySession[sessionID]; reason != "" {
-			partialReasons[reason] = true
+	for sessionID := range topology.componentSessions {
+		if reason := topology.lineageReasonBySession[sessionID]; reason != "" {
+			topology.partialReasons[reason] = true
 		}
 	}
+}
 
-	childrenByParent := make(map[string][]string, len(componentSessions))
-	for childSessionID, candidate := range graphCandidates {
-		if componentSessions[childSessionID] && componentSessions[candidate.ParentSessionID] {
-			childrenByParent[candidate.ParentSessionID] = append(childrenByParent[candidate.ParentSessionID], childSessionID)
+func (topology *worldlineTopology) collectChildren() {
+	topology.childrenByParent = make(map[string][]string, len(topology.componentSessions))
+	for childSessionID, candidate := range topology.graphCandidates {
+		if topology.componentSessions[childSessionID] && topology.componentSessions[candidate.ParentSessionID] {
+			topology.childrenByParent[candidate.ParentSessionID] = append(topology.childrenByParent[candidate.ParentSessionID], childSessionID)
 		}
 	}
-	for parentSessionID := range childrenByParent {
-		sort.Slice(childrenByParent[parentSessionID], func(i, j int) bool {
-			left := graphCandidates[childrenByParent[parentSessionID][i]]
-			right := graphCandidates[childrenByParent[parentSessionID][j]]
-			if left.SourceBoundaryTurn != right.SourceBoundaryTurn {
-				return left.SourceBoundaryTurn < right.SourceBoundaryTurn
-			}
-			return left.ChildSessionID < right.ChildSessionID
-		})
+	for _, children := range topology.childrenByParent {
+		topology.sortByFork(children)
 	}
+}
 
-	roots := make([]string, 0, len(componentSessions))
-	for sessionID := range componentSessions {
-		if _, hasParent := graphCandidates[sessionID]; !hasParent {
+// sortByFork puts copied sessions in the order they left their parent.
+func (topology *worldlineTopology) sortByFork(sessionIDs []string) {
+	sort.Slice(sessionIDs, func(i, j int) bool {
+		left := topology.graphCandidates[sessionIDs[i]]
+		right := topology.graphCandidates[sessionIDs[j]]
+		if left.SourceBoundaryTurn != right.SourceBoundaryTurn {
+			return left.SourceBoundaryTurn < right.SourceBoundaryTurn
+		}
+		return left.ChildSessionID < right.ChildSessionID
+	})
+}
+
+// assignLanes gives every session a line of its own, copies outside their parent.
+func (topology *worldlineTopology) assignLanes() {
+	roots := make([]string, 0, len(topology.componentSessions))
+	for sessionID := range topology.componentSessions {
+		if _, hasParent := topology.graphCandidates[sessionID]; !hasParent {
 			roots = append(roots, sessionID)
 		}
 	}
 	sort.Strings(roots)
 	if len(roots) != 1 {
-		partialReasons["component_root_conflict"] = true
+		topology.partialReasons["component_root_conflict"] = true
 	}
-	orderedSessionIDs := make([]string, 0, len(componentSessions))
-	laneBySession := make(map[string]int, len(componentSessions))
-	usedLanes := map[int]bool{0: true}
-	claimLane := func(direction, start int) int {
-		lane := start
-		if direction < 0 {
-			if lane >= 0 {
-				lane = -1
-			}
-			for usedLanes[lane] {
-				lane--
-			}
-		} else {
-			if lane <= 0 {
-				lane = 1
-			}
-			for usedLanes[lane] {
-				lane++
-			}
-		}
-		usedLanes[lane] = true
-		return lane
-	}
-	var visit func(string)
-	visit = func(sessionID string) {
-		orderedSessionIDs = append(orderedSessionIDs, sessionID)
-		parentLane := laneBySession[sessionID]
-		for childIndex, childSessionID := range childrenByParent[sessionID] {
-			direction := 1
-			start := parentLane + 1
-			switch {
-			case parentLane < 0:
-				direction = -1
-				start = parentLane - 1
-			case parentLane == 0 && childIndex%2 == 0:
-				direction = -1
-				start = -1
-			}
-			laneBySession[childSessionID] = claimLane(direction, start)
-			visit(childSessionID)
-		}
-	}
+	topology.orderedSessionIDs = make([]string, 0, len(topology.componentSessions))
+	topology.laneBySession = make(map[string]int, len(topology.componentSessions))
+	topology.usedLanes = map[int]bool{0: true}
 	for index, rootSessionID := range roots {
 		if index > 0 {
 			direction := -1
 			if index%2 == 0 {
 				direction = 1
 			}
-			laneBySession[rootSessionID] = claimLane(direction, direction)
+			topology.laneBySession[rootSessionID] = topology.claimLane(direction, direction)
 		}
-		visit(rootSessionID)
+		topology.visit(rootSessionID)
 	}
+}
 
-	completedTurnSets := make(map[string]map[int]bool, len(componentSessions))
-	for _, completedTurn := range snapshot.CompletedTurns {
+func (topology *worldlineTopology) visit(sessionID string) {
+	topology.orderedSessionIDs = append(topology.orderedSessionIDs, sessionID)
+	parentLane := topology.laneBySession[sessionID]
+	for childIndex, childSessionID := range topology.childrenByParent[sessionID] {
+		direction := 1
+		start := parentLane + 1
+		switch {
+		case parentLane < 0:
+			direction = -1
+			start = parentLane - 1
+		case parentLane == 0 && childIndex%2 == 0:
+			direction = -1
+			start = -1
+		}
+		topology.laneBySession[childSessionID] = topology.claimLane(direction, start)
+		topology.visit(childSessionID)
+	}
+}
+
+// claimLane takes the first free lane from start on, away from the middle.
+func (topology *worldlineTopology) claimLane(direction, start int) int {
+	lane := start
+	if direction < 0 {
+		if lane >= 0 {
+			lane = -1
+		}
+		for topology.usedLanes[lane] {
+			lane--
+		}
+	} else {
+		if lane <= 0 {
+			lane = 1
+		}
+		for topology.usedLanes[lane] {
+			lane++
+		}
+	}
+	topology.usedLanes[lane] = true
+	return lane
+}
+
+// ownCompletedTurns returns the completed turns of each session that were not
+// copied from its parent.
+func (topology *worldlineTopology) ownCompletedTurns() map[string]map[int]bool {
+	completedTurnSets := make(map[string]map[int]bool, len(topology.componentSessions))
+	for _, completedTurn := range topology.snapshot.CompletedTurns {
 		sessionID := strings.TrimSpace(completedTurn.ChatSessionID)
-		if !componentSessions[sessionID] || completedTurn.TurnIndex <= 0 || unsafeOwnership[sessionID] {
+		if !topology.componentSessions[sessionID] || completedTurn.TurnIndex <= 0 || topology.unsafeOwnership[sessionID] {
 			continue
 		}
-		if candidate, ok := authoritativeCandidates[sessionID]; ok && completedTurn.TurnIndex <= candidate.SourceBoundaryTurn {
+		if candidate, ok := topology.authoritativeCandidates[sessionID]; ok && completedTurn.TurnIndex <= candidate.SourceBoundaryTurn {
 			continue
 		}
 		if completedTurnSets[sessionID] == nil {
@@ -371,79 +439,79 @@ func buildWorldlineTopologyViewModel(snapshot store.WorldlineTopologySnapshot, c
 		}
 		completedTurnSets[sessionID][completedTurn.TurnIndex] = true
 	}
+	return completedTurnSets
+}
 
-	ownedTurnsBySession := make(map[string][]int, len(componentSessions))
-	nodeIDBySessionTurn := make(map[string]map[int]string, len(componentSessions))
-	nodesByID := map[string]*worldlineTopologyNode{}
-	for _, sessionID := range orderedSessionIDs {
+func (topology *worldlineTopology) placeTurns(completedTurnSets map[string]map[int]bool) {
+	topology.ownedTurnsBySession = make(map[string][]int, len(topology.componentSessions))
+	topology.nodeIDBySessionTurn = make(map[string]map[int]string, len(topology.componentSessions))
+	topology.nodesByID = map[string]*worldlineTopologyNode{}
+	for _, sessionID := range topology.orderedSessionIDs {
 		turns := make([]int, 0, len(completedTurnSets[sessionID]))
 		for turnIndex := range completedTurnSets[sessionID] {
 			turns = append(turns, turnIndex)
 		}
 		sort.Ints(turns)
-		ownedTurnsBySession[sessionID] = turns
+		topology.ownedTurnsBySession[sessionID] = turns
 		if len(turns) > 0 {
 			expectedFirstTurn := 1
-			if candidate, ok := authoritativeCandidates[sessionID]; ok {
+			if candidate, ok := topology.authoritativeCandidates[sessionID]; ok {
 				expectedFirstTurn = candidate.SourceBoundaryTurn + 1
 			}
 			if turns[0] != expectedFirstTurn {
-				partialReasons["completed_turn_gap"] = true
+				topology.partialReasons["completed_turn_gap"] = true
 			}
 		}
 		for index, turnIndex := range turns {
 			if index > 0 && turnIndex != turns[index-1]+1 {
-				partialReasons["completed_turn_gap"] = true
+				topology.partialReasons["completed_turn_gap"] = true
 			}
 			nodeID := worldlineTopologyTurnNodeID(sessionID, turnIndex)
-			if nodeIDBySessionTurn[sessionID] == nil {
-				nodeIDBySessionTurn[sessionID] = map[int]string{}
+			if topology.nodeIDBySessionTurn[sessionID] == nil {
+				topology.nodeIDBySessionTurn[sessionID] = map[int]string{}
 			}
-			nodeIDBySessionTurn[sessionID][turnIndex] = nodeID
-			nodesByID[nodeID] = &worldlineTopologyNode{
+			topology.nodeIDBySessionTurn[sessionID][turnIndex] = nodeID
+			topology.nodesByID[nodeID] = &worldlineTopologyNode{
 				NodeID:    nodeID,
 				SessionID: sessionID,
 				TurnKey:   fmt.Sprintf("turn:%d", turnIndex),
 				TurnIndex: turnIndex,
 				TurnText:  fmt.Sprintf("%d", turnIndex),
 				X:         turnIndex,
-				Y:         laneBySession[sessionID],
+				Y:         topology.laneBySession[sessionID],
 			}
 		}
 	}
+}
 
-	edges := make([]worldlineTopologyEdge, 0, len(nodesByID))
-	for _, sessionID := range orderedSessionIDs {
-		turns := ownedTurnsBySession[sessionID]
+func (topology *worldlineTopology) linkTurns() {
+	topology.edges = make([]worldlineTopologyEdge, 0, len(topology.nodesByID))
+	for _, sessionID := range topology.orderedSessionIDs {
+		turns := topology.ownedTurnsBySession[sessionID]
 		for index := 1; index < len(turns); index++ {
 			if turns[index] != turns[index-1]+1 {
 				continue
 			}
-			edges = append(edges, worldlineTopologyEdge{
-				ParentNodeID: nodeIDBySessionTurn[sessionID][turns[index-1]],
-				ChildNodeID:  nodeIDBySessionTurn[sessionID][turns[index]],
+			topology.edges = append(topology.edges, worldlineTopologyEdge{
+				ParentNodeID: topology.nodeIDBySessionTurn[sessionID][turns[index-1]],
+				ChildNodeID:  topology.nodeIDBySessionTurn[sessionID][turns[index]],
 				Kind:         "continuation",
 			})
 		}
 	}
+}
 
-	branchSessionIDs := make([]string, 0, len(graphCandidates))
-	for childSessionID, candidate := range graphCandidates {
-		if componentSessions[childSessionID] && componentSessions[candidate.ParentSessionID] {
+func (topology *worldlineTopology) linkForks() {
+	branchSessionIDs := make([]string, 0, len(topology.graphCandidates))
+	for childSessionID, candidate := range topology.graphCandidates {
+		if topology.componentSessions[childSessionID] && topology.componentSessions[candidate.ParentSessionID] {
 			branchSessionIDs = append(branchSessionIDs, childSessionID)
 		}
 	}
-	sort.Slice(branchSessionIDs, func(i, j int) bool {
-		left := graphCandidates[branchSessionIDs[i]]
-		right := graphCandidates[branchSessionIDs[j]]
-		if left.SourceBoundaryTurn != right.SourceBoundaryTurn {
-			return left.SourceBoundaryTurn < right.SourceBoundaryTurn
-		}
-		return left.ChildSessionID < right.ChildSessionID
-	})
+	topology.sortByFork(branchSessionIDs)
 	for _, childSessionID := range branchSessionIDs {
-		candidate := graphCandidates[childSessionID]
-		childTurns := ownedTurnsBySession[childSessionID]
+		candidate := topology.graphCandidates[childSessionID]
+		childTurns := topology.ownedTurnsBySession[childSessionID]
 		if len(childTurns) == 0 {
 			continue
 		}
@@ -453,31 +521,35 @@ func buildWorldlineTopologyViewModel(snapshot store.WorldlineTopologySnapshot, c
 		parentNodeID, ok := worldlineTopologyVisibleTurnNodeID(
 			candidate.ParentSessionID,
 			candidate.SourceBoundaryTurn,
-			nodeIDBySessionTurn,
-			graphCandidates,
+			topology.nodeIDBySessionTurn,
+			topology.graphCandidates,
 		)
 		if !ok {
-			partialReasons["fork_source_turn_missing"] = true
+			topology.partialReasons["fork_source_turn_missing"] = true
 			continue
 		}
-		edges = append(edges, worldlineTopologyEdge{
+		topology.edges = append(topology.edges, worldlineTopologyEdge{
 			ParentNodeID: parentNodeID,
-			ChildNodeID:  nodeIDBySessionTurn[childSessionID][childTurns[0]],
+			ChildNodeID:  topology.nodeIDBySessionTurn[childSessionID][childTurns[0]],
 			Kind:         "fork",
 		})
 	}
+}
 
-	vm.CurrentNodeID = worldlineTopologySessionTipNodeID(currentSessionID, ownedTurnsBySession, nodeIDBySessionTurn, graphCandidates)
-	vm.SelectedNodeID = worldlineTopologySessionTipNodeID(selectedSessionID, ownedTurnsBySession, nodeIDBySessionTurn, graphCandidates)
-	if currentNode := nodesByID[vm.CurrentNodeID]; currentNode != nil {
+// markPaths marks the newest turn of the current and the selected session, and
+// the way from the first turn to the current one.
+func (topology *worldlineTopology) markPaths(vm *worldlineTopologyViewModel) {
+	vm.CurrentNodeID = worldlineTopologySessionTipNodeID(vm.CurrentSessionID, topology.ownedTurnsBySession, topology.nodeIDBySessionTurn, topology.graphCandidates)
+	vm.SelectedNodeID = worldlineTopologySessionTipNodeID(vm.SelectedSessionID, topology.ownedTurnsBySession, topology.nodeIDBySessionTurn, topology.graphCandidates)
+	if currentNode := topology.nodesByID[vm.CurrentNodeID]; currentNode != nil {
 		currentNode.Current = true
 	}
-	if selectedNode := nodesByID[vm.SelectedNodeID]; selectedNode != nil {
+	if selectedNode := topology.nodesByID[vm.SelectedNodeID]; selectedNode != nil {
 		selectedNode.Selected = true
 	}
 
-	incomingNodeID := make(map[string]string, len(edges))
-	for _, edge := range edges {
+	incomingNodeID := make(map[string]string, len(topology.edges))
+	for _, edge := range topology.edges {
 		incomingNodeID[edge.ChildNodeID] = edge.ParentNodeID
 	}
 	for cursor, seen := vm.CurrentNodeID, map[string]bool{}; cursor != "" && !seen[cursor]; cursor = incomingNodeID[cursor] {
@@ -496,21 +568,23 @@ func buildWorldlineTopologyViewModel(snapshot store.WorldlineTopologySnapshot, c
 		}
 	}
 	for nodeID := range activeNodeIDs {
-		if node := nodesByID[nodeID]; node != nil {
+		if node := topology.nodesByID[nodeID]; node != nil {
 			node.ActiveAncestorPath = true
 		}
 	}
-	for index := range edges {
-		edges[index].ActiveAncestorPath = activeEdges[edges[index].ParentNodeID+"\x1f"+edges[index].ChildNodeID]
+	for index := range topology.edges {
+		topology.edges[index].ActiveAncestorPath = activeEdges[topology.edges[index].ParentNodeID+"\x1f"+topology.edges[index].ChildNodeID]
 	}
+}
 
-	nodeIDs := make([]string, 0, len(nodesByID))
-	for nodeID := range nodesByID {
+func (topology *worldlineTopology) fill(vm *worldlineTopologyViewModel) {
+	nodeIDs := make([]string, 0, len(topology.nodesByID))
+	for nodeID := range topology.nodesByID {
 		nodeIDs = append(nodeIDs, nodeID)
 	}
 	sort.Slice(nodeIDs, func(i, j int) bool {
-		left := nodesByID[nodeIDs[i]]
-		right := nodesByID[nodeIDs[j]]
+		left := topology.nodesByID[nodeIDs[i]]
+		right := topology.nodesByID[nodeIDs[j]]
 		if left.X != right.X {
 			return left.X < right.X
 		}
@@ -521,49 +595,42 @@ func buildWorldlineTopologyViewModel(snapshot store.WorldlineTopologySnapshot, c
 	})
 	vm.Nodes = make([]worldlineTopologyNode, 0, len(nodeIDs))
 	for _, nodeID := range nodeIDs {
-		vm.Nodes = append(vm.Nodes, *nodesByID[nodeID])
+		vm.Nodes = append(vm.Nodes, *topology.nodesByID[nodeID])
 	}
-	sort.Slice(edges, func(i, j int) bool {
-		if edges[i].ParentNodeID != edges[j].ParentNodeID {
-			return edges[i].ParentNodeID < edges[j].ParentNodeID
+	sort.Slice(topology.edges, func(i, j int) bool {
+		if topology.edges[i].ParentNodeID != topology.edges[j].ParentNodeID {
+			return topology.edges[i].ParentNodeID < topology.edges[j].ParentNodeID
 		}
-		if edges[i].ChildNodeID != edges[j].ChildNodeID {
-			return edges[i].ChildNodeID < edges[j].ChildNodeID
+		if topology.edges[i].ChildNodeID != topology.edges[j].ChildNodeID {
+			return topology.edges[i].ChildNodeID < topology.edges[j].ChildNodeID
 		}
-		return edges[i].Kind < edges[j].Kind
+		return topology.edges[i].Kind < topology.edges[j].Kind
 	})
-	vm.Edges = edges
+	vm.Edges = topology.edges
 	if len(vm.Nodes) > 0 {
-		minX, maxX := vm.Nodes[0].X, vm.Nodes[0].X
-		minY, maxY := vm.Nodes[0].Y, vm.Nodes[0].Y
-		for _, node := range vm.Nodes[1:] {
-			if node.X < minX {
-				minX = node.X
-			}
-			if node.X > maxX {
-				maxX = node.X
-			}
-			if node.Y < minY {
-				minY = node.Y
-			}
-			if node.Y > maxY {
-				maxY = node.Y
-			}
-		}
-		vm.Bounds = worldlineTopologyLogicalBounds{
-			MinX:   minX,
-			MinY:   minY,
-			MaxX:   maxX,
-			MaxY:   maxY,
-			Width:  maxX - minX + 1,
-			Height: maxY - minY + 1,
-		}
+		vm.Bounds = worldlineTopologyBounds(vm.Nodes)
 	}
-	if len(partialReasons) > 0 {
+	if len(topology.partialReasons) > 0 {
 		vm.State = "partial"
-		vm.Reason = worldlineTopologyPartialReason(partialReasons)
+		vm.Reason = worldlineTopologyPartialReason(topology.partialReasons)
 	}
-	return vm
+}
+
+func worldlineTopologyBounds(nodes []worldlineTopologyNode) worldlineTopologyLogicalBounds {
+	minX, maxX := nodes[0].X, nodes[0].X
+	minY, maxY := nodes[0].Y, nodes[0].Y
+	for _, node := range nodes[1:] {
+		minX, maxX = min(minX, node.X), max(maxX, node.X)
+		minY, maxY = min(minY, node.Y), max(maxY, node.Y)
+	}
+	return worldlineTopologyLogicalBounds{
+		MinX:   minX,
+		MinY:   minY,
+		MaxX:   maxX,
+		MaxY:   maxY,
+		Width:  maxX - minX + 1,
+		Height: maxY - minY + 1,
+	}
 }
 
 func worldlineTopologyVisibleTurnNodeID(
