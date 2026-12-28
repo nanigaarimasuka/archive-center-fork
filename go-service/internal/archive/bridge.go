@@ -1,7 +1,6 @@
 package archive
 
 import (
-	"context"
 	"fmt"
 	"sort"
 	"strings"
@@ -17,15 +16,6 @@ const (
 	scopedVerbatimMaxItems          = 3
 	scopedVerbatimSupportSourceKind = "direct_evidence"
 )
-
-// Bridge is the Go-side ArchiveBridge/LibraryBridge read adapter.
-type Bridge struct {
-	store chatLogLister
-}
-
-type chatLogLister interface {
-	ListChatLogs(ctx context.Context, chatSessionID string, fromTurn, toTurn int) ([]store.ChatLog, error)
-}
 
 type VerbatimTurn struct {
 	TurnIndex int               `json:"turn_index"`

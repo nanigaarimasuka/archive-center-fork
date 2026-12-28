@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -14,65 +13,6 @@ import (
 	"github.com/risulongmemory/archive-center-go/internal/config"
 	"github.com/risulongmemory/archive-center-go/internal/store"
 )
-
-// TestSeq15P114ExplicitCorrectionOverrideConfirm verifies that explicit user
-// correction always wins over story guidance, and guidance may never override
-// it. Contract: explicit_user_correction_wins=true, guidance_may_override_user_input=false,
-// explicit_user_correction in higher_priority_sources, "explicit_user_correction_override"
-// in disallowed_usage.
-func TestSeq15P114ExplicitCorrectionOverrideConfirm(t *testing.T) {
-	surface := buildStoryGuidanceSurface(
-		map[string]any{
-			"current_arc":      "Betrayal",
-			"next_beats":       []string{"ambush"},
-			"focus_characters": []string{"Kael"},
-		},
-		map[string]any{
-			"pressure_level":    "critical",
-			"required_outcomes": []string{"ambush_succeeds"},
-			"forbidden_moves":   []string{"hero_dies"},
-		},
-	)
-
-	conflictPolicy := asMap(surface["conflict_policy"])
-	if got, _ := conflictPolicy["explicit_user_correction_wins"].(bool); !got {
-		t.Fatal("explicit_user_correction_wins = false, want true")
-	}
-
-	if got, _ := conflictPolicy["current_user_input_wins"].(bool); !got {
-		t.Fatal("current_user_input_wins = false, want true")
-	}
-
-	if got, _ := conflictPolicy["guidance_may_override_user_input"].(bool); got {
-		t.Fatal("guidance_may_override_user_input = true, want false")
-	}
-
-	if got, _ := conflictPolicy["on_conflict"].(string); got != "yield_to_current_user_input" {
-		t.Fatalf("on_conflict = %q, want %q", got, "yield_to_current_user_input")
-	}
-
-	precedence := asMap(surface["precedence"])
-	higherSources := mapAnyOrEmptyStringSlice(precedence, "higher_priority_sources")
-	mustContain(t, higherSources, "explicit_user_correction")
-
-	disallowed := mapAnyOrEmptyStringSlice(precedence, "disallowed_usage")
-	mustContain(t, disallowed, "explicit_user_correction_override")
-
-	td := asMap(surface["turn_directives"])
-	fm := asMap(td["fail_mode"])
-	if got, _ := fm["respect_explicit_user_correction"].(bool); !got {
-		t.Fatal("fail_mode.respect_explicit_user_correction = false, want true")
-	}
-
-	emptySurface := buildStoryGuidanceSurface(map[string]any{}, map[string]any{})
-	emptyCP := asMap(emptySurface["conflict_policy"])
-	if got, _ := emptyCP["explicit_user_correction_wins"].(bool); !got {
-		t.Fatal("empty-input explicit_user_correction_wins = false, want true")
-	}
-	if got, _ := emptyCP["guidance_may_override_user_input"].(bool); got {
-		t.Fatal("empty-input guidance_may_override_user_input = true, want false")
-	}
-}
 
 // TestSeq15P115StaleContinuityCarryForwardGuard verifies that stale or
 // low-anchor characters are blocked from weak-input default carry-forward.
@@ -439,78 +379,6 @@ func TestSeq15P122RelationDescriptorInflationReplay(t *testing.T) {
 	}
 }
 
-func TestSeq15P123WeakInputFailModeReplay(t *testing.T) {
-
-	scenarios := []struct {
-		name     string
-		plan     map[string]any
-		director map[string]any
-		wantMode string
-	}{
-		{
-			name:     "empty inputs conservative",
-			plan:     map[string]any{},
-			director: map[string]any{},
-			wantMode: "conservative_continuation",
-		},
-		{
-			name:     "strong pressure pressure mode",
-			plan:     map[string]any{"current_arc": "Climax"},
-			director: map[string]any{"pressure_level": "strong"},
-			wantMode: "pressure_continuation_without_resolution",
-		},
-		{
-			name:     "scene mandate scene continuation",
-			plan:     map[string]any{"next_beats": []string{"enter the tower"}},
-			director: map[string]any{"scene_mandate": "Tower scene"},
-			wantMode: "scene_continuation_without_scene_jump",
-		},
-		{
-			name:     "required outcomes carry forward",
-			plan:     map[string]any{},
-			director: map[string]any{"pressure_level": "steady", "required_outcomes": []string{"reveal_truth"}},
-			wantMode: "carry_forward_without_forcing_resolution",
-		},
-	}
-
-	for _, sc := range scenarios {
-		t.Run(sc.name, func(t *testing.T) {
-			surface := buildStoryGuidanceSurface(sc.plan, sc.director)
-			td := asMap(surface["turn_directives"])
-			fm := asMap(td["fail_mode"])
-
-			if got, _ := fm["mode"].(string); got != sc.wantMode {
-				t.Fatalf("fail_mode.mode = %q, want %q", got, sc.wantMode)
-			}
-
-			if got, _ := fm["respect_explicit_user_correction"].(bool); !got {
-				t.Fatal("fail_mode.respect_explicit_user_correction = false, want true")
-			}
-
-			if got, _ := fm["allow_scene_jump"].(bool); got {
-				t.Fatal("fail_mode.allow_scene_jump = true, want false")
-			}
-
-			if got, _ := fm["allow_forced_resolution"].(bool); got {
-				t.Fatal("fail_mode.allow_forced_resolution = true, want false")
-			}
-
-			prec := asMap(surface["precedence"])
-			if got, _ := prec["guidance_authority"].(string); got != "subordinate" {
-				t.Fatalf("guidance_authority = %q, want subordinate", got)
-			}
-
-			cp := asMap(surface["conflict_policy"])
-			if got, _ := cp["explicit_user_correction_wins"].(bool); !got {
-				t.Fatal("explicit_user_correction_wins = false, want true")
-			}
-			if got, _ := cp["guidance_may_override_user_input"].(bool); got {
-				t.Fatal("guidance_may_override_user_input = true, want false")
-			}
-		})
-	}
-}
-
 func TestSeq15P124LongSessionDetailPreservationReplay(t *testing.T) {
 
 	item := store.CharacterState{
@@ -661,92 +529,6 @@ func TestSeq15P128SessionStateReadEquivalent(t *testing.T) {
 	}
 }
 
-func TestSeq15P129DirectorPersistenceEquivalent(t *testing.T) {
-	prevDir := map[string]any{
-		"pressure_level":    "steady",
-		"required_outcomes": []string{"establish trust"},
-	}
-	dirJSON, _ := json.Marshal(prevDir)
-	fake := &narrativeFakeStore{
-		guidancePlanState: &store.GuidancePlanState{
-			ChatSessionID: "sess-p129",
-			DirectorJSON:  string(dirJSON),
-		},
-	}
-	mux := http.NewServeMux()
-	s := &Server{Store: fake}
-	s.registerNarrativeRoutes(mux)
-
-	patch := map[string]any{
-		"pressure_level":    "strong",
-		"required_outcomes": []string{"confront the rival"},
-	}
-	patchBytes, _ := json.Marshal(patch)
-	req := httptest.NewRequest("PATCH", "/narrative-control/sess-p129/director-patch", bytes.NewReader(patchBytes))
-	req.Header.Set("Content-Type", "application/json")
-	rr := httptest.NewRecorder()
-	mux.ServeHTTP(rr, req)
-	if rr.Code != 200 {
-		t.Fatalf("PATCH director-patch status = %d, body = %s", rr.Code, rr.Body.String())
-	}
-
-	if fake.savedGuidancePlanState == nil {
-		t.Fatal("expected savedGuidancePlanState after PATCH")
-	}
-	var savedDir map[string]any
-	if err := json.Unmarshal([]byte(fake.savedGuidancePlanState.DirectorJSON), &savedDir); err != nil {
-		t.Fatalf("unmarshal saved director: %v", err)
-	}
-	if got, _ := savedDir["pressure_level"].(string); got != "strong" {
-		t.Fatalf("pressure_level = %q, want strong after PATCH", got)
-	}
-}
-
-func TestSeq15P130TraceSupervisorEquivalent(t *testing.T) {
-	fake := &narrativeFakeStore{
-		sessions: []store.SessionSummary{{ChatSessionID: "sess-p130"}},
-	}
-	mux := http.NewServeMux()
-	s := &Server{Store: fake}
-	s.registerProxyRoutes(mux)
-
-	payload := map[string]any{
-		"chat_session_id": "sess-p130",
-		"turn_index":      1,
-		"raw_user_input":  "trace supervisor check",
-		"guide_mode":      "action",
-	}
-	body, _ := json.Marshal(payload)
-	req := httptest.NewRequest("POST", "/supervisor", bytes.NewReader(body))
-	req.Header.Set("Content-Type", "application/json")
-	rr := httptest.NewRecorder()
-	mux.ServeHTTP(rr, req)
-	if rr.Code != http.StatusOK {
-		t.Fatalf("POST /supervisor status = %d, body = %s", rr.Code, rr.Body.String())
-	}
-	var resp map[string]any
-	if err := json.Unmarshal(rr.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("decode supervisor response: %v", err)
-	}
-	if resp["status"] != "ok" || resp["source"] != "shadow" {
-		t.Fatalf("unexpected supervisor status/source: %+v", resp)
-	}
-	if resp["would_call_llm"] != false || resp["would_write"] != false {
-		t.Fatalf("supervisor trace must remain read-only shadow: %+v", resp)
-	}
-	pack := asMap(resp["supervisor_input_pack"])
-	if pack["status"] != "ready" {
-		t.Fatalf("supervisor_input_pack.status = %v, want ready", pack["status"])
-	}
-	trace := asMap(resp["trace_summary"])
-	if trace["guide_mode"] != "action" {
-		t.Fatalf("trace_summary.guide_mode = %v, want action", trace["guide_mode"])
-	}
-	if trace["llm_call"] != "not_configured" || trace["would_call_llm"] != false {
-		t.Fatalf("trace_summary should show not_configured shadow LLM call: %+v", trace)
-	}
-}
-
 func TestSeq15P132AggregateContractEquivalent(t *testing.T) {
 	spJSON, _ := json.Marshal(map[string]any{"current_arc": "Aggregate Arc"})
 	dirJSON, _ := json.Marshal(map[string]any{"pressure_level": "calm"})
@@ -823,79 +605,6 @@ func TestSeq15P133Step14ValidationReplayEquivalent(t *testing.T) {
 	}
 	if b1["milestone_cap"] != b2["milestone_cap"] {
 		t.Fatalf("replay milestone_cap mismatch: %v vs %v", b1["milestone_cap"], b2["milestone_cap"])
-	}
-}
-
-func TestSeq15P134Step15ValidationReplayEquivalent(t *testing.T) {
-
-	scenarios := []struct {
-		name     string
-		plan     map[string]any
-		director map[string]any
-		wantMode string
-	}{
-		{"empty", map[string]any{}, map[string]any{}, "conservative_continuation"},
-		{"strong", map[string]any{"current_arc": "Climax"}, map[string]any{"pressure_level": "strong"}, "pressure_continuation_without_resolution"},
-	}
-	for _, sc := range scenarios {
-		t.Run(sc.name, func(t *testing.T) {
-
-			s1 := buildStoryGuidanceSurface(sc.plan, sc.director)
-			fm1 := asMap(asMap(s1["turn_directives"])["fail_mode"])
-
-			s2 := buildStoryGuidanceSurface(sc.plan, sc.director)
-			fm2 := asMap(asMap(s2["turn_directives"])["fail_mode"])
-			if fm1["mode"] != fm2["mode"] {
-				t.Fatalf("replay fail_mode mismatch: %v vs %v", fm1["mode"], fm2["mode"])
-			}
-			if got, _ := fm2["mode"].(string); got != sc.wantMode {
-				t.Fatalf("mode = %q, want %q", got, sc.wantMode)
-			}
-			if got, _ := fm2["allow_scene_jump"].(bool); got {
-				t.Fatal("replay: allow_scene_jump must be false")
-			}
-		})
-	}
-}
-
-func TestSeq15P135BroaderValidationAggregateEquivalent(t *testing.T) {
-
-	chars := []store.CharacterState{
-		{ID: 1, CharacterName: "Alpha", PersonalityJSON: `{"core":"brave"}`, TurnIndex: 10},
-		{ID: 2, CharacterName: "Beta", PersonalityJSON: `{"core":"cautious"}`, TurnIndex: 20},
-		{ID: 3, CharacterName: "Gamma", PersonalityJSON: `{"core":"curious"}`, TurnIndex: 30},
-	}
-	for _, ch := range chars {
-		snap := characterStaleSnapshot(ch, nil, ch.TurnIndex, "", map[string]struct{}{})
-		rel := buildCharacterRelationshipLane(ch)
-		dyn := buildDynamicCharacterDigest(ch, snap, rel, nil, nil)
-		stable := buildStableCharacterSheet(ch, snap)
-
-		if _, ok := dyn["digest_budget"]; !ok {
-			t.Fatalf("char %s: dynamic digest missing digest_budget", ch.CharacterName)
-		}
-
-		if _, ok := stable["durable_profile"]; !ok {
-			t.Fatalf("char %s: stable sheet missing durable_profile", ch.CharacterName)
-		}
-	}
-
-	surfaces := []struct {
-		plan     map[string]any
-		director map[string]any
-	}{
-		{map[string]any{}, map[string]any{}},
-		{map[string]any{"current_arc": "Rising"}, map[string]any{"pressure_level": "steady"}},
-		{map[string]any{"next_beats": []string{"rest"}}, map[string]any{"scene_mandate": "camp"}},
-	}
-	for i, sc := range surfaces {
-		surface := buildStoryGuidanceSurface(sc.plan, sc.director)
-		if surface == nil {
-			t.Fatalf("surface[%d]: nil", i)
-		}
-		if _, ok := surface["turn_directives"]; !ok {
-			t.Fatalf("surface[%d]: missing turn_directives", i)
-		}
 	}
 }
 

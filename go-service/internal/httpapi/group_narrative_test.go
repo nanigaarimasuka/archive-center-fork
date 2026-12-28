@@ -981,12 +981,8 @@ func TestNarrativeRoutesStoreBacked(t *testing.T) {
 		{path: "/characters/sess-1/Alice", wantCode: http.StatusOK, wantCount: 0, countField: ""},
 		{path: "/characters/sess-1/Alice/events", wantCode: http.StatusOK, wantCount: 1, countField: "total"},
 		{path: "/pending-threads/sess-1", wantCode: http.StatusOK, wantCount: 1, countField: "count"},
-		{path: "/active-states/sess-1", wantCode: http.StatusOK, wantCount: 1, countField: "count"},
-		{path: "/canonical-state-layer/sess-1", wantCode: http.StatusOK, wantCount: 1, countField: "count"},
 		{path: "/episodes/sess-1", wantCode: http.StatusOK, wantCount: 1, countField: "count"},
-		{path: "/episodes/detail/2", wantCode: http.StatusOK, wantCount: 0, countField: ""},
 		{path: "/session-state/sess-1", wantCode: http.StatusOK, wantCount: 0, countField: ""},
-		{path: "/continuity-pack/sess-1", wantCode: http.StatusOK, wantCount: 0, countField: ""},
 	}
 
 	for _, tt := range tests {

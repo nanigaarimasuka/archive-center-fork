@@ -211,37 +211,6 @@ func TestSeq13P223CopyAwareImportContractMarkers(t *testing.T) {
 	}
 }
 
-func TestMaintenanceQueueStatusErrNotEnabledIsSafeEmpty(t *testing.T) {
-	fake := &adminQueueStore{
-		narrativeFakeStore: &narrativeFakeStore{},
-		err:                store.ErrNotEnabled,
-	}
-	srv := setupTestServer()
-	srv.Store = fake
-	mux := http.NewServeMux()
-	srv.RegisterRoutes(mux)
-
-	req := httptest.NewRequest(http.MethodGet, "/maintenance/queue-status?limit=999", nil)
-	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
-	}
-
-	var resp map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("decode response: %v", err)
-	}
-	if resp["queue_depth"] != float64(0) || resp["audit_count"] != float64(0) {
-		t.Fatalf("expected safe empty counts, got queue_depth=%v audit_count=%v", resp["queue_depth"], resp["audit_count"])
-	}
-	trace, ok := resp["trace_summary"].(map[string]any)
-	if !ok || trace["store_backed"] != false {
-		t.Fatalf("trace_summary.store_backed = %#v, want false", trace)
-	}
-}
-
 func TestMaintenanceEnqueueShadowWritesAuditAndTrace(t *testing.T) {
 	fake := &narrativeFakeStore{}
 	srv := setupTestServer()
@@ -325,33 +294,6 @@ func TestMaintenanceEnqueueMalformedPayloadIsNonBlocking(t *testing.T) {
 	trace, _ := resp["trace_summary"].(map[string]any)
 	if trace["non_blocking"] != true || trace["fallback"] != "malformed_payload" {
 		t.Fatalf("malformed trace mismatch: %+v", trace)
-	}
-}
-
-func TestMaintenancePassPathUsesSessionAndShadowOutput(t *testing.T) {
-	fake := &narrativeFakeStore{}
-	srv := setupTestServer()
-	srv.Store = fake
-	mux := http.NewServeMux()
-	srv.RegisterRoutes(mux)
-
-	req := httptest.NewRequest(http.MethodPost, "/maintenance-pass/sess-path", strings.NewReader(`{"turn_index":7}`))
-	req.Header.Set("Content-Type", "application/json")
-	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
-	}
-	var resp map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("decode response: %v", err)
-	}
-	if resp["chat_session_id"] != "sess-path" || resp["action"] != "maintenance_pass" || resp["queue_depth"] != float64(0) || resp["audit_written"] != true {
-		t.Fatalf("maintenance-pass response mismatch: %+v", resp)
-	}
-	if len(fake.auditLogs) != 1 || fake.auditLogs[0].ChatSessionID != "sess-path" {
-		t.Fatalf("expected path session audit, got %#v", fake.auditLogs)
 	}
 }
 

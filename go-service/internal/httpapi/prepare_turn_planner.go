@@ -631,20 +631,6 @@ func resolveNarrativeGuideMode(mode string, _ []map[string]any, _, _ string) str
 	return "standard"
 }
 
-func latestUserMessageText(contextMessages []map[string]any) string {
-	for i := len(contextMessages) - 1; i >= 0; i-- {
-		msg := contextMessages[i]
-		if strings.ToLower(strings.TrimSpace(extractionStringFromAny(msg["role"]))) != "user" {
-			continue
-		}
-		content := strings.TrimSpace(extractionStringFromAny(msg["content"]))
-		if content != "" {
-			return content
-		}
-	}
-	return ""
-}
-
 func normalizeNarrativeGuideStrength(value string) string {
 	switch strings.ToLower(strings.TrimSpace(value)) {
 	case "none":

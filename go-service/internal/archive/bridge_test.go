@@ -1,31 +1,12 @@
 package archive
 
 import (
-	"context"
-	"errors"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/risulongmemory/archive-center-go/internal/store"
 )
-
-type bridgeStore struct {
-	logs []store.ChatLog
-}
-
-func (b bridgeStore) ListChatLogs(ctx context.Context, sid string, fromTurn, toTurn int) ([]store.ChatLog, error) {
-	if sid == "err" {
-		return nil, errors.New("boom")
-	}
-	out := []store.ChatLog{}
-	for _, item := range b.logs {
-		if item.ChatSessionID == sid && item.TurnIndex >= fromTurn && item.TurnIndex <= toTurn {
-			out = append(out, item)
-		}
-	}
-	return out, nil
-}
 
 func TestBuildScopedVerbatimSupportMatchesVR18Surface(t *testing.T) {
 	now := time.Now().UTC()

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"sort"
 	"strings"
 	"unicode/utf8"
 
@@ -627,74 +626,6 @@ func arcDensePriorityLines(arc store.ArcSummary, limit int) []string {
 	return lines
 }
 
-func chapterDenseInputStats(episodes []store.EpisodeSummary) map[string]any {
-	openLoops, relationshipChanges, worldChanges, callbacks := 0, 0, 0, 0
-	for _, ep := range episodes {
-		openLoops += len(denseJSONItems(ep.OpenLoopsJSON, 100))
-		relationshipChanges += len(denseJSONItems(ep.RelationshipChangesJSON, 100))
-		for _, item := range denseJSONItems(ep.KeyEvents, 100) {
-			if containsWorldSignal(item) {
-				worldChanges++
-			}
-			callbacks++
-		}
-	}
-	return map[string]any{
-		"episode_count": len(episodes),
-		"chapter_dense_summary_injection_policy_version": chapterDenseSummaryPolicyVersion,
-		"anchor_priority":                   []string{"open_loops", "relationship_changes", "world_changes", "callback_candidates", "resume_text", "summary_text"},
-		"episode_open_loop_anchor_count":    openLoops,
-		"episode_relationship_anchor_count": relationshipChanges,
-		"episode_world_anchor_count":        worldChanges,
-		"episode_callback_anchor_count":     callbacks,
-	}
-}
-
-func arcDenseInputStats(chapters []store.ChapterSummary, fromTurn, toTurn int) map[string]any {
-	openLoops, relationshipChanges, worldChanges, callbacks := 0, 0, 0, 0
-	for _, ch := range chapters {
-		openLoops += len(denseJSONItems(ch.OpenLoopsJSON, 100))
-		relationshipChanges += len(denseJSONItems(ch.RelationshipChangesJSON, 100))
-		worldChanges += len(denseJSONItems(ch.WorldChangesJSON, 100))
-		callbacks += len(denseJSONItems(ch.CallbackCandidatesJSON, 100))
-	}
-	return map[string]any{
-		"chapter_count":             len(chapters),
-		"chapter_count_recommended": len(chapters) >= 3 && len(chapters) <= 6,
-		"turn_span":                 (toTurn - fromTurn) + 1,
-		"chapter_dense_summary_injection_policy_version": chapterDenseSummaryPolicyVersion,
-		"arc_dense_summary_policy_version":               arcDenseSummaryPolicyVersion,
-		"semantic_field_mapping": map[string]any{
-			"irreversible_turns_json":  "world_changes_json + resume_text anchors",
-			"callback_debts_json":      "open_loops_json + callback_candidates_json",
-			"relationship_pivots_json": "relationship_changes_json",
-		},
-		"chapter_open_loop_anchor_count":    openLoops,
-		"chapter_relationship_anchor_count": relationshipChanges,
-		"chapter_world_anchor_count":        worldChanges,
-		"chapter_callback_anchor_count":     callbacks,
-	}
-}
-
-func sagaDenseInputStats(arcs []store.ArcSummary, fromTurn, toTurn int) map[string]any {
-	irreversible, debts, pivots := 0, 0, 0
-	for _, arc := range arcs {
-		irreversible += len(denseJSONItems(arc.IrreversibleTurnsJSON, 100))
-		debts += len(denseJSONItems(arc.CallbackDebtsJSON, 100))
-		pivots += len(denseJSONItems(arc.RelationshipPivotsJSON, 100))
-	}
-	return map[string]any{
-		"arc_count":                        len(arcs),
-		"arc_count_recommended":            len(arcs) >= 2 && len(arcs) <= 6,
-		"turn_span":                        (toTurn - fromTurn) + 1,
-		"arc_dense_summary_policy_version": arcDenseSummaryPolicyVersion,
-		"arc_irreversible_anchor_count":    irreversible,
-		"arc_callback_debt_count":          debts,
-		"arc_relationship_pivot_count":     pivots,
-		"saga_input_priority":              []string{"irreversible_turns", "callback_debts", "relationship_pivots", "promises", "debts", "callbacks", "resume_text", "core_conflict"},
-	}
-}
-
 func chapterDensePriorityScores(ch store.ChapterSummary) map[string]int {
 	relationshipScore := len(denseJSONItems(ch.RelationshipChangesJSON, 100))
 	worldScore := len(denseJSONItems(ch.WorldChangesJSON, 100))
@@ -730,58 +661,4 @@ func episodeDensePriorityScores(ep store.EpisodeSummary) map[string]int {
 		"dense_relationship_score": relationshipScore,
 		"dense_world_score":        worldScore,
 	}
-}
-
-func sortChapterSummariesByDensePriority(chapters []store.ChapterSummary) {
-	sort.SliceStable(chapters, func(i, j int) bool {
-		left := chapterDensePriorityScores(chapters[i])["dense_priority_score"]
-		right := chapterDensePriorityScores(chapters[j])["dense_priority_score"]
-		if left != right {
-			return left > right
-		}
-		if chapters[i].ToTurn != chapters[j].ToTurn {
-			return chapters[i].ToTurn > chapters[j].ToTurn
-		}
-		return chapters[i].ID > chapters[j].ID
-	})
-}
-
-func sortEpisodeSummariesByDensePriority(episodes []store.EpisodeSummary) {
-	sort.SliceStable(episodes, func(i, j int) bool {
-		left := episodeDensePriorityScores(episodes[i])["dense_priority_score"]
-		right := episodeDensePriorityScores(episodes[j])["dense_priority_score"]
-		if left != right {
-			return left > right
-		}
-		if episodes[i].ToTurn != episodes[j].ToTurn {
-			return episodes[i].ToTurn > episodes[j].ToTurn
-		}
-		return episodes[i].ID > episodes[j].ID
-	})
-}
-
-func denseSearchStoreLimit(limit int) int {
-	if limit <= 0 {
-		return 20
-	}
-	widened := limit * 4
-	if widened < limit+8 {
-		widened = limit + 8
-	}
-	if widened > 100 {
-		return 100
-	}
-	return widened
-}
-
-func matchesChapter(ch *store.ChapterSummary, query string) bool {
-	if ch == nil {
-		return false
-	}
-	query = strings.ToLower(strings.TrimSpace(query))
-	if query == "" {
-		return true
-	}
-	text := strings.ToLower(ch.ChapterTitle + " " + ch.ResumeText + " " + ch.SummaryText)
-	return strings.Contains(text, query)
 }

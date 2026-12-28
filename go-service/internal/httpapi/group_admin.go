@@ -19,9 +19,6 @@ import (
 
 // registerAdminRoutes mounts maintenance and admin endpoints.
 func (s *Server) registerAdminRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /maintenance/queue-status", s.handleMaintenanceQueueStatus)
-	mux.HandleFunc("GET /maintenance/contradiction-duplicates/preview", s.handleMaintenanceContradictionDuplicatePreview)
-	mux.HandleFunc("POST /maintenance-pass/{chat_session_id}", s.handleMaintenancePass)
 	mux.HandleFunc("POST /maintenance/enqueue", s.handleMaintenanceEnqueue)
 	mux.HandleFunc("POST /admin/database-reset", s.handleAdminDatabaseReset)
 	mux.HandleFunc("POST /admin/reindex", s.handleAdminReindex)
@@ -117,82 +114,6 @@ func (s *Server) handleAdminDatabaseReset(w http.ResponseWriter, r *http.Request
 		"vector_reset_status": vectorStatus,
 		"note":                "all Archive Center application rows were deleted; schema remains intact",
 	})
-}
-
-func (s *Server) handleMaintenanceQueueStatus(w http.ResponseWriter, r *http.Request) {
-	sid := strings.TrimSpace(r.URL.Query().Get("chat_session_id"))
-	eventType := strings.TrimSpace(r.URL.Query().Get("event_type"))
-	limit := parseMaintenanceQueueLimit(r.URL.Query().Get("limit"))
-
-	items := []store.AuditLog{}
-	if s.Store != nil {
-		logs, err := s.Store.ListAuditLogs(r.Context(), sid, eventType, limit)
-		if err != nil {
-			if errors.Is(err, store.ErrNotEnabled) {
-				writeJSON(w, http.StatusOK, map[string]any{
-					"status":          "ok",
-					"source":          "shadow",
-					"chat_session_id": sid,
-					"queue_depth":     0,
-					"audit_count":     0,
-					"items":           []any{},
-					"trace_summary": map[string]any{
-						"store_backed": false,
-						"reason":       "store_not_enabled",
-					},
-					"note": "maintenance queue-status store is not enabled in this R1 mode",
-				})
-				return
-			}
-			writeInternalError(w, err.Error())
-			return
-		}
-		items = logs
-	}
-
-	statusCounts := map[string]int{}
-	for _, item := range items {
-		key := strings.TrimSpace(item.EventType)
-		if key == "" {
-			key = "unknown"
-		}
-		statusCounts[key]++
-	}
-
-	writeJSON(w, http.StatusOK, map[string]any{
-		"status":          "ok",
-		"source":          "store_audit",
-		"chat_session_id": sid,
-		"event_type":      eventType,
-		"queue_depth":     0,
-		"audit_count":     len(items),
-		"status_counts":   statusCounts,
-		"items":           items,
-		"trace_summary": map[string]any{
-			"store_backed":        true,
-			"limit":               limit,
-			"r1_shadow":           true,
-			"worker_queue":        false,
-			"audit_log_listing":   true,
-			"actual_worker_queue": "memory_reprocessing_jobs",
-		},
-		"note": "this compatibility endpoint lists maintenance audit records; queue_depth is zero because audit rows are not worker jobs",
-	})
-}
-
-func parseMaintenanceQueueLimit(raw string) int {
-	limit, err := strconv.Atoi(strings.TrimSpace(raw))
-	if err != nil || limit <= 0 {
-		return 50
-	}
-	if limit > 200 {
-		return 200
-	}
-	return limit
-}
-
-func (s *Server) handleMaintenancePass(w http.ResponseWriter, r *http.Request) {
-	s.handleMaintenanceShadowHandoff(w, r, r.PathValue("chat_session_id"), "maintenance_pass")
 }
 
 func (s *Server) handleMaintenanceEnqueue(w http.ResponseWriter, r *http.Request) {

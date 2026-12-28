@@ -322,14 +322,6 @@ type entitySaver interface {
 	SaveEntity(ctx context.Context, item *store.Entity) error
 }
 
-type trustSaver interface {
-	SaveTrust(ctx context.Context, item *store.Trust) error
-}
-
-type memoryImportanceUpdater interface {
-	UpdateMemoryImportance(ctx context.Context, chatSessionID string, memoryID int64, importance float64) error
-}
-
 var placeholderKGPartPattern = regexp.MustCompile(`(?i)^\s*(?:char_\d+(?:_cid_[a-f0-9-]{8,})?|cid_[a-f0-9-]{8,}|turn_\d+|\{\{\s*(?:user|char)\s*\}\}|<\s*(?:user|char)\s*>)\s*$`)
 var closedThoughtTagPattern = regexp.MustCompile(`(?is)<\s*(?:thoughts|thinking|analysis|reasoning|scratchpad|filter)\b[^>]*>.*?<\s*/\s*(?:thoughts|thinking|analysis|reasoning|scratchpad|filter)\s*>`)
 var openThoughtTagPattern = regexp.MustCompile(`(?is)<\s*(?:thoughts|thinking|analysis|reasoning|scratchpad|filter)\b[^>]*>.*$`)

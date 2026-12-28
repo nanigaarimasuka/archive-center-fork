@@ -24,8 +24,6 @@ func (s *Server) registerCanonPackPreviewRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /canon-packs/{install_id}/lifecycle/v1", s.handleCanonPackLifecycleV1)
 	mux.HandleFunc("GET /canon-packs/{install_id}/diagnostics/v1", s.handleCanonPackDiagnosticsV1)
 	mux.HandleFunc("GET /canon-registry/v1", s.handleCanonRegistrySearchV1)
-	mux.HandleFunc("POST /canon-overlays/v1", s.handleCanonOverlayCreateV1)
-	mux.HandleFunc("GET /canon-overlays/v1", s.handleCanonOverlayListV1)
 }
 
 func (s *Server) handleCanonRegistrySearchV1(w http.ResponseWriter, r *http.Request) {
@@ -61,48 +59,6 @@ func (s *Server) handleCanonPackDiagnosticsV1(w http.ResponseWriter, r *http.Req
 		return
 	}
 	writeJSON(w, http.StatusOK, result)
-}
-
-func (s *Server) handleCanonOverlayCreateV1(w http.ResponseWriter, r *http.Request) {
-	registry, ok := s.canonRegistryAuthorityStore(w)
-	if !ok {
-		return
-	}
-	var req struct {
-		store.CanonOverlayInput
-		ClientMeta map[string]any `json:"client_meta"`
-	}
-	if !decodeReferenceJSON(w, r, &req) {
-		return
-	}
-	rule, err := registry.CreateCanonOverlay(r.Context(), req.CanonOverlayInput)
-	if err != nil {
-		writeCanonPackStoreError(w, err)
-		return
-	}
-	indexStatus, indexResult := s.refreshCanonPackReferenceIndex(r.Context(), &store.CanonPackInstall{WorkID: rule.WorkID}, req.ClientMeta)
-	writeJSON(w, http.StatusCreated, map[string]any{
-		"contract": "canon_overlay_write.v1", "rule": rule,
-		"index_status": indexStatus, "index_result": indexResult,
-	})
-}
-
-func (s *Server) handleCanonOverlayListV1(w http.ResponseWriter, r *http.Request) {
-	registry, ok := s.canonRegistryAuthorityStore(w)
-	if !ok {
-		return
-	}
-	workID := strings.TrimSpace(r.URL.Query().Get("work_id"))
-	if workID == "" {
-		writeBadRequest(w, "work_id is required")
-		return
-	}
-	items, err := registry.ListCanonOverlays(r.Context(), workID, strings.TrimSpace(r.URL.Query().Get("edition_row_id")))
-	if err != nil {
-		writeCanonPackStoreError(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"contract": "canon_overlay_list.v1", "items": items, "count": len(items)})
 }
 
 func (s *Server) handleCanonPackPreviewV1(w http.ResponseWriter, r *http.Request) {

@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"net/netip"
 	"net/url"
-	"regexp"
 	"strings"
 )
 
@@ -23,8 +22,6 @@ var (
 		"instance-data":              {},
 		"instance-data.ec2.internal": {},
 	}
-	authHeaderRegex = regexp.MustCompile(`(?i)Authorization\s*:\s*Bearer\s+\S+`)
-	bearerRegex     = regexp.MustCompile(`(?i)\bBearer\s+\S+`)
 )
 
 // ValidateProxyEndpoint returns an error if the endpoint URL is disallowed.

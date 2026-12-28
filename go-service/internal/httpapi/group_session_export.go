@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/risulongmemory/archive-center-go/internal/store"
 )
@@ -435,42 +434,6 @@ func memoryEmbeddingRetrievalFallback(status string) string {
 
 func formatUTCISOOffset(t time.Time) string {
 	return t.UTC().Format("2006-01-02T15:04:05.000000+00:00")
-}
-
-func pythonDefaultJSONRuneLen(value any) int {
-	raw, err := json.Marshal(value)
-	if err != nil {
-		return 0
-	}
-	inString := false
-	escaped := false
-	length := 0
-	for i := 0; i < len(raw); {
-		r, size := utf8.DecodeRune(raw[i:])
-		i += size
-		length++
-		if inString {
-			if escaped {
-				escaped = false
-				continue
-			}
-			if r == '\\' {
-				escaped = true
-				continue
-			}
-			if r == '"' {
-				inString = false
-			}
-			continue
-		}
-		switch r {
-		case '"':
-			inString = true
-		case ':', ',':
-			length++
-		}
-	}
-	return length
 }
 
 // buildL3GuidanceSnapshot reads GuidancePlanState from store and normalizes

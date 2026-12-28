@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"net/http"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
 	"unicode"
@@ -25,28 +24,6 @@ type narrativeRecallSource struct {
 	Text       string
 	Weight     float64
 	SourceRef  map[string]any
-}
-
-func (s *Server) handleNarrativeRecallPacketPreview(w http.ResponseWriter, r *http.Request) {
-	query := r.URL.Query()
-	sid := strings.TrimSpace(query.Get("chat_session_id"))
-	if sid == "" {
-		writeError(w, http.StatusBadRequest, CodeMissingParam, "chat_session_id is required")
-		return
-	}
-	turnIndex := narrativeRecallIntQuery(query.Get("turn_index"), 0)
-	limit := narrativeRecallIntQuery(query.Get("limit"), 12)
-	if limit < 1 {
-		limit = 1
-	}
-	if limit > 30 {
-		limit = 30
-	}
-	rawUserInput := strings.TrimSpace(query.Get("raw_user_input"))
-	profile := strings.TrimSpace(query.Get("progression_profile"))
-
-	resp := s.buildNarrativeRecallPacketPreview(r, sid, turnIndex, rawUserInput, profile, limit)
-	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) buildNarrativeRecallPacketPreview(r *http.Request, sid string, turnIndex int, rawUserInput, requestedProfile string, limit int) map[string]any {
@@ -741,16 +718,4 @@ func narrativeRecallRecommendProfile(scene map[string]any) string {
 	default:
 		return "balanced"
 	}
-}
-
-func narrativeRecallIntQuery(raw string, fallback int) int {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return fallback
-	}
-	value, err := strconv.Atoi(raw)
-	if err != nil {
-		return fallback
-	}
-	return value
 }

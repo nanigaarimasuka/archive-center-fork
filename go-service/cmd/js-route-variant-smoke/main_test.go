@@ -545,8 +545,8 @@ func readArchiveCenterJS(t *testing.T) string {
 
 func TestBuildRouteCasesCoversRouteFamilies(t *testing.T) {
 	cases := buildRouteCases("sess-test")
-	if len(cases) < 81 {
-		t.Fatalf("expected at least 81 route variants, got %d", len(cases))
+	if len(cases) < 65 {
+		t.Fatalf("expected at least 65 route variants, got %d", len(cases))
 	}
 	seen := map[int]bool{}
 	for _, tc := range cases {
@@ -612,8 +612,8 @@ func TestRunSmokeWithRealServer(t *testing.T) {
 		}
 		t.Fatalf("real server smoke status = %q, failed routes = %+v", report.Status, failed)
 	}
-	if report.Summary.Total < 81 {
-		t.Fatalf("summary total = %d, want >= 81", report.Summary.Total)
+	if report.Summary.Total < 65 {
+		t.Fatalf("summary total = %d, want >= 65", report.Summary.Total)
 	}
 	if report.Summary.Failed != 0 {
 		t.Fatalf("summary failed = %d, want 0", report.Summary.Failed)

@@ -311,8 +311,6 @@ func TestCanonRegistryOverlayDiagnosticsAndDiscoveryRoutes(t *testing.T) {
 	}{
 		{http.MethodGet, "/canon-registry/v1?q=Neutral", "", `"contract":"canon_registry_search.v1"`},
 		{http.MethodGet, "/canon-packs/install-1/diagnostics/v1", "", `"contract":"canon_pack_diagnostics.v1"`},
-		{http.MethodPost, "/canon-overlays/v1", `{"work_id":"work-1","edition_row_id":"edition-1","target_kind":"claim","target_id":"claim-1","action":"suppress_for_retrieval"}`, `"contract":"canon_overlay_write.v1"`},
-		{http.MethodGet, "/canon-overlays/v1?work_id=work-1&edition_row_id=edition-1", "", `"contract":"canon_overlay_list.v1"`},
 		{http.MethodPost, "/source-discovery/jobs/v1", `{"work_query":"Neutral","allowed_source_types":["official_primary"]}`, `"state":"insufficient_source_coverage"`},
 		{http.MethodPost, "/source-discovery/preview/v1", `{"work_query":"Neutral","allowed_source_types":["official_primary"]}`, `"db_write":false`},
 		{http.MethodGet, "/source-discovery/jobs/job-1/v1", "", `"job_id":"job-1"`},

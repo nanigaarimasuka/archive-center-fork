@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/risulongmemory/archive-center-go/internal/store"
 )
@@ -84,41 +83,6 @@ func (s *Server) handleWorldRulesInherited(w http.ResponseWriter, r *http.Reques
 		"scope_chain":  scopeChain,
 		"rules":        rules,
 		"count":        len(rules),
-	})
-}
-
-func (s *Server) handleWorldRulesSync(w http.ResponseWriter, r *http.Request) {
-	payload, err := decodeNarrativeJSONMap(r)
-	if err != nil {
-		writeBadRequest(w, "invalid JSON body")
-		return
-	}
-	sid := strings.TrimSpace(extractionStringFromAny(payload["chat_session_id"]))
-	if sid == "" {
-		writeBadRequest(w, "chat_session_id is required")
-		return
-	}
-	mode := strings.ToLower(strings.TrimSpace(extractionStringFromAny(payload["mode"])))
-	if mode == "" {
-		mode = "apply"
-	}
-	if mode != "apply" && mode != "dry_run" {
-		writeBadRequest(w, "mode must be apply or dry_run")
-		return
-	}
-	if mode == "apply" {
-		writeError(w, http.StatusConflict, CodeSupervisorCanonicalWriteForbidden,
-			"supervisor proposals are proposal-only and cannot write canonical world rules")
-		return
-	}
-	turnIndex := intFromAny(payload["turn_index"], 0)
-	candidates := buildWorldRuleSyncCandidates(sid, turnIndex, mapFromAny(payload["supervisor_response"]))
-	writeJSON(w, http.StatusOK, map[string]any{
-		"status":          "ok",
-		"mode":            mode,
-		"chat_session_id": sid,
-		"candidate_count": len(candidates),
-		"would_write":     false,
 	})
 }
 
@@ -238,93 +202,6 @@ func (s *Server) handleWorldRuleDelete(w http.ResponseWriter, r *http.Request) {
 		status = "partial_error"
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"status": status, "deleted_id": ruleID, "vector_cleanup": vectorCleanup})
-}
-
-func buildWorldRuleSyncCandidates(sid string, turnIndex int, supervisor map[string]any) []store.WorldRule {
-	sectionWorld := mapFromAny(supervisor["section_world"])
-	genre := strings.TrimSpace(extractionFirstNonEmpty(stringFromMap(sectionWorld, "genre"), stringFromMap(sectionWorld, "genre_hint")))
-	rawItems := collectWorldRuleSyncItems(supervisor)
-	now := time.Now().UTC()
-	out := make([]store.WorldRule, 0, len(rawItems))
-	seen := map[string]bool{}
-	for _, raw := range rawItems {
-		if text, ok := raw.(string); ok {
-			key := truncateRunes(strings.TrimSpace(text), 500)
-			if key == "" {
-				continue
-			}
-			raw = map[string]any{
-				"scope":    "root",
-				"category": "custom",
-				"key":      key,
-				"genre":    genre,
-			}
-		}
-		item := mapFromAny(raw)
-		key := strings.TrimSpace(extractionFirstNonEmpty(stringFromMap(item, "key"), stringFromMap(item, "name"), stringFromMap(item, "rule_key")))
-		if key == "" {
-			key = strings.TrimSpace(stringFromMap(item, "rule"))
-		}
-		key = truncateRunes(key, 500)
-		if key == "" {
-			continue
-		}
-		scope := store.NormalizeWorldRuleScope(extractionFirstNonEmpty(stringFromMap(item, "scope"), "root"))
-		if !isValidWorldRuleScope(scope) {
-			continue
-		}
-		category := strings.TrimSpace(extractionFirstNonEmpty(stringFromMap(item, "category"), "custom"))
-		dedupeKey := strings.ToLower(scope + "\x00" + stringFromMap(item, "scope_name") + "\x00" + key)
-		if seen[dedupeKey] {
-			continue
-		}
-		seen[dedupeKey] = true
-		value := item["value_json"]
-		if value == nil {
-			value = item["value"]
-		}
-		if value == nil {
-			value = item["description"]
-		}
-		if value == nil {
-			value = item["summary"]
-		}
-		out = append(out, store.WorldRule{
-			ChatSessionID: sid,
-			Scope:         scope,
-			ScopeName:     strings.TrimSpace(stringFromMap(item, "scope_name")),
-			Category:      category,
-			Key:           key,
-			ValueJSON:     normalizeWorldRuleValueJSON(value),
-			Genre:         strings.TrimSpace(extractionFirstNonEmpty(stringFromMap(item, "genre"), genre)),
-			SourceTurn:    turnIndex,
-			CreatedAt:     now,
-			UpdatedAt:     now,
-		})
-	}
-	return out
-}
-
-func collectWorldRuleSyncItems(supervisor map[string]any) []any {
-	items := []any{}
-	appendItems := func(raw any) {
-		if raw == nil {
-			return
-		}
-		for _, item := range sliceFromAny(raw) {
-			items = append(items, item)
-		}
-	}
-	sectionWorld := mapFromAny(supervisor["section_world"])
-	appendItems(sectionWorld["constants"])
-	appendItems(sectionWorld["rules"])
-	appendItems(sectionWorld["world_rules"])
-	appendItems(sectionWorld["confidence_notes"])
-	appendItems(supervisor["world_rules"])
-	if len(items) == 0 && strings.TrimSpace(extractionFirstNonEmpty(stringFromMap(sectionWorld, "key"), stringFromMap(sectionWorld, "name"))) != "" {
-		items = append(items, sectionWorld)
-	}
-	return items
 }
 
 func normalizeWorldRulePatchPayload(payload map[string]any) (map[string]any, error) {

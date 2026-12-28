@@ -1050,31 +1050,6 @@ func nonEmptyStrings(items []string) []string {
 	return out
 }
 
-func kgTripleMatchesEntities(t store.KGTriple, entities []string) bool {
-	subject := strings.ToLower(t.Subject)
-	object := strings.ToLower(t.Object)
-	subjectKey := normalizeCharacterKey(t.Subject)
-	objectKey := normalizeCharacterKey(t.Object)
-	for _, entity := range entities {
-		needle := strings.ToLower(entity)
-		if needle != "" && (strings.Contains(subject, needle) || strings.Contains(object, needle)) {
-			return true
-		}
-		needleKey := normalizeCharacterKey(entity)
-		if kgNormalizedPartMatchesEntity(subjectKey, needleKey) || kgNormalizedPartMatchesEntity(objectKey, needleKey) {
-			return true
-		}
-	}
-	return false
-}
-
-func kgNormalizedPartMatchesEntity(partKey, entityKey string) bool {
-	if len([]rune(partKey)) < 2 || len([]rune(entityKey)) < 2 {
-		return false
-	}
-	return partKey == entityKey || strings.Contains(partKey, entityKey) || strings.Contains(entityKey, partKey)
-}
-
 func (s *Server) handleExplorerKGTriples(w http.ResponseWriter, r *http.Request) {
 	sid := r.URL.Query().Get("chat_session_id")
 	historyScope := explorerHistoryScope(r.Context(), s.Store, sid, 0, 0)
@@ -1370,10 +1345,6 @@ func nullableFloatZero(v float64) any {
 		return nil
 	}
 	return v
-}
-
-func safeRound2Float(v float64) float64 {
-	return math.Round(v*100) / 100
 }
 
 func jsonValueString(value any) string {

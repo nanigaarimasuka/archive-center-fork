@@ -1,30 +1,5 @@
 package httpapi
 
-import (
-	"testing"
-)
-
-func seq185RequireString(t *testing.T, surface map[string]any, key, want string) {
-	t.Helper()
-	if surface[key] != want {
-		t.Fatalf("%s=%v, want %s", key, surface[key], want)
-	}
-}
-
-func seq185RequireStringSliceContains(t *testing.T, surface map[string]any, key, want string) {
-	t.Helper()
-	values, ok := surface[key].([]any)
-	if !ok {
-		t.Fatalf("%s=%T, want []any containing %q", key, surface[key], want)
-	}
-	for _, value := range values {
-		if value == want {
-			return
-		}
-	}
-	t.Fatalf("%s=%v, want item %q", key, values, want)
-}
-
 // ---------------------------------------------------------------------------
 // SEQ-18.5 reset administration tests (P9 ~ P11)
 // ---------------------------------------------------------------------------

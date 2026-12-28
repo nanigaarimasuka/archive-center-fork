@@ -13,8 +13,6 @@ import (
 
 // registerPersonaRoutes mounts portable persona-memory capsule endpoints.
 func (s *Server) registerPersonaRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("POST /persona-entity-memories", s.handleCreateProtagonistEntityMemory)
-	mux.HandleFunc("GET /persona-entity-memories", s.handleListProtagonistEntityMemories)
 	mux.HandleFunc("POST /subjective-entity-memories", s.handleCreateProtagonistEntityMemory)
 	mux.HandleFunc("GET /subjective-entity-memories", s.handleListProtagonistEntityMemories)
 	mux.HandleFunc("PATCH /subjective-entity-memories/{memory_id}", s.handlePatchProtagonistEntityMemory)

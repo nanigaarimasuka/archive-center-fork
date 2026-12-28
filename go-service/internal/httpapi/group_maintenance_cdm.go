@@ -8,7 +8,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"time"
 	"unicode"
 
 	"github.com/risulongmemory/archive-center-go/internal/store"
@@ -28,51 +27,6 @@ type maintenanceCDMCandidate struct {
 	EvidenceBound  bool             `json:"evidence_bound"`
 	SourceRefs     []map[string]any `json:"source_refs"`
 	Inspection     map[string]any   `json:"inspection"`
-}
-
-func (s *Server) handleMaintenanceContradictionDuplicatePreview(w http.ResponseWriter, r *http.Request) {
-	query := r.URL.Query()
-	sid := strings.TrimSpace(query.Get("chat_session_id"))
-	if sid == "" {
-		writeError(w, http.StatusBadRequest, CodeMissingParam, "chat_session_id is required")
-		return
-	}
-	limit := 50
-	if raw := strings.TrimSpace(query.Get("limit")); raw != "" {
-		value, err := strconv.Atoi(raw)
-		if err != nil {
-			writeBadRequest(w, "limit must be an integer")
-			return
-		}
-		limit = value
-	}
-	limit = maintenanceCDMClampInt(limit, 1, 200)
-
-	candidates, warnings, trace := s.buildMaintenanceContradictionDuplicatePreview(r, sid, limit)
-	status := "ok"
-	if len(warnings) > 0 {
-		status = "degraded"
-	} else if len(candidates) == 0 {
-		status = "empty"
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"status":                 status,
-		"contract_version":       maintenanceCDMContractVersion,
-		"route":                  maintenanceCDMRoute,
-		"session_id":             sid,
-		"generated_at":           time.Now().UTC().Format(time.RFC3339),
-		"read_only":              true,
-		"inspect_only":           true,
-		"auto_apply":             false,
-		"write_attempted":        false,
-		"vector_write_attempted": false,
-		"llm_call_attempted":     false,
-		"candidate_count":        len(candidates),
-		"candidates":             candidates,
-		"dashboard":              maintenanceCDMDashboard(candidates, warnings),
-		"warnings":               warnings,
-		"trace":                  trace,
-	})
 }
 
 func (s *Server) buildMaintenanceContradictionDuplicatePreview(r *http.Request, sid string, limit int) ([]maintenanceCDMCandidate, []string, map[string]any) {
@@ -349,30 +303,6 @@ func maintenanceCDMFilterEvidenceBound(in []maintenanceCDMCandidate) []maintenan
 	return out
 }
 
-func maintenanceCDMDashboard(candidates []maintenanceCDMCandidate, warnings []string) map[string]any {
-	byType := map[string]int{}
-	byAction := map[string]int{}
-	for _, item := range candidates {
-		byType[item.CandidateType]++
-		byAction[item.ProposedAction]++
-	}
-	badge := "ready"
-	if len(warnings) > 0 {
-		badge = "degraded"
-	} else if len(candidates) == 0 {
-		badge = "empty"
-	}
-	return map[string]any{
-		"badge_status":        badge,
-		"candidate_count":     len(candidates),
-		"by_type":             byType,
-		"by_action":           byAction,
-		"evidence_bound_only": true,
-		"auto_apply":          false,
-		"available_actions":   []string{"merge", "supersede", "review"},
-	}
-}
-
 func maintenanceCDMMemoryText(item store.Memory) string {
 	return firstNonEmptyLedgerString(ledgerSummaryFromJSONOrText(item.SummaryJSON), item.Evidence)
 }
@@ -533,16 +463,6 @@ func maintenanceCDMStopword(token string) bool {
 
 func maintenanceCDMRound(value float64) float64 {
 	return math.Round(value*100) / 100
-}
-
-func maintenanceCDMClampInt(value, minValue, maxValue int) int {
-	if value < minValue {
-		return minValue
-	}
-	if value > maxValue {
-		return maxValue
-	}
-	return value
 }
 
 func maintenanceCDMMaxFloat(left, right float64) float64 {

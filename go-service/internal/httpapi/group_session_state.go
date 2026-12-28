@@ -140,56 +140,6 @@ func sessionComparePayload(ev narrativeEvidence, previewLimit int) map[string]an
 	}
 }
 
-func (s *Server) handleActiveStates(w http.ResponseWriter, r *http.Request) {
-	sid := r.PathValue("chat_session_id")
-	if sid == "" {
-		writeError(w, http.StatusBadRequest, "missing_param", "chat_session_id is required")
-		return
-	}
-	stateType := r.URL.Query().Get("state_type")
-	items, err := s.Store.ListActiveStates(r.Context(), sid, stateType)
-	if err != nil {
-		if errors.Is(err, store.ErrNotEnabled) {
-			items = nil
-		} else {
-			writeInternalError(w, err.Error())
-			return
-		}
-	}
-	items = nonNilSlice(items)
-	writeJSON(w, http.StatusOK, map[string]any{
-		"status":          "ok",
-		"chat_session_id": sid,
-		"states":          items,
-		"count":           len(items),
-	})
-}
-
-func (s *Server) handleCanonicalStateLayer(w http.ResponseWriter, r *http.Request) {
-	sid := r.PathValue("chat_session_id")
-	if sid == "" {
-		writeError(w, http.StatusBadRequest, "missing_param", "chat_session_id is required")
-		return
-	}
-	layerType := r.URL.Query().Get("layer_type")
-	items, err := s.Store.ListCanonicalStateLayers(r.Context(), sid, layerType)
-	if err != nil {
-		if errors.Is(err, store.ErrNotEnabled) {
-			items = nil
-		} else {
-			writeInternalError(w, err.Error())
-			return
-		}
-	}
-	items = nonNilSlice(items)
-	writeJSON(w, http.StatusOK, map[string]any{
-		"status":          "ok",
-		"chat_session_id": sid,
-		"layers":          items,
-		"count":           len(items),
-	})
-}
-
 func (s *Server) handleSessionState(w http.ResponseWriter, r *http.Request) {
 	sid := r.PathValue("chat_session_id")
 	if sid == "" {
@@ -520,108 +470,6 @@ func mapTimeValue(item map[string]any, key string) (time.Time, bool) {
 	return time.Time{}, false
 }
 
-func (s *Server) handleContinuityPack(w http.ResponseWriter, r *http.Request) {
-	sid := r.PathValue("chat_session_id")
-	if sid == "" {
-		writeError(w, http.StatusBadRequest, "missing_param", "chat_session_id is required")
-		return
-	}
-	ctx := r.Context()
-
-	storylines, _ := s.Store.ListStorylines(ctx, sid)
-	pendingThreads, _ := s.Store.ListPendingThreads(ctx, sid, "")
-	episodes, _ := s.Store.ListEpisodeSummaries(ctx, sid, 1, 0, 0)
-	worldRules, _ := s.Store.ListWorldRules(ctx, sid)
-	characterEvents, _ := s.Store.ListCharacterEvents(ctx, sid, "")
-
-	storylines = nonNilSlice(storylines)
-	episodes = nonNilSlice(episodes)
-	worldRules = nonNilSlice(worldRules)
-	storylineSelection := selectStorylinesForSupervisor(storylines, nil, 3)
-	activeStorylines := storylineResponseItems(selectedStorylineItems(storylineSelection), storylineSelection.ReferenceTurn)
-	relationshipShifts := continuityRelationshipShifts(characterEvents, 5)
-	pendingThreads = continuityPendingThreads(pendingThreads, 5)
-	pendingThreadItems := pendingThreadResponseItems(pendingThreads)
-	if len(worldRules) > 8 {
-		worldRules = worldRules[:8]
-	}
-
-	var latestEpisode any
-	if len(episodes) > 0 {
-		latestEpisode = episodes[0]
-	}
-
-	packStatus := "empty"
-	if len(activeStorylines) > 0 || len(relationshipShifts) > 0 || len(pendingThreadItems) > 0 || len(episodes) > 0 || len(worldRules) > 0 {
-		packStatus = "ready"
-	}
-
-	warnings := []any{}
-	if len(activeStorylines) == 0 && len(relationshipShifts) == 0 && len(episodes) == 0 && len(worldRules) == 0 {
-		warnings = append(warnings, "No continuity source data available for this session yet.")
-	}
-	if dropped := len(storylineSelection.Dropped); dropped > 0 {
-		warnings = append(warnings, fmt.Sprintf("%d storyline(s) omitted by continuity freshness gate.", dropped))
-	}
-
-	writeJSON(w, http.StatusOK, map[string]any{
-		"active_storylines":   activeStorylines,
-		"chat_session_id":     sid,
-		"generated_at":        generatedAt(),
-		"latest_episode":      latestEpisode,
-		"pack_status":         packStatus,
-		"pending_threads":     pendingThreadItems,
-		"relationship_shifts": relationshipShifts,
-		"section_status": map[string]any{
-			"active_storylines":   map[string]any{"ready": true, "count": len(activeStorylines), "note": "Selected with storyline freshness gate"},
-			"relationship_shifts": map[string]any{"ready": true, "count": len(relationshipShifts), "note": "Recent relationship_shift events"},
-			"pending_threads":     map[string]any{"ready": true, "count": len(pendingThreadItems), "note": "Open/paused hooks (pinned first, suppressed excluded)"},
-			"continuity_hooks":    map[string]any{"ready": true, "count": len(pendingThreadItems), "note": "Alias for pending_threads; open/paused hooks (pinned first, suppressed excluded)"},
-			"latest_episode":      map[string]any{"ready": true, "count": len(episodes), "note": "Latest generated episode summary"},
-			"world_constraints":   map[string]any{"ready": true, "count": len(worldRules), "note": "Current world-rule snapshot"},
-		},
-		"skeleton_only":     false,
-		"status":            "ok",
-		"warnings":          warnings,
-		"world_constraints": worldRules,
-	})
-}
-
-func continuityRelationshipShifts(events []store.CharacterEvent, limit int) []map[string]any {
-	items := []store.CharacterEvent{}
-	for _, item := range nonNilSlice(events) {
-		if strings.TrimSpace(item.EventType) != "relationship_shift" {
-			continue
-		}
-		items = append(items, item)
-	}
-	sort.SliceStable(items, func(i, j int) bool {
-		if items[i].TurnIndex != items[j].TurnIndex {
-			return items[i].TurnIndex > items[j].TurnIndex
-		}
-		if !items[i].CreatedAt.Equal(items[j].CreatedAt) {
-			return items[i].CreatedAt.After(items[j].CreatedAt)
-		}
-		return items[i].ID > items[j].ID
-	})
-	if limit > 0 && len(items) > limit {
-		items = items[:limit]
-	}
-	out := make([]map[string]any, 0, len(items))
-	for _, item := range items {
-		out = append(out, map[string]any{
-			"id":              item.ID,
-			"chat_session_id": item.ChatSessionID,
-			"character_name":  item.CharacterName,
-			"turn_index":      nullablePositiveInt(item.TurnIndex),
-			"event_type":      item.EventType,
-			"details_json":    nullableString(item.DetailsJSON),
-			"created_at":      formatKSTTime(item.CreatedAt),
-		})
-	}
-	return out
-}
-
 func continuityPendingThreads(items []store.PendingThread, limit int) []store.PendingThread {
 	out := []store.PendingThread{}
 	for _, item := range nonNilSlice(items) {
@@ -683,39 +531,6 @@ func (s *Server) handlePendingThreads(w http.ResponseWriter, r *http.Request) {
 		"chat_session_id": sid,
 		"hooks":           pendingThreadResponseItems(items),
 		"count":           len(items),
-		"status_filter":   statusFilter,
-	})
-}
-
-func (s *Server) handleContinuityHooks(w http.ResponseWriter, r *http.Request) {
-	sid := r.PathValue("chat_session_id")
-	if sid == "" {
-		writeError(w, http.StatusBadRequest, "missing_param", "chat_session_id is required")
-		return
-	}
-	status := strings.TrimSpace(r.URL.Query().Get("status"))
-	items, err := s.Store.ListPendingThreads(r.Context(), sid, status)
-	if err != nil {
-		if errors.Is(err, store.ErrNotEnabled) {
-			items = []store.PendingThread{}
-		} else {
-			writeInternalError(w, err.Error())
-			return
-		}
-	}
-	items = nonNilSlice(items)
-	statusFilter := status
-	if statusFilter == "" {
-		statusFilter = "open+paused"
-	}
-	hooks := pendingThreadResponseItems(items)
-	writeJSON(w, http.StatusOK, map[string]any{
-		"status":          "ok",
-		"chat_session_id": sid,
-		"items":           hooks,
-		"hooks":           hooks,
-		"count":           len(hooks),
-		"fetched":         true,
 		"status_filter":   statusFilter,
 	})
 }

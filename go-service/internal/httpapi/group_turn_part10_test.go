@@ -14,51 +14,6 @@ import (
 	"github.com/risulongmemory/archive-center-go/internal/store"
 )
 
-func TestIntentRoutingRuntimeConfig(t *testing.T) {
-	cfg := config.Default()
-	cfg.StoreMode = config.StoreModeDualShadow
-	srv := NewServer(cfg)
-
-	mux := http.NewServeMux()
-	srv.RegisterRoutes(mux)
-
-	body := `{"chat_session_id":"sess-irc","turn_index":1}`
-	req := httptest.NewRequest(http.MethodPost, "/intent-routing/runtime-config", bytes.NewReader([]byte(body)))
-	req.Header.Set("Content-Type", "application/json")
-	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
-	}
-
-	var resp map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("decode: %v", err)
-	}
-
-	if resp["status"] != "ok" {
-		t.Fatalf("status = %v, want ok", resp["status"])
-	}
-	if resp["routing_version"] != "p58a.v1" {
-		t.Fatalf("routing_version = %v, want p58a.v1", resp["routing_version"])
-	}
-	if resp["routing_mode"] != "per_intent_shadow" {
-		t.Fatalf("routing_mode = %v, want per_intent_shadow", resp["routing_mode"])
-	}
-	if resp["default_route"] != "single_query_shared" {
-		t.Fatalf("default_route = %v, want single_query_shared", resp["default_route"])
-	}
-
-	intents, ok := resp["intents"].([]any)
-	if !ok {
-		t.Fatalf("intents is not an array")
-	}
-	if len(intents) != 4 {
-		t.Fatalf("intents len = %d, want 4", len(intents))
-	}
-}
-
 func TestPrepareTurnArcDeliveryPath(t *testing.T) {
 	now := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
 	fake := &turnRecordingStore{

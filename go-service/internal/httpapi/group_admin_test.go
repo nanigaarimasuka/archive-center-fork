@@ -15,25 +15,6 @@ import (
 	"github.com/risulongmemory/archive-center-go/internal/vector"
 )
 
-type adminQueueStore struct {
-	*narrativeFakeStore
-	auditLogs []store.AuditLog
-	err       error
-	gotSID    string
-	gotEvent  string
-	gotLimit  int
-}
-
-func (f *adminQueueStore) ListAuditLogs(ctx context.Context, chatSessionID string, eventType string, limit int) ([]store.AuditLog, error) {
-	f.gotSID = chatSessionID
-	f.gotEvent = eventType
-	f.gotLimit = limit
-	if f.err != nil {
-		return nil, f.err
-	}
-	return f.auditLogs, nil
-}
-
 type adminEpisodeBackfillStore struct {
 	*turnRecordingStore
 	savedEpisodes    []store.EpisodeSummary
@@ -941,49 +922,6 @@ func TestWorldRuleItemsKeepsSameKeyDifferentValuesAndDedupesExactRepeat(t *testi
 	})
 	if len(items) != 2 {
 		t.Fatalf("same-key values were collapsed or exact repeat survived: %#v", items)
-	}
-}
-
-func TestMaintenanceQueueStatusReadsAuditStore(t *testing.T) {
-	fake := &adminQueueStore{
-		narrativeFakeStore: &narrativeFakeStore{},
-		auditLogs: []store.AuditLog{
-			{ID: 1, ChatSessionID: "sess-1", EventType: "maintenance_enqueued", Summary: "queued"},
-			{ID: 2, ChatSessionID: "sess-1", EventType: "maintenance_done", Summary: "done"},
-		},
-	}
-	srv := setupTestServer()
-	srv.Store = fake
-	mux := http.NewServeMux()
-	srv.RegisterRoutes(mux)
-
-	req := httptest.NewRequest(http.MethodGet, "/maintenance/queue-status?chat_session_id=sess-1&event_type=maintenance_enqueued&limit=7", nil)
-	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
-	}
-	if fake.gotSID != "sess-1" || fake.gotEvent != "maintenance_enqueued" || fake.gotLimit != 7 {
-		t.Fatalf("unexpected store args sid=%q event=%q limit=%d", fake.gotSID, fake.gotEvent, fake.gotLimit)
-	}
-
-	var resp map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("decode response: %v", err)
-	}
-	if resp["source"] != "store_audit" {
-		t.Fatalf("source = %v, want store_audit", resp["source"])
-	}
-	if resp["queue_depth"] != float64(0) || resp["audit_count"] != float64(2) {
-		t.Fatalf("audit listing must not impersonate a worker queue: queue=%v audit=%v", resp["queue_depth"], resp["audit_count"])
-	}
-	counts, ok := resp["status_counts"].(map[string]any)
-	if !ok {
-		t.Fatalf("status_counts missing or wrong type: %T", resp["status_counts"])
-	}
-	if counts["maintenance_enqueued"] != float64(1) || counts["maintenance_done"] != float64(1) {
-		t.Fatalf("unexpected status_counts: %#v", counts)
 	}
 }
 

@@ -1998,61 +1998,6 @@ func (s *Server) handleCharacterEvents(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) handleCharacterStateHistory(w http.ResponseWriter, r *http.Request) {
-	sid := r.PathValue("chat_session_id")
-	cname := r.PathValue("character_name")
-	if sid == "" || cname == "" {
-		writeError(w, http.StatusBadRequest, "missing_param", "chat_session_id and character_name are required")
-		return
-	}
-	limit := 50
-	offset := 0
-	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
-		if v, err := strconv.Atoi(raw); err == nil && v > 0 {
-			limit = v
-		}
-	}
-	if raw := strings.TrimSpace(r.URL.Query().Get("offset")); raw != "" {
-		if v, err := strconv.Atoi(raw); err == nil && v >= 0 {
-			offset = v
-		}
-	}
-	historyStore, ok := s.Store.(store.CharacterStateHistoryStore)
-	if !ok {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"status":          "ok",
-			"chat_session_id": sid,
-			"character_name":  cname,
-			"state_history":   []store.CharacterState{},
-			"count":           0,
-			"limit":           limit,
-			"offset":          offset,
-			"mode":            "history_store_not_available",
-		})
-		return
-	}
-	items, err := historyStore.ListCharacterStateHistory(r.Context(), sid, cname, limit, offset)
-	if err != nil {
-		if errors.Is(err, store.ErrNotEnabled) {
-			items = []store.CharacterState{}
-		} else {
-			writeInternalError(w, err.Error())
-			return
-		}
-	}
-	items = nonNilSlice(items)
-	writeJSON(w, http.StatusOK, map[string]any{
-		"status":          "ok",
-		"chat_session_id": sid,
-		"character_name":  cname,
-		"state_history":   items,
-		"count":           len(items),
-		"limit":           limit,
-		"offset":          offset,
-		"mode":            "append_only_snapshots_latest_first",
-	})
-}
-
 func (s *Server) handleCharacterPatch(w http.ResponseWriter, r *http.Request) {
 	s.handleCharacterStatePatch(w, r, false)
 }

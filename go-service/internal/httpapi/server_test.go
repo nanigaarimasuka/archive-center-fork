@@ -486,43 +486,6 @@ func TestHandleSearchShadowBadJSON(t *testing.T) {
 	}
 }
 
-func TestHandleRetrievalIndexSnapshotShadow(t *testing.T) {
-	mux := http.NewServeMux()
-	srv := setupTestServer()
-	srv.RegisterRoutes(mux)
-
-	req := httptest.NewRequest(http.MethodGet, "/retrieval-index/sess-123", nil)
-	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected status %d, got %d", http.StatusOK, rec.Code)
-	}
-
-	var resp map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("failed to decode: %v", err)
-	}
-	if resp["status"] != "empty" {
-		t.Errorf("status = %q, want empty", resp["status"])
-	}
-	if resp["chat_session_id"] != "sess-123" {
-		t.Errorf("chat_session_id = %q, want sess-123", resp["chat_session_id"])
-	}
-
-	docs, ok := resp["documents"].([]any)
-	if !ok {
-		t.Fatalf("documents field missing or wrong type: %T", resp["documents"])
-	}
-	if len(docs) != 0 {
-		t.Fatalf("documents length = %d, want 0 for empty shadow snapshot", len(docs))
-	}
-	schema, ok := resp["document_schema"].(map[string]any)
-	if !ok || schema["version"] != "q1a.v1" || schema["index_version"] != "q1e.v1" {
-		t.Fatalf("document_schema mismatch: %#v", resp["document_schema"])
-	}
-}
-
 func TestHandleRetrievalIndexSnapshotMissingParam(t *testing.T) {
 	mux := http.NewServeMux()
 	srv := setupTestServer()
@@ -536,37 +499,6 @@ func TestHandleRetrievalIndexSnapshotMissingParam(t *testing.T) {
 	// The handler 400 guard is unreachable at the root pattern edge.
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("expected status %d, got %d", http.StatusNotFound, rec.Code)
-	}
-}
-
-func TestHandleActiveStatesShadow(t *testing.T) {
-	mux := http.NewServeMux()
-	srv := setupTestServer()
-	srv.RegisterRoutes(mux)
-
-	req := httptest.NewRequest(http.MethodGet, "/active-states/sess-456", nil)
-	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("expected status %d, got %d", http.StatusOK, rec.Code)
-	}
-
-	var resp map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-		t.Fatalf("failed to decode: %v", err)
-	}
-	if resp["status"] != "ok" {
-		t.Errorf("status = %q, want ok", resp["status"])
-	}
-	if resp["chat_session_id"] != "sess-456" {
-		t.Errorf("chat_session_id = %q, want sess-456", resp["chat_session_id"])
-	}
-	if _, ok := resp["states"]; !ok {
-		t.Error("missing field states")
-	}
-	if _, ok := resp["count"]; !ok {
-		t.Error("missing field count")
 	}
 }
 

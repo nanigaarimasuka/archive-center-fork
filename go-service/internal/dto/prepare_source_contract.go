@@ -86,14 +86,6 @@ type SupervisorContractRequest struct {
 	ResponseExecutionContract map[string]any `json:"response_execution_contract,omitempty"`
 }
 
-func (request *SupervisorContractRequest) ApplyDefaults() {
-	request.SupervisorRequest.ApplyDefaults()
-	if request.GuideStrength == nil {
-		value := "weak"
-		request.GuideStrength = &value
-	}
-}
-
 type PrepareTurnCapabilityCoverageV1 struct {
 	Required        []string          `json:"required"`
 	Optional        []string          `json:"optional"`

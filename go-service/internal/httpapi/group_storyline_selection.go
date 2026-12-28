@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"sort"
 	"strconv"
 	"strings"
@@ -202,97 +201,6 @@ func selectedStorylineItems(selection storylineSupervisorSelection) []store.Stor
 	return out
 }
 
-func storylineDetailCompareText(value string) string {
-	clean := strings.TrimLeftFunc(strings.TrimSpace(value), func(r rune) bool {
-		switch r {
-		case ' ', '\t', '\r', '\n', '-', 0x2022, 0x26A1:
-			return true
-		default:
-			return false
-		}
-	})
-	return strings.ToLower(strings.Join(strings.Fields(clean), " "))
-}
-
-func isStorylineSelfEchoDetail(item store.Storyline, detail string) bool {
-	key := storylineDetailCompareText(detail)
-	if key == "" {
-		return false
-	}
-	name := strings.TrimSpace(item.Name)
-	context := strings.TrimSpace(item.CurrentContext)
-	refs := []string{name, context}
-	if name != "" && context != "" {
-		refs = append(refs, name+" "+string(rune(0x2014))+" "+context, name+" - "+context)
-	}
-	for _, ref := range refs {
-		if storylineDetailCompareText(ref) == key {
-			return true
-		}
-	}
-	return false
-}
-
-func filterStorylineContextDetails(item store.Storyline, details []string) []string {
-	out := make([]string, 0, len(details))
-	seen := make(map[string]bool, len(details))
-	for _, detail := range details {
-		clean := strings.TrimSpace(detail)
-		key := storylineDetailCompareText(clean)
-		if key == "" || seen[key] || isStorylineSelfEchoDetail(item, clean) {
-			continue
-		}
-		seen[key] = true
-		out = append(out, clean)
-	}
-	return out
-}
-
-func formatStorylinesForSupervisor(selection storylineSupervisorSelection) string {
-	lines := make([]string, 0, len(selection.Selected)+len(selection.Resolved)+2)
-	if len(selection.Selected) > 0 {
-		lines = append(lines, "[Storylines]")
-		for _, entry := range selection.Selected {
-			desc := strings.TrimSpace(entry.Item.CurrentContext)
-			if desc == "" {
-				desc = strings.TrimSpace(entry.Item.Name)
-			}
-			if desc == "" {
-				continue
-			}
-			keyPoints := filterStorylineContextDetails(entry.Item, parseStorylineListJSON(entry.Item.KeyPointsJSON))
-			tensions := filterStorylineContextDetails(entry.Item, parseStorylineListJSON(entry.Item.OngoingTensionsJSON))
-			lines = append(lines, fmt.Sprintf(
-				"- %s (confidence=%.2f, evidence=%d, freshness_gap=%s)",
-				truncateRunes(desc, 180),
-				entry.Confidence,
-				entry.Item.EvidenceCount,
-				storylineGapLabel(entry.FreshnessGap),
-			))
-			if len(keyPoints) > 0 {
-				lines = append(lines, fmt.Sprintf("  key_points: %s", strings.Join(keyPoints[:minInt(len(keyPoints), 3)], " / ")))
-			}
-			if len(tensions) > 0 {
-				lines = append(lines, fmt.Sprintf("  tensions: %s", strings.Join(tensions[:minInt(len(tensions), 3)], " / ")))
-			}
-		}
-	}
-	if len(selection.Resolved) > 0 {
-		lines = append(lines, "[Resolved Storylines Summary]")
-		for i, entry := range selection.Resolved {
-			if i >= 2 {
-				break
-			}
-			name := strings.TrimSpace(entry.Item.Name)
-			if name == "" {
-				name = fmt.Sprintf("storyline_%d", entry.Item.ID)
-			}
-			lines = append(lines, fmt.Sprintf("- %s resolved at turn %s", truncateRunes(name, 120), storylineObservedLabel(entry.LastObservedTurn)))
-		}
-	}
-	return strings.Join(lines, "\n")
-}
-
 func storylineSelectionSummary(selection storylineSupervisorSelection) map[string]any {
 	selected := make([]map[string]any, 0, len(selection.Selected))
 	for _, entry := range selection.Selected {
@@ -446,20 +354,6 @@ func isResolvedStorylineStatus(status string) bool {
 	default:
 		return false
 	}
-}
-
-func storylineGapLabel(gap *int) string {
-	if gap == nil {
-		return "unknown"
-	}
-	return strconv.Itoa(*gap)
-}
-
-func storylineObservedLabel(turn int) string {
-	if turn <= 0 {
-		return "unknown"
-	}
-	return strconv.Itoa(turn)
 }
 
 func parseStorylineListJSON(raw string) []string {

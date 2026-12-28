@@ -54,13 +54,6 @@ func nullableString(v string) any {
 	return v
 }
 
-func nullableInt(v int) any {
-	if v == 0 {
-		return nil
-	}
-	return v
-}
-
 // writeError writes a standard ErrorResponse with the given HTTP status.
 func writeError(w http.ResponseWriter, status int, code, message string) {
 	writeJSON(w, status, ErrorResponse{

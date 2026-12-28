@@ -8,36 +8,16 @@ import (
 func (s *Server) registerMemoryRoutes(mux *http.ServeMux) {
 	// R1 read-only
 	mux.HandleFunc("POST /search", s.handleSearch)
-	mux.HandleFunc("GET /retrieval-index/runtime-config", s.handleRetrievalIndexRuntimeConfigGet)
-	mux.HandleFunc("GET /intent-routing/runtime-config", s.handleIntentRoutingRuntimeConfigGet)
-	mux.HandleFunc("GET /retrieval-index/{chat_session_id}", s.handleRetrievalIndexSnapshot)
-	mux.HandleFunc("GET /retrieval-index/{chat_session_id}/source-row", s.handleRetrievalIndexSourceRow)
-	mux.HandleFunc("GET /kg/recall", s.handleKGRecallGet)
-	mux.HandleFunc("POST /kg/recall", s.handleKGRecall)
 
 	// Chroma shadow: probes
-	mux.HandleFunc("GET /chroma-shadow/preflight", s.handleChromaPreflight)
 
 	// Chroma shadow: R1 read/audit
-	mux.HandleFunc("POST /chroma-shadow/backfill-dry-run", s.handleChromaBackfillDryRun)
-	mux.HandleFunc("POST /chroma-shadow/reembed-audit", s.handleChromaReembedAudit)
-	mux.HandleFunc("POST /chroma-shadow/fallback-runbook", s.handleChromaFallbackRunbook)
-	mux.HandleFunc("POST /chroma-shadow/release-hygiene", s.handleChromaReleaseHygiene)
-	mux.HandleFunc("POST /chroma-shadow/visibility-guard", s.handleChromaVisibilityGuard)
-	mux.HandleFunc("POST /chroma-shadow/health-probe", s.handleChromaHealthProbe)
 
 	// Chroma shadow: R2 write
-	mux.HandleFunc("POST /chroma-shadow/bootstrap", s.handleChromaBootstrap)
-	mux.HandleFunc("POST /chroma-shadow/backfill-batch", s.handleChromaBackfillBatch)
-	mux.HandleFunc("POST /chroma-shadow/rebuild-drill", s.handleChromaRebuildDrill)
-	mux.HandleFunc("POST /chroma-shadow/adoption-gate", s.handleChromaAdoptionGate)
 
 	// EM-1d: session-level reembed schedule (shadow/dry-run contract)
-	mux.HandleFunc("POST /chroma-shadow/reembed-schedule", s.handleChromaReembedSchedule)
 
 	// R2 write
-	mux.HandleFunc("POST /retrieval-index/runtime-config", s.handleRetrievalIndexRuntimeConfigPost)
-	mux.HandleFunc("POST /intent-routing/runtime-config", s.handleIntentRoutingRuntimeConfigPost)
 
 	// Explorer: R1 read
 	mux.HandleFunc("GET /explorer/chat_logs", s.handleExplorerChatLogs)
