@@ -110,146 +110,198 @@ func (s *Server) buildPrimaryCanonBase(ctx context.Context, sid, sceneQuery stri
 		return primaryBindings[i].BindingID < primaryBindings[j].BindingID
 	})
 
-	sceneEntities := referenceRecallStringSet(clientMeta["reference_scene_entity_ids"])
-	identityLines := []string{}
-	candidates := []primaryCanonBaseCandidate{}
-	failedScopes := 0
-	searchFailures := 0
-	searchSuccesses := 0
-	semanticMatches := 0
-	embedder := s.completeTurnExtractionConfig(clientMeta).Embedder
-	querier, exactQueryAvailable := s.ReferenceVector.(vector.ExactMetadataQuerier)
+	b := &primaryCanonBase{
+		s: s, ctx: ctx, ref: ref, sceneQuery: sceneQuery,
+		sceneEntities: referenceRecallStringSet(clientMeta["reference_scene_entity_ids"]),
+		embedder:      s.completeTurnExtractionConfig(clientMeta).Embedder,
+		result:        &result,
+	}
 	for _, binding := range primaryBindings {
-		scope, scopeErr := loadReferenceRecallScope(ctx, ref, binding, sceneEntities)
-		if scopeErr != nil {
-			failedScopes++
-			continue
-		}
-		workTitle := "bound work"
-		if scope.work != nil && strings.TrimSpace(scope.work.Title) != "" {
-			workTitle = strings.TrimSpace(scope.work.Title)
-		}
-		continuityDisplay := "active continuity"
-		continuityIdentity := strings.TrimSpace(binding.ContinuityID)
-		if continuities, continuityErr := ref.ListReferenceContinuities(ctx, binding.WorkID); continuityErr == nil {
-			for _, continuity := range continuities {
-				if continuity.ContinuityID == binding.ContinuityID && strings.TrimSpace(continuity.Label) != "" {
-					continuityDisplay = strings.TrimSpace(continuity.Label)
-					continuityIdentity = continuityDisplay + " (" + continuityIdentity + ")"
-					break
-				}
-			}
-		}
-		identityLines = append(identityLines, fmt.Sprintf("- Work: %s / Continuity: %s\n", workTitle, continuityDisplay))
-		foundationQuery := strings.TrimSpace(strings.Join([]string{strings.TrimSpace(sceneQuery), workTitle, continuityIdentity}, "\n"))
-		result.FoundationQueries = append(result.FoundationQueries, foundationQuery)
-		semanticRanks := map[string]int{}
-		approvedIDs := referenceRecallApprovedIDs(scope)
-		switch {
-		case !embedder.hasConfig():
-			searchFailures++
-			result.MissingFields = appendPrimaryCanonBaseMissing(result.MissingFields, "embedding_config")
-		case s.ReferenceVectorOpenError != nil || s.ReferenceVector == nil || !exactQueryAvailable:
-			searchFailures++
-			result.MissingFields = appendPrimaryCanonBaseMissing(result.MissingFields, "reference_vector")
-		case len(approvedIDs) == 0:
-			searchSuccesses++
-		case foundationQuery == "":
-			searchFailures++
-			result.MissingFields = appendPrimaryCanonBaseMissing(result.MissingFields, "foundation_query")
-		default:
-			embeddingJSON, model, embeddingErr := callQueryEmbedding(ctx, embedder, foundationQuery)
-			if embeddingErr != nil {
-				searchFailures++
-				result.MissingFields = appendPrimaryCanonBaseMissing(result.MissingFields, "foundation_embedding")
-				break
-			}
-			queryVector := parseFloat32JSONList(embeddingJSON)
-			if len(queryVector) == 0 {
-				searchFailures++
-				result.MissingFields = appendPrimaryCanonBaseMissing(result.MissingFields, "foundation_embedding")
-				break
-			}
-			if validationErr := validateReferenceQueryEmbeddingSpace(ctx, s.ReferenceVector, binding.WorkID, binding.ContinuityID, approvedIDs, embedder.Provider, model); validationErr != nil {
-				searchFailures++
-				result.MissingFields = appendPrimaryCanonBaseMissing(result.MissingFields, "embedding_space")
-				break
-			}
-			where := map[string]any{"$and": []map[string]any{
-				{"work_id": binding.WorkID},
-				{"continuity_id": binding.ContinuityID},
-				{"review_status": "approved"},
-			}}
-			rawResults, queryErr := querier.QueryExact(ctx, vector.ExactQuery{Embedding: queryVector, Limit: len(approvedIDs), Where: where})
-			if queryErr != nil && !errors.Is(queryErr, vector.ErrNotFound) {
-				searchFailures++
-				result.MissingFields = appendPrimaryCanonBaseMissing(result.MissingFields, "foundation_search")
-				break
-			}
-			searchSuccesses++
-			for _, raw := range rawResults {
-				item, include := referenceRecallCanonicalItem(scope, raw)
-				if !include || !item.Eligible {
-					continue
-				}
-				semanticRanks[referenceCoverageSourceKey(binding.BindingID, item.ReferenceKind, item.SourceID)] = raw.ChromaRank
-			}
-			semanticMatches += len(semanticRanks)
-		}
-		for entityID, entity := range scope.entities {
-			text := strings.TrimSpace(entity.CanonicalName)
-			aliases := referenceCoverageUniqueStrings(scope.aliases[entityID])
-			if len(aliases) > 0 {
-				text += " (aliases: " + strings.Join(aliases, ", ") + ")"
-			}
-			if description := strings.TrimSpace(entity.DescriptionText); description != "" {
-				text += ": " + description
-			}
-			if text == "" {
-				continue
-			}
-			candidate := primaryCanonBaseCandidate{
-				bindingID: binding.BindingID, bindingPriority: binding.Priority, referenceKind: "entity", sourceID: entityID, text: text,
-				queryMatched: primaryCanonBaseQueryMatches(sceneQuery, append([]string{text, entity.CanonicalName}, aliases...)),
-			}
-			candidate.semanticRank, candidate.semanticMatch = semanticRanks[referenceCoverageSourceKey(binding.BindingID, candidate.referenceKind, candidate.sourceID)]
-			candidates = append(candidates, candidate)
-		}
-		for claimID, claim := range scope.claims {
-			eligible, _ := referenceRecallClaimEligible(scope, claim)
-			if !eligible || strings.TrimSpace(claim.ClaimText) == "" {
-				continue
-			}
-			anchors := []string{claim.ClaimText}
-			if subject, exists := scope.entities[claim.SubjectEntityID]; exists {
-				anchors = append(anchors, subject.CanonicalName)
-				anchors = append(anchors, scope.aliases[claim.SubjectEntityID]...)
-			}
-			candidate := primaryCanonBaseCandidate{
-				bindingID: binding.BindingID, bindingPriority: binding.Priority, referenceKind: "claim", sourceID: claimID, text: strings.TrimSpace(claim.ClaimText),
-				queryMatched: primaryCanonBaseQueryMatches(sceneQuery, anchors),
-			}
-			candidate.semanticRank, candidate.semanticMatch = semanticRanks[referenceCoverageSourceKey(binding.BindingID, candidate.referenceKind, candidate.sourceID)]
-			candidates = append(candidates, candidate)
-		}
+		b.addBinding(binding)
 	}
-	switch {
-	case searchFailures > 0:
-		result.SearchStatus = "degraded"
-	case searchSuccesses > 0 && semanticMatches == 0:
-		result.SearchStatus = "empty"
-		result.MissingFields = appendPrimaryCanonBaseMissing(result.MissingFields, "semantic_candidates")
-	case searchSuccesses > 0:
-		result.SearchStatus = "ready"
-	}
-	if len(identityLines) == 0 {
+	b.settleSearchStatus()
+	if len(b.identityLines) == 0 {
 		result.Status = "failed"
 		result.MissingFields = append(result.MissingFields, "work_identity")
 		return result
 	}
-	if failedScopes > 0 {
-		result.MissingFields = appendPrimaryCanonBaseMissing(result.MissingFields, "primary_binding_scope")
+	if b.failedScopes > 0 {
+		b.missing("primary_binding_scope")
 	}
+	b.sortCandidates()
+	b.write()
+	return result
+}
+
+// primaryCanonBase gathers what the bound works say, best match first, and
+// writes as much of it as the budget holds.
+type primaryCanonBase struct {
+	s             *Server
+	ctx           context.Context
+	ref           store.ReferenceLibraryStore
+	sceneQuery    string
+	sceneEntities map[string]bool
+	embedder      completeTurnEmbeddingConfig
+	result        *primaryCanonBaseResult
+
+	identityLines   []string
+	candidates      []primaryCanonBaseCandidate
+	failedScopes    int
+	searchFailures  int
+	searchSuccesses int
+	semanticMatches int
+}
+
+func (b *primaryCanonBase) missing(field string) {
+	b.result.MissingFields = appendPrimaryCanonBaseMissing(b.result.MissingFields, field)
+}
+
+// addBinding adds the people and facts of one bound work.
+func (b *primaryCanonBase) addBinding(binding store.SessionReferenceBinding) {
+	scope, err := loadReferenceRecallScope(b.ctx, b.ref, binding, b.sceneEntities)
+	if err != nil {
+		b.failedScopes++
+		return
+	}
+	workTitle := "bound work"
+	if scope.work != nil && strings.TrimSpace(scope.work.Title) != "" {
+		workTitle = strings.TrimSpace(scope.work.Title)
+	}
+	continuityDisplay, continuityIdentity := b.continuityNames(binding)
+	b.identityLines = append(b.identityLines, fmt.Sprintf("- Work: %s / Continuity: %s\n", workTitle, continuityDisplay))
+	foundationQuery := strings.TrimSpace(strings.Join([]string{strings.TrimSpace(b.sceneQuery), workTitle, continuityIdentity}, "\n"))
+	b.result.FoundationQueries = append(b.result.FoundationQueries, foundationQuery)
+
+	ranks, missing := b.semanticRanks(binding, scope, foundationQuery)
+	if missing != "" {
+		b.searchFailures++
+		b.missing(missing)
+	} else {
+		b.searchSuccesses++
+		b.semanticMatches += len(ranks)
+	}
+	b.addEntities(binding, scope, ranks)
+	b.addClaims(binding, scope, ranks)
+}
+
+// continuityNames is the name of the bound continuity, to show and to search with.
+func (b *primaryCanonBase) continuityNames(binding store.SessionReferenceBinding) (display, identity string) {
+	identity = strings.TrimSpace(binding.ContinuityID)
+	continuities, err := b.ref.ListReferenceContinuities(b.ctx, binding.WorkID)
+	if err == nil {
+		for _, continuity := range continuities {
+			if label := strings.TrimSpace(continuity.Label); continuity.ContinuityID == binding.ContinuityID && label != "" {
+				return label, label + " (" + identity + ")"
+			}
+		}
+	}
+	return "active continuity", identity
+}
+
+// semanticRanks finds which facts of the work are closest to the scene. When
+// the search is not possible it names what is missing.
+func (b *primaryCanonBase) semanticRanks(binding store.SessionReferenceBinding, scope referenceRecallScope, foundationQuery string) (map[string]int, string) {
+	if !b.embedder.hasConfig() {
+		return nil, "embedding_config"
+	}
+	querier, exactQueryAvailable := b.s.ReferenceVector.(vector.ExactMetadataQuerier)
+	if b.s.ReferenceVectorOpenError != nil || b.s.ReferenceVector == nil || !exactQueryAvailable {
+		return nil, "reference_vector"
+	}
+	approvedIDs := referenceRecallApprovedIDs(scope)
+	if len(approvedIDs) == 0 {
+		return nil, ""
+	}
+	if foundationQuery == "" {
+		return nil, "foundation_query"
+	}
+	embeddingJSON, model, err := callQueryEmbedding(b.ctx, b.embedder, foundationQuery)
+	if err != nil {
+		return nil, "foundation_embedding"
+	}
+	queryVector := parseFloat32JSONList(embeddingJSON)
+	if len(queryVector) == 0 {
+		return nil, "foundation_embedding"
+	}
+	if validateReferenceQueryEmbeddingSpace(b.ctx, b.s.ReferenceVector, binding.WorkID, binding.ContinuityID, approvedIDs, b.embedder.Provider, model) != nil {
+		return nil, "embedding_space"
+	}
+	found, err := querier.QueryExact(b.ctx, vector.ExactQuery{Embedding: queryVector, Limit: len(approvedIDs), Where: map[string]any{"$and": []map[string]any{
+		{"work_id": binding.WorkID},
+		{"continuity_id": binding.ContinuityID},
+		{"review_status": "approved"},
+	}}})
+	if err != nil && !errors.Is(err, vector.ErrNotFound) {
+		return nil, "foundation_search"
+	}
+	ranks := make(map[string]int, len(found))
+	for _, raw := range found {
+		if item, include := referenceRecallCanonicalItem(scope, raw); include && item.Eligible {
+			ranks[referenceCoverageSourceKey(binding.BindingID, item.ReferenceKind, item.SourceID)] = raw.ChromaRank
+		}
+	}
+	return ranks, ""
+}
+
+func (b *primaryCanonBase) add(ranks map[string]int, candidate primaryCanonBaseCandidate) {
+	candidate.semanticRank, candidate.semanticMatch = ranks[referenceCoverageSourceKey(candidate.bindingID, candidate.referenceKind, candidate.sourceID)]
+	b.candidates = append(b.candidates, candidate)
+}
+
+func (b *primaryCanonBase) addEntities(binding store.SessionReferenceBinding, scope referenceRecallScope, ranks map[string]int) {
+	for entityID, entity := range scope.entities {
+		text := strings.TrimSpace(entity.CanonicalName)
+		aliases := referenceCoverageUniqueStrings(scope.aliases[entityID])
+		if len(aliases) > 0 {
+			text += " (aliases: " + strings.Join(aliases, ", ") + ")"
+		}
+		if description := strings.TrimSpace(entity.DescriptionText); description != "" {
+			text += ": " + description
+		}
+		if text == "" {
+			continue
+		}
+		b.add(ranks, primaryCanonBaseCandidate{
+			bindingID: binding.BindingID, bindingPriority: binding.Priority, referenceKind: "entity", sourceID: entityID, text: text,
+			queryMatched: primaryCanonBaseQueryMatches(b.sceneQuery, append([]string{text, entity.CanonicalName}, aliases...)),
+		})
+	}
+}
+
+func (b *primaryCanonBase) addClaims(binding store.SessionReferenceBinding, scope referenceRecallScope, ranks map[string]int) {
+	for claimID, claim := range scope.claims {
+		eligible, _ := referenceRecallClaimEligible(scope, claim)
+		if !eligible || strings.TrimSpace(claim.ClaimText) == "" {
+			continue
+		}
+		anchors := []string{claim.ClaimText}
+		if subject, exists := scope.entities[claim.SubjectEntityID]; exists {
+			anchors = append(anchors, subject.CanonicalName)
+			anchors = append(anchors, scope.aliases[claim.SubjectEntityID]...)
+		}
+		b.add(ranks, primaryCanonBaseCandidate{
+			bindingID: binding.BindingID, bindingPriority: binding.Priority, referenceKind: "claim", sourceID: claimID, text: strings.TrimSpace(claim.ClaimText),
+			queryMatched: primaryCanonBaseQueryMatches(b.sceneQuery, anchors),
+		})
+	}
+}
+
+// settleSearchStatus sums up how the searches went.
+func (b *primaryCanonBase) settleSearchStatus() {
+	switch {
+	case b.searchFailures > 0:
+		b.result.SearchStatus = "degraded"
+	case b.searchSuccesses > 0 && b.semanticMatches == 0:
+		b.result.SearchStatus = "empty"
+		b.missing("semantic_candidates")
+	case b.searchSuccesses > 0:
+		b.result.SearchStatus = "ready"
+	}
+}
+
+// sortCandidates puts the closest to the scene first.
+func (b *primaryCanonBase) sortCandidates() {
+	candidates := b.candidates
 	sort.SliceStable(candidates, func(i, j int) bool {
 		if candidates[i].semanticMatch != candidates[j].semanticMatch {
 			return candidates[i].semanticMatch
@@ -271,65 +323,69 @@ func (s *Server) buildPrimaryCanonBase(ctx context.Context, sid, sceneQuery stri
 		}
 		return candidates[i].sourceID < candidates[j].sourceID
 	})
-	var candidateBuilder strings.Builder
-	candidateBuilder.WriteString("[Primary Canon Base]\n")
-	for _, line := range identityLines {
-		candidateBuilder.WriteString(line)
-	}
-	for _, candidate := range candidates {
-		candidateBuilder.WriteString(fmt.Sprintf("- [%s] %s\n", candidate.referenceKind, candidate.text))
-	}
-	result.CandidateCount = len(identityLines) + len(candidates)
-	if result.CandidateCount > 0 {
-		result.CandidateChars = utf8.RuneCountInString(strings.TrimSpace(candidateBuilder.String()))
-	}
+}
 
-	var builder strings.Builder
-	appendWithinBudget := func(text string) bool {
-		if utf8.RuneCountInString(builder.String())+utf8.RuneCountInString(text) > result.EffectiveSubbudgetChars {
+// write fills the text up to the budget and reports what did not fit.
+func (b *primaryCanonBase) write() {
+	const title = "[Primary Canon Base]\n"
+	result := b.result
+	lines := make([]string, len(b.candidates))
+	all := strings.Builder{}
+	all.WriteString(title)
+	for _, line := range b.identityLines {
+		all.WriteString(line)
+	}
+	for i, candidate := range b.candidates {
+		lines[i] = fmt.Sprintf("- [%s] %s\n", candidate.referenceKind, candidate.text)
+		all.WriteString(lines[i])
+	}
+	result.CandidateCount = len(b.identityLines) + len(b.candidates)
+	result.CandidateChars = utf8.RuneCountInString(strings.TrimSpace(all.String()))
+
+	var text strings.Builder
+	used := 0
+	fits := func(line string) bool {
+		chars := utf8.RuneCountInString(line)
+		if used+chars > result.EffectiveSubbudgetChars {
+			result.Truncated = true
 			return false
 		}
-		builder.WriteString(text)
+		used += chars
+		text.WriteString(line)
 		return true
 	}
-	if !appendWithinBudget("[Primary Canon Base]\n") {
+	if !fits(title) {
 		result.Status = "budget_missing"
-		result.Truncated = true
 		result.MissingFields = append(result.MissingFields, "work_identity")
-		return result
+		return
 	}
-	for _, line := range identityLines {
-		if !appendWithinBudget(line) {
-			result.Truncated = true
+	for _, line := range b.identityLines {
+		if !fits(line) {
 			result.MissingFields = append(result.MissingFields, "work_identity")
 			break
 		}
 		result.SelectedCount++
 	}
-	for _, candidate := range candidates {
-		line := fmt.Sprintf("- [%s] %s\n", candidate.referenceKind, candidate.text)
-		if !appendWithinBudget(line) {
-			result.Truncated = true
+	for i, candidate := range b.candidates {
+		if !fits(lines[i]) {
 			break
 		}
-		key := referenceCoverageSourceKey(candidate.bindingID, candidate.referenceKind, candidate.sourceID)
-		result.selectedSourceKeys[key] = true
+		result.selectedSourceKeys[referenceCoverageSourceKey(candidate.bindingID, candidate.referenceKind, candidate.sourceID)] = true
 		result.SelectedSourceIDs = append(result.SelectedSourceIDs, candidate.referenceKind+":"+candidate.sourceID)
 		result.SelectedCount++
 	}
-	result.Text = strings.TrimSpace(builder.String())
+	result.Text = strings.TrimSpace(text.String())
 	result.UsedChars = utf8.RuneCountInString(result.Text)
 	result.SelectedChars = result.UsedChars
 	result.DeferredCount = maxInt(0, result.CandidateCount-result.SelectedCount)
 	if len(result.SelectedSourceIDs) == 0 {
 		result.Status = "undercovered"
-		result.MissingFields = appendPrimaryCanonBaseMissing(result.MissingFields, "canon_context")
-	} else if failedScopes > 0 || searchFailures > 0 || len(result.MissingFields) > 0 {
+		b.missing("canon_context")
+	} else if b.failedScopes > 0 || b.searchFailures > 0 || len(result.MissingFields) > 0 {
 		result.Status = "degraded"
 	} else {
 		result.Status = "ready"
 	}
-	return result
 }
 
 func appendPrimaryCanonBaseMissing(values []string, value string) []string {
