@@ -174,6 +174,11 @@ func (m *mariadbStore) commitMemoryAdmissionOnce(ctx context.Context, admission 
 		}
 	}
 
+	if vectorReplay.Refresh {
+		if ctx, err = withOperationsOfSourceTx(ctx, tx, admission); err != nil {
+			return result, err
+		}
+	}
 	memoryID, inserted, updated, err := commitAdmissionMemoryTx(ctx, tx, admission.Memory)
 	if err != nil {
 		return result, err
@@ -415,6 +420,7 @@ type admissionEvidenceRow struct {
 	id         int64
 	text       string
 	tombstoned bool
+	saved      admissionEvidenceValues
 }
 
 func reconcileAdmissionEvidenceTx(
@@ -424,7 +430,10 @@ func reconcileAdmissionEvidenceTx(
 ) (map[string]int64, admissionReconcileResult, error) {
 	result := admissionReconcileResult{}
 	rows, err := tx.QueryContext(ctx, `
-		SELECT id, evidence_text, tombstoned
+		SELECT id, evidence_text, tombstoned, COALESCE(evidence_kind, ''),
+		       COALESCE(source_message_ids_json, ''), COALESCE(source_hash, ''),
+		       COALESCE(archive_state, ''), COALESCE(capture_verification, ''), COALESCE(committed_gate, ''),
+		       COALESCE(lineage_json, ''), COALESCE(repair_needed, FALSE) OR superseded_by_id IS NOT NULL
 		FROM direct_evidence_records
 		WHERE chat_session_id = ?
 		  AND source_turn_start = ? AND source_turn_end = ?
@@ -439,7 +448,12 @@ func reconcileAdmissionEvidenceTx(
 	duplicates := []admissionEvidenceRow{}
 	for rows.Next() {
 		var item admissionEvidenceRow
-		if err := rows.Scan(&item.id, &item.text, &item.tombstoned); err != nil {
+		if err := rows.Scan(
+			&item.id, &item.text, &item.tombstoned, &item.saved.kind,
+			&item.saved.messageIDs, &item.saved.hash,
+			&item.saved.archiveState, &item.saved.verification, &item.saved.gate,
+			&item.saved.lineage, &item.saved.setAside,
+		); err != nil {
 			_ = rows.Close()
 			return nil, result, err
 		}
@@ -467,6 +481,10 @@ func reconcileAdmissionEvidenceTx(
 		desired[key] = true
 		if prior, ok := existing[key]; ok {
 			evidence.ID = prior.id
+			if !prior.tombstoned && prior.saved == admissionEvidenceValuesOf(evidence) {
+				evidenceByText[key] = evidence.ID
+				continue
+			}
 			if _, err := tx.ExecContext(ctx, `
 				UPDATE direct_evidence_records
 				SET evidence_kind = ?, source_message_ids_json = ?, source_hash = ?,
@@ -595,6 +613,8 @@ type admissionPreciseRow struct {
 	unitID         string
 	idempotencyKey string
 	lifecycle      string
+	rootEvidenceID int64
+	evidenceIDs    string
 }
 
 func reconcileAdmissionPreciseMemoryTx(
@@ -604,7 +624,8 @@ func reconcileAdmissionPreciseMemoryTx(
 ) (admissionReconcileResult, error) {
 	result := admissionReconcileResult{}
 	rows, err := tx.QueryContext(ctx, `
-		SELECT id, unit_id, idempotency_key, lifecycle_state
+		SELECT id, unit_id, idempotency_key, lifecycle_state,
+		       COALESCE(root_evidence_id, 0), COALESCE(direct_evidence_ids_json, '')
 		FROM precise_memory_units
 		WHERE chat_session_id = ? AND source_revision = ?
 		ORDER BY id
@@ -618,6 +639,7 @@ func reconcileAdmissionPreciseMemoryTx(
 		var item admissionPreciseRow
 		if err := rows.Scan(
 			&item.id, &item.unitID, &item.idempotencyKey, &item.lifecycle,
+			&item.rootEvidenceID, &item.evidenceIDs,
 		); err != nil {
 			_ = rows.Close()
 			return result, err
@@ -627,6 +649,14 @@ func reconcileAdmissionPreciseMemoryTx(
 	if err := rows.Close(); err != nil {
 		return result, err
 	}
+
+	dependencies := &savedUnitDependencies{}
+	if len(existing) > 0 {
+		if dependencies, err = listSavedUnitDependenciesTx(ctx, tx, admission.SourceRevision); err != nil {
+			return result, err
+		}
+	}
+	unchanged := unchangedPreciseUnits{}
 
 	desired := map[string]bool{}
 	for _, unit := range admission.PreciseUnits {
@@ -638,7 +668,9 @@ func reconcileAdmissionPreciseMemoryTx(
 			if prior.idempotencyKey != unit.IdempotencyKey {
 				return result, fmt.Errorf("precise memory idempotency conflict")
 			}
-			if _, err := tx.ExecContext(ctx, `
+			if prior.holds(unit) {
+				unchanged.add(prior.id, nonZeroTime(unit.UpdatedAt))
+			} else if _, err := tx.ExecContext(ctx, `
 				UPDATE precise_memory_units
 				SET root_evidence_id = ?, direct_evidence_ids_json = ?,
 				    lifecycle_state = 'active', updated_at = ?
@@ -649,7 +681,9 @@ func reconcileAdmissionPreciseMemoryTx(
 				return result, err
 			}
 			unit.ID = prior.id
-			if _, err := tx.ExecContext(ctx, `
+			if !dependencies.haveOtherVersion(unit) {
+				// Nothing of an older version to retire.
+			} else if _, err := tx.ExecContext(ctx, `
 				UPDATE memory_derivation_dependencies
 				SET lifecycle_state = 'invalidated', invalidated_at = ?, updated_at = ?
 				WHERE source_revision = ?
@@ -665,7 +699,7 @@ func reconcileAdmissionPreciseMemoryTx(
 				unit.ExtractorVersion, unit.IndexVersion); err != nil {
 				return result, err
 			}
-			if err := savePreciseMemoryDependenciesTx(ctx, tx, unit); err != nil {
+			if err := savePreciseMemoryDependenciesTx(ctx, tx, unit, dependencies); err != nil {
 				return result, err
 			}
 			documentID := "precise_memory:" + admission.ChatSessionID + ":" + unit.UnitID
@@ -712,48 +746,19 @@ func reconcileAdmissionPreciseMemoryTx(
 			}
 		}
 	}
-	for unitID, prior := range existing {
-		if desired[unitID] || prior.lifecycle != "active" {
-			continue
-		}
-		if _, err := tx.ExecContext(ctx, `
-			UPDATE precise_memory_units
-			SET lifecycle_state = 'invalidated', updated_at = ?
-			WHERE id = ? AND source_revision = ?
-		`, nonZeroTime(admission.CreatedAt), prior.id, admission.SourceRevision); err != nil {
-			return result, err
-		}
-		if _, err := tx.ExecContext(ctx, `
-			UPDATE memory_derivation_dependencies
-			SET lifecycle_state = 'invalidated', invalidated_at = ?, updated_at = ?
-			WHERE source_revision = ? AND child_artifact_type = 'precise_memory_unit'
-			  AND child_artifact_id = ? AND lifecycle_state = 'active'
-		`, nonZeroTime(admission.CreatedAt), nonZeroTime(admission.CreatedAt),
-			admission.SourceRevision, unitID); err != nil {
-			return result, err
-		}
-		documentID := "precise_memory:" + admission.ChatSessionID + ":" + unitID
-		if _, err := tx.ExecContext(ctx, `
-			UPDATE memory_vector_outbox
-			SET status = 'stale_rejected', lease_owner = NULL, lease_until = NULL,
-			    last_error = 'precise_unit_replaced', updated_at = ?
-			WHERE document_id = ? AND operation = 'upsert'
-			  AND status IN ('pending', 'retryable', 'needs_embedding')
-		`, nonZeroTime(admission.CreatedAt), documentID); err != nil {
-			return result, err
-		}
-		queued, err := enqueueAdmissionVectorDeleteTx(
-			ctx, tx, admission, documentID, "active", "retired_precise_memory",
-		)
-		if err != nil {
-			return result, err
-		}
-		if queued {
-			result.vectorOperations++
-		}
-		result.retired++
+	if err := unchanged.renewTx(ctx, tx); err != nil {
+		return result, err
 	}
-	return result, nil
+	retired := []admissionPreciseRow{}
+	for unitID, prior := range existing {
+		if !desired[unitID] && prior.lifecycle == "active" {
+			retired = append(retired, prior)
+		}
+	}
+	queued, err := retirePreciseUnitsTx(ctx, tx, admission, retired)
+	result.vectorOperations += queued
+	result.retired += len(retired)
+	return result, err
 }
 
 // reconcileAdmissionAggregateVectorEligibilityTx removes only vector
@@ -852,6 +857,10 @@ func enqueueAdmissionVectorOperation(
 	}
 	if VectorSettled(ctx, item) {
 		return false, nil
+	}
+	if known := operationsOfSource(ctx); known != nil && !known[item.OperationKey] {
+		known[item.OperationKey] = true
+		return enqueueMemoryVectorOperation(ctx, exec, item)
 	}
 	var operation, sid, revision, documentID, requiredSourceState, status, sourceState string
 	var outboxID int64

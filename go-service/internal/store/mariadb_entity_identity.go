@@ -42,7 +42,7 @@ func (m *mariadbStore) SaveEntityIdentitySurface(ctx context.Context, item *Enti
 		return err
 	}
 	return m.withActiveEntitySourceWrite(ctx, item.SourceContract, item.ChatSessionID, item.SourceRevision, func(exec memoryDerivationSQLExecutor) error {
-		_, err := exec.ExecContext(ctx, `
+		saved, err := exec.ExecContext(ctx, `
 		INSERT INTO entity_identity_surfaces (
 			surface_id, stable_entity_id, chat_session_id, identity_namespace,
 			surface_kind, surface_text, normalized_surface, surface_scope,
@@ -58,6 +58,9 @@ func (m *mariadbStore) SaveEntityIdentitySurface(ctx context.Context, item *Enti
 			nullableNonNegativeInt(item.SourceSpanEnd), nullableString(item.EvidenceExcerpt),
 			item.ReviewState, item.IdempotencyKey, nonZeroTime(item.CreatedAt),
 			nonZeroTime(item.UpdatedAt))
+		if err == nil {
+			identityReplayFrom(ctx).surfaceSaved(item, saved)
+		}
 		return err
 	})
 }
@@ -119,6 +122,7 @@ func (m *mariadbStore) SaveEntityIdentityLink(ctx context.Context, item *EntityI
 		return ErrNotFound
 	}
 	return m.withActiveEntitySourceWrite(ctx, item.SourceContract, item.ChatSessionID, item.SourceRevision, func(exec memoryDerivationSQLExecutor) error {
+		identityReplayFrom(ctx).forgetNames()
 		_, err := exec.ExecContext(ctx, `
 		INSERT INTO entity_identity_links (
 			link_id, chat_session_id, source_entity_id, target_entity_id,
@@ -146,6 +150,14 @@ func (m *mariadbStore) ResolveReviewedCanonicalEntityID(ctx context.Context, cha
 	if chatSessionID == "" || sourceEntityID == "" {
 		return "", ErrNotFound
 	}
+	root, err := rememberName(ctx, "id\x1f"+chatSessionID+"\x1f"+sourceEntityID, func() (ResolvedEntityIdentity, error) {
+		id, err := m.readReviewedCanonicalEntityID(ctx, chatSessionID, sourceEntityID)
+		return ResolvedEntityIdentity{StableEntityID: id}, err
+	})
+	return root.StableEntityID, err
+}
+
+func (m *mariadbStore) readReviewedCanonicalEntityID(ctx context.Context, chatSessionID, sourceEntityID string) (string, error) {
 	current := sourceEntityID
 	visited := map[string]bool{}
 	resolvedAny := false
@@ -170,7 +182,7 @@ func (m *mariadbStore) ResolveReviewedCanonicalEntityID(ctx context.Context, cha
 }
 
 func (m *mariadbStore) resolveReviewedCanonicalEntityIDOneHop(ctx context.Context, chatSessionID, sourceEntityID string) (string, error) {
-	rows, err := m.db.QueryContext(ctx, `
+	rows, err := m.identityReader(ctx).QueryContext(ctx, `
 		SELECT DISTINCT identity_link.target_entity_id
 		FROM entity_identity_links identity_link
 		JOIN entity_identities canonical_target
@@ -371,7 +383,7 @@ func scanEntityIdentity(scanner entityIdentityScanner) (EntityIdentity, error) {
 }
 
 func (m *mariadbStore) getActiveEntityIdentity(ctx context.Context, chatSessionID, stableEntityID string) (EntityIdentity, error) {
-	row := m.db.QueryRowContext(ctx, `
+	row := m.identityReader(ctx).QueryRowContext(ctx, `
 		SELECT identity.stable_entity_id, identity.chat_session_id,
 		       identity.identity_namespace, identity.entity_kind, identity.canonical_label,
 		       identity.lifecycle_state, identity.review_state, identity.presence_authority,
@@ -412,10 +424,16 @@ func (m *mariadbStore) ResolveUniqueActiveEntityIdentityBySurface(ctx context.Co
 	if chatSessionID == "" || normalizedSurface == "" {
 		return ResolvedEntityIdentity{}, ErrNotFound
 	}
+	return rememberName(ctx, surfaceNameKey(chatSessionID, normalizedSurface), func() (ResolvedEntityIdentity, error) {
+		return m.readUniqueActiveEntityIdentityBySurface(ctx, chatSessionID, normalizedSurface)
+	})
+}
+
+func (m *mariadbStore) readUniqueActiveEntityIdentityBySurface(ctx context.Context, chatSessionID, normalizedSurface string) (ResolvedEntityIdentity, error) {
 	// STRAIGHT_JOIN reads the few rows with this name first. Left to itself the
 	// optimizer starts from every identity of the session, which took five times
 	// as long per name on a session with thousands of identities.
-	rows, err := m.db.QueryContext(ctx, `
+	rows, err := m.identityReader(ctx).QueryContext(ctx, `
 		SELECT STRAIGHT_JOIN
 			surface.stable_entity_id,
 			surface.surface_kind,
@@ -602,6 +620,9 @@ func (m *mariadbStore) withActiveEntitySourceWrite(
 	if chatSessionID == "" || sourceRevision == "" {
 		return ErrSourceRevisionStale
 	}
+	if replay := identityReplayFrom(ctx); replay != nil && replay.tx != nil {
+		return replay.write(ctx, chatSessionID, sourceRevision, write)
+	}
 	tx, err := m.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -612,8 +633,24 @@ func (m *mariadbStore) withActiveEntitySourceWrite(
 			_ = tx.Rollback()
 		}
 	}()
+	if err := lockActiveEntitySource(ctx, tx, chatSessionID, sourceRevision); err != nil {
+		return err
+	}
+	if err := write(tx); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	committed = true
+	return nil
+}
+
+// lockActiveEntitySource keeps the source revision active until tx ends, or
+// reports that it is not.
+func lockActiveEntitySource(ctx context.Context, tx *sql.Tx, chatSessionID, sourceRevision string) error {
 	var lifecycle string
-	err = tx.QueryRowContext(ctx, `
+	err := tx.QueryRowContext(ctx, `
 		SELECT lifecycle_state
 		FROM memory_source_revisions
 		WHERE chat_session_id = ? AND source_revision = ?
@@ -628,13 +665,6 @@ func (m *mariadbStore) withActiveEntitySourceWrite(
 	if strings.TrimSpace(lifecycle) != "active" {
 		return ErrSourceRevisionStale
 	}
-	if err := write(tx); err != nil {
-		return err
-	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	committed = true
 	return nil
 }
 

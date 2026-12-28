@@ -149,7 +149,10 @@ func (s *Server) saveCriticExtractionArtifacts(ctx context.Context, sid string, 
 	}
 	languageContext := completeTurnLanguageContextFromExtraction(extraction)
 	extraction = applyLanguageMemoryWriteContract(extraction, languageContext)
-	identityProjection := s.buildEntityIdentityProjection(ctx, sid, turnIndex, extraction, content, now, &result)
+	var identityProjection *entityIdentityProjection
+	s.saveTurnIdentities(ctx, &result, func(ctx context.Context) {
+		identityProjection = s.buildEntityIdentityProjection(ctx, sid, turnIndex, extraction, content, now, &result)
+	})
 	if mergedExtraction, applied := applyConfirmedIdentityAliasCanonicalMerge(extraction); applied > 0 {
 		extraction = mergedExtraction
 		result.Warnings = append(result.Warnings, "confirmed_identity_alias_canonical_merge_applied")

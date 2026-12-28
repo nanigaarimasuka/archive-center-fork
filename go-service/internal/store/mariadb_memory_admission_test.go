@@ -532,8 +532,8 @@ func TestReplayRetiredEvidenceCancelsPendingUpsertBeforeDelete(t *testing.T) {
 	mock.ExpectBegin()
 	mock.ExpectQuery("SELECT id, evidence_text, tombstoned").
 		WithArgs("session", 3, 3).
-		WillReturnRows(sqlmock.NewRows([]string{"id", "evidence_text", "tombstoned"}).
-			AddRow(22, "Previously public evidence.", false))
+		WillReturnRows(sqlmock.NewRows(admissionEvidenceColumns).
+			AddRow(22, "Previously public evidence.", false, "", "", "", "", "", "", "", false))
 	mock.ExpectExec("UPDATE direct_evidence_records").
 		WithArgs(int64(22), "session").
 		WillReturnResult(sqlmock.NewResult(0, 1))

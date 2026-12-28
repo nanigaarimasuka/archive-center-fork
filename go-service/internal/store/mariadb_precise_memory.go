@@ -312,7 +312,7 @@ func savePreciseMemoryUnitTx(ctx context.Context, tx *sql.Tx, item *PreciseMemor
 	if id, idErr := res.LastInsertId(); idErr == nil && id > 0 {
 		item.ID = id
 	}
-	if err := savePreciseMemoryDependenciesTx(ctx, tx, item); err != nil {
+	if err := savePreciseMemoryDependenciesTx(ctx, tx, item, nil); err != nil {
 		return false, err
 	}
 	if _, err := enqueuePreciseMemoryVectorTx(ctx, tx, item); err != nil {
@@ -321,19 +321,10 @@ func savePreciseMemoryUnitTx(ctx context.Context, tx *sql.Tx, item *PreciseMemor
 	return true, nil
 }
 
-func savePreciseMemoryDependenciesTx(ctx context.Context, tx *sql.Tx, item *PreciseMemoryUnit) error {
-	derivationVersion := strings.TrimSpace(item.DerivationVersion)
-	if derivationVersion == "" {
-		derivationVersion = PreciseMemoryUnitContract
-	}
-	extractorVersion := strings.TrimSpace(item.ExtractorVersion)
-	if extractorVersion == "" {
-		extractorVersion = "complete_turn.configured_critic_extract"
-	}
-	indexVersion := strings.TrimSpace(item.IndexVersion)
-	if indexVersion == "" {
-		indexVersion = "not_materialized"
-	}
+// savePreciseMemoryDependenciesTx links the unit to its source and evidence.
+// saved holds the links the source already has, when the caller has read them.
+func savePreciseMemoryDependenciesTx(ctx context.Context, tx *sql.Tx, item *PreciseMemoryUnit, saved *savedUnitDependencies) error {
+	derivationVersion, extractorVersion, indexVersion := preciseMemoryDependencyVersions(item)
 	parents := []struct {
 		kind string
 		id   string
@@ -356,6 +347,9 @@ func savePreciseMemoryDependenciesTx(ctx context.Context, tx *sql.Tx, item *Prec
 		}{kind: "direct_evidence", id: strconv.FormatInt(evidenceID, 10)})
 	}
 	for _, parent := range parents {
+		if saved.has(item.UnitID, parent.kind, parent.id, derivationVersion, extractorVersion, indexVersion) {
+			continue
+		}
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO memory_derivation_dependencies (
 				contract_version, chat_session_id, source_revision,
@@ -389,6 +383,22 @@ func savePreciseMemoryDependenciesTx(ctx context.Context, tx *sql.Tx, item *Prec
 		}
 	}
 	return nil
+}
+
+func preciseMemoryDependencyVersions(item *PreciseMemoryUnit) (derivation, extractor, index string) {
+	derivation = strings.TrimSpace(item.DerivationVersion)
+	if derivation == "" {
+		derivation = PreciseMemoryUnitContract
+	}
+	extractor = strings.TrimSpace(item.ExtractorVersion)
+	if extractor == "" {
+		extractor = "complete_turn.configured_critic_extract"
+	}
+	index = strings.TrimSpace(item.IndexVersion)
+	if index == "" {
+		index = "not_materialized"
+	}
+	return derivation, extractor, index
 }
 
 func enqueuePreciseMemoryVectorTx(ctx context.Context, tx *sql.Tx, item *PreciseMemoryUnit) (bool, error) {

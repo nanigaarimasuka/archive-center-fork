@@ -314,6 +314,9 @@ func (s *Server) replayAdminCanonicalMemories(
 		defer stop()
 		embedder.prefetch(aheadCtx, candidates)
 	}
+	if replayer, ok := s.Store.(store.EntityIdentityReplayer); ok {
+		ctx = replayer.WithIdentityReplay(ctx)
+	}
 	for i, candidate := range candidates {
 		if embedder != nil {
 			embedder.save(i)

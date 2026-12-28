@@ -245,3 +245,19 @@ func replayMemoryText(ctx context.Context, source *store.MemorySourceRevision) s
 	extraction = appendNarrativeStateEvidenceExcerpts(extraction)
 	return strings.TrimSpace(buildPublicMemoryProjection(extraction, "", content).SearchText.Text)
 }
+
+// saveTurnIdentities runs save, which stores the names of one turn. In a
+// replay of many turns the store keeps or drops them together.
+func (s *Server) saveTurnIdentities(ctx context.Context, result *artifactSaveResult, save func(ctx context.Context)) {
+	replayer, ok := s.Store.(store.EntityIdentityReplayer)
+	if !ok {
+		save(ctx)
+		return
+	}
+	errorsBefore := result.Errors
+	// A failed write is in result already, a failed commit is not.
+	if err := replayer.SaveTurnIdentities(ctx, save); err != nil && result.Errors == errorsBefore {
+		result.Errors++
+		result.ErrorDetails = append(result.ErrorDetails, "SaveTurnIdentities: "+err.Error())
+	}
+}
