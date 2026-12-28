@@ -8,26 +8,6 @@ import (
 	"testing"
 )
 
-func legacySourceShapeSessionRouteAdapterUsesOfficialStableHostIdentityAndReadback(t *testing.T) {
-	src := readArchiveCenterJS(t)
-	for _, needle := range []string{
-		`typeof char.chaId === "string"`,
-		`identity.stableCharacterId = char.chaId.trim()`,
-		`identity.chatUniqueId = String(activeChat.id || "").trim()`,
-		`stable_character_id: String(observed.stableCharacterId`,
-		`host_chat_id: String(observed.hostChatId`,
-		`binding_acknowledged`,
-		`session_pin_readback_mismatch`,
-		`legacy_index_fallback`,
-		`branch_id_state: "not_exposed_by_risuai"`,
-		`message_swipe_id_state: Number.isInteger(message.swipeId) ? "observed" : "not_present"`,
-	} {
-		if !strings.Contains(src, needle) {
-			t.Errorf("session route adapter missing %q", needle)
-		}
-	}
-}
-
 func TestPluginStartupDoesNotRequireOpeningArchiveCenterAndHUDIsPrimed(t *testing.T) {
 	src := readArchiveCenterJS(t)
 	initSource := extractJSFunctionBlockForTest(t, src, "async function init()")
@@ -687,7 +667,6 @@ async function requestBackendSessionRoutingTurnResolution(){
 }
 async function savePinnedSessionId(){ pinCalls++; return pinResult; }
 let _sessionCache = {charIdx:null,chatIdx:null,sessionId:null,stableCharacterId:"",observedChatUniqueId:""};
-let _sessionWriteCanonicalCache = {cacheKey:"",sessionId:"",rawSessionId:"",reason:"",cachedAt:0};
 function updateRuntimeState(){}
 function warnLog(){}
 function isCidSessionId(){ return false; }
@@ -695,14 +674,13 @@ function buildCompatSessionReadPlan(){ throw new Error("legacy path must not run
 ` + ackFailureHelper + "\n" + resolver + `
 (async()=>{
   const pristineSessionCache = JSON.stringify(_sessionCache);
-  const pristineWriteCache = JSON.stringify(_sessionWriteCanonicalCache);
   let failed = false;
   try { await resolveCanonicalWriteSessionId("requested-session"); } catch (err) {
     failed = err && err.message === "session_route_binding_readback_unverified";
   }
   if (!failed) throw new Error("binding failure did not propagate");
   if (pinCalls !== 0) throw new Error("pin write ran after binding failure");
-  if (JSON.stringify(_sessionCache) !== pristineSessionCache || JSON.stringify(_sessionWriteCanonicalCache) !== pristineWriteCache) {
+  if (JSON.stringify(_sessionCache) !== pristineSessionCache) {
     throw new Error("binding failure mutated route cache");
   }
 
@@ -714,7 +692,7 @@ function buildCompatSessionReadPlan(){ throw new Error("legacy path must not run
   }
   if (!failed) throw new Error("pin readback failure did not propagate");
   if (pinCalls !== 1) throw new Error("unexpected pin call count: "+pinCalls);
-  if (JSON.stringify(_sessionCache) !== pristineSessionCache || JSON.stringify(_sessionWriteCanonicalCache) !== pristineWriteCache) {
+  if (JSON.stringify(_sessionCache) !== pristineSessionCache) {
     throw new Error("pin failure mutated route cache");
   }
 })().catch(err=>{ console.error(err); process.exitCode=1; });
@@ -765,48 +743,6 @@ function warnLog(){}
 	cmd := exec.Command(nodePath, "-e", script)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("durable pin readback fixture failed: %v\n%s", err, out)
-	}
-}
-
-func TestSessionRouteAcknowledgementFailureCannotReachTurnSavePayload(t *testing.T) {
-	nodePath := strings.TrimSpace(os.Getenv("ARCHIVE_CENTER_NODE_BINARY"))
-	if nodePath == "" {
-		var err error
-		nodePath, err = exec.LookPath("node")
-		if err != nil {
-			t.Skip("node is required for session route save-block fixture")
-		}
-	}
-	src := readArchiveCenterJS(t)
-	saveTurn := extractArchiveCenterJSAsyncFunction(t, src, "saveTurnToBackend")
-	script := `
-const settings = {enabled:true,dbEnabled:true};
-let bridgeCalls = 0;
-let queued = 0;
-async function resolveCanonicalWriteSessionId(){ throw new Error("session_route_binding_readback_unverified"); }
-async function getCurrentChatSessionId(){ throw new Error("must not run"); }
-function sanitizeForCritic(v){ return v; }
-function shouldSkipUserInputPersistence(){ return false; }
-async function bridgeFetchWithRetry(){ bridgeCalls++; return {status:"ok"}; }
-async function safeCall(fn){ return await fn(); }
-function enqueue(){ queued++; }
-function updateRuntimeState(){}
-function debugLog(){}
-function warnLog(){}
-function trackTurnIndex(){}
-` + saveTurn + `
-(async()=>{
-  let failed = false;
-  try { await saveTurnToBackend(4,"user","assistant","requested-session"); } catch (err) {
-    failed = err && err.message === "session_route_binding_readback_unverified";
-  }
-  if (!failed) throw new Error("unacknowledged route did not block save");
-  if (bridgeCalls !== 0 || queued !== 0) throw new Error("save payload or queue reached after route failure");
-})().catch(err=>{ console.error(err); process.exitCode=1; });
-`
-	cmd := exec.Command(nodePath, "-e", script)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("session route save-block fixture failed: %v\n%s", err, out)
 	}
 }
 

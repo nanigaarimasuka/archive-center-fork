@@ -144,7 +144,6 @@ console.log(JSON.stringify({ storylineText, worldRulesText, ok: true }));
 func TestArchiveCenterJSSameTurnOverlayDoesNotPersistSupervisorProposals(t *testing.T) {
 	src := readArchiveCenterJS(t)
 	required := []string{
-		"const predictedTurnIndex = peekNextTurnIndex(chatSessionId);",
 		"storylineResult = mergeStorylineOverlay(storylineBaseResult, storylineOverlay);",
 		"worldRulesResult = mergeWorldRuleOverlay(worldRulesBaseResult, worldRuleOverlay);",
 		"storylineSelectionRaw: supervisorResult && supervisorResult.storyline_selection",
@@ -550,8 +549,6 @@ func TestArchiveCenterJSRG1jRisuLifecycleOutputBoundaryMarkers(t *testing.T) {
 		`await R.addRisuReplacer("beforeRequest", onBeforeRequest);`,
 		`await R.addRisuReplacer("afterRequest", onAfterRequest);`,
 		"sanitizeForCritic(rawSeed)",
-		"sanitizeForCritic(safeUserContent)",
-		"sanitizeForCritic(String(assistantContent || \"\"))",
 	}
 	for _, needle := range required {
 		if !strings.Contains(src, needle) {
@@ -773,7 +770,6 @@ func TestArchiveCenterJSSeq07PersistentGuidanceMaintenanceMarkers(t *testing.T) 
 	required := []string{
 		"async function fetchNarrativeControl(chatSessionId)",
 		`bridgeFetch("/narrative-control/" + encodeURIComponent(sessionId)`,
-		"function buildPersistentGuidanceSuffix(ncResult)",
 		"function buildPersistentGuidanceHintsCompact(ncResult, suppressedForbidden)",
 		"function resolveAutoAdvanceTrigger(continuityInfo)",
 		"function buildAutoAdvanceHint(ncResult, trigger)",
@@ -892,8 +888,6 @@ func TestArchiveCenterJSModelSourceOwnershipComesFromGo(t *testing.T) {
 func TestArchiveCenterJSPersistenceRequestsDoNotBlindRetry(t *testing.T) {
 	src := readArchiveCenterJS(t)
 	for _, marker := range []string{
-		`bridgeFetchWithRetry("/turns", { method: "POST", body }, 1)`,
-		`bridgeFetchWithRetry("/turns/complete", { method: "POST", body }, 1)`,
 		`bridgeFetchWithRetry("/complete-turn", { method: "POST", body, timeoutMs: 0 }, 1)`,
 		`/complete-turn/request-status?idempotency_key=`,
 		`idempotency_key: idempotencyKey`,
@@ -931,7 +925,6 @@ func TestBackendOwnedLongOperationsDoNotUsePluginRequestTimeout(t *testing.T) {
 		{`queuePendingCompleteTurnPayload`, `result = await bridgeFetchWithRetry(`},
 		{`tryCompleteTurn`, `/complete-turn`},
 		{`resetArchiveDatabaseFromDebugUI`, `/admin/database-reset`},
-		{`exportSession`, `/export`},
 		{`runEpisodeBackfillOnlyForSession`, `/admin/rescan`},
 		{`runDerivedArtifactBackfillOnlyForSession`, `/admin/rescan`},
 		{`explorerRepairChatLogs`, `/turns/repair-replay`},

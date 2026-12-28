@@ -64,29 +64,6 @@ func TestArchiveCenterJSSeq12P211OR1eModuleTransportMarkers(t *testing.T) {
 	}
 }
 
-func TestArchiveCenterJSSeq12P218OR1fTurnDeletionDetectionMarkers(t *testing.T) {
-	src := readArchiveCenterJS(t)
-	required := []string{
-		`function getRollbackDetectionPolicyOr1f()`,
-		`policyVersion: "or1f.v1"`,
-		`detectionSources: [`,
-		`"history_diff_common_prefix_suffix"`,
-		`"persisted_turn_ledger"`,
-		`"tail_hash_guard"`,
-		`"tail_delete"`,
-		`"assistant_deleted_before_next_user_turn"`,
-		`"historical_contiguous_delete"`,
-		`duplicateGuard: "session_history_diff_signature"`,
-		`function buildRollbackTurnLedgerOr1f`,
-		`function resolveRollbackTurnAnchorOr1f`,
-	}
-	for _, needle := range required {
-		if !strings.Contains(src, needle) {
-			t.Fatalf("Archive Center.js missing SEQ-12-P218 OR-1f turn deletion detection marker %q", needle)
-		}
-	}
-}
-
 func TestArchiveCenterJSSeq12P223OR1gHistoricalDeletionInvalidationMarkers(t *testing.T) {
 	src := readArchiveCenterJS(t)
 	required := []string{
@@ -189,7 +166,6 @@ func TestArchiveCenterJSSeq12P242OR1jStaleProposalServingMarkers(t *testing.T) {
 		`runtimeEnforcement: "after_request_pending_salvage_guard"`,
 		`staleServingAction: "drop_stale_pending_before_prompt_and_persistence"`,
 		`function assessOrchestrationStaleProposalServingOr1j`,
-		`function selectAfterRequestOrchestrationResultOr1j`,
 		`function applyOrchestrationStaleProposalTraceOr1j`,
 	}
 	for _, needle := range required {

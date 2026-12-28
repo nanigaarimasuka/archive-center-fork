@@ -20,7 +20,7 @@ func TestArchiveCenterJSSeq13P56MemOrchNullReturnHardeningMarkers(t *testing.T) 
 		`resolveOrchestrationFallbackRouteOr1b("intentional_skip")`,
 		`status: "skipped"`,
 		`code: skipFallbackRoute.route`,
-		`return applyProtectionOnlyInjection(payload, userInput)`,
+		`return applyProtectionOnlyInjection(payload)`,
 		`supportedRoutes: ["blocked_empty_result", "cached_result", "skip_protection_only", "direct_result"]`,
 	}
 	for _, needle := range required {

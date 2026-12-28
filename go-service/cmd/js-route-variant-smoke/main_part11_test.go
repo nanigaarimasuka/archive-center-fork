@@ -1047,7 +1047,6 @@ const _lastBridgeFailureByPath = new Map();
 const _turnWorkflowHUDHostWarningsByRequestId = new Map();
 const TURN_WORKFLOW_HUD_WARNING_ITEM_STYLE = "warning-item";
 const TURN_WORKFLOW_HUD_WARNING_LIST_STYLE = "warning-list";
-const TURN_WORKFLOW_HUD_WARNING_DETAIL_STYLE = "warning-detail";
 const _turnWorkflowHUDUnloaded = false;
 let _turnWorkflowHUDActiveRequestId = "request-timeout";
 function t(key) { return key === "turn_hud.transport.http_error" ? "Backend HTTP error" : key === "turn_hud.warning.generic" ? "Attention needed" : key; }
@@ -2947,146 +2946,6 @@ if (ledger.turnIndexSource !== "assistant_sequence_observation_only" || ledger.t
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("rollback ledger drift fixture failed: %v\n%s", err, out)
-	}
-}
-
-func TestPersistedLedgerFallbackDoesNotRollbackWhenOnlyMiddleUserInputDisappears(t *testing.T) {
-	nodePath := strings.TrimSpace(os.Getenv("ARCHIVE_CENTER_NODE_BINARY"))
-	if nodePath == "" {
-		var err error
-		nodePath, err = exec.LookPath("node")
-		if err != nil {
-			t.Skip("node is required for persisted ledger user-delete fixture")
-		}
-	}
-	src := readArchiveCenterJS(t)
-	functionBody := extractArchiveCenterJSFunction(t, src, "buildRollbackFromPersistedLedgerFallbackOr1f")
-	script := functionBody + `
-const ledgerEntries = [
-  {role:"user",turnIndex:1,fingerprint:"user:u1"},
-  {role:"assistant",turnIndex:1,fingerprint:"assistant:a1"},
-  {role:"user",turnIndex:2,fingerprint:"user:u2"},
-  {role:"assistant",turnIndex:2,fingerprint:"assistant:a2"},
-  {role:"user",turnIndex:3,fingerprint:"user:u3"},
-  {role:"assistant",turnIndex:3,fingerprint:"assistant:a3"},
-];
-function loadRollbackTurnLedgerOr1f() { return {trackedTurnIndex:3,entries:ledgerEntries}; }
-function compactSnapshotMessages(messages) { return Array.isArray(messages) ? messages : []; }
-function computeLedgerCurrentPrefixLengthOr1f() { return 2; }
-function resolveRollbackTurnAnchorOr1f() { return 2; }
-function computeTailHash() { return "current"; }
-function buildRollbackDuplicateSignatureOr1f() { return "signature"; }
-function computeTailHashFromSnapshotMessages(messages) {
-  const item = messages[0] || {};
-  return String(item.role || "") + ":" + String(item.content || "");
-}
-function debugLog() {}
-const current = [
-  {role:"user",content:"u1"},
-  {role:"assistant",content:"a1"},
-  {role:"assistant",content:"a2"},
-  {role:"user",content:"u3"},
-  {role:"assistant",content:"a3"},
-];
-const result = buildRollbackFromPersistedLedgerFallbackOr1f("s", current);
-if (result !== null) {
-  throw new Error("user-only middle deletion became rollback: " + JSON.stringify(result));
-}
-`
-	cmd := exec.Command(nodePath, "-")
-	cmd.Stdin = strings.NewReader(script)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("persisted ledger user-delete fixture failed: %v\n%s", err, out)
-	}
-}
-
-func TestCopiedSessionFinalOutputRecoveryUsesCurrentChatIndex(t *testing.T) {
-	nodePath := strings.TrimSpace(os.Getenv("ARCHIVE_CENTER_NODE_BINARY"))
-	if nodePath == "" {
-		var err error
-		nodePath, err = exec.LookPath("node")
-		if err != nil {
-			t.Skip("node is required for Archive Center copied-session recovery runtime fixture")
-		}
-	}
-	src := readArchiveCenterJS(t)
-	fn := (archiveTranslationOriginalReadJS(t, src) + extractArchiveCenterJSAsyncFunction(t, src, "recoverAssistantContentFromActiveChat"))
-	script := fn + `
-async function resolveCurrentActiveChatObject() { return {chat: {message: []}, source: "R.getChatFromIndex"}; }
-function extractActiveChatComparableMessages() {
-  return [{role: "user", content: "new copied-session input"}, {role: "assistant", content: "final copied-session output"}];
-}
-function normalizeMainTurnCompareText(value) { return String(value || "").trim(); }
-function mainTurnTextMatchesOriginal(left, right) { return String(left || "").trim() === String(right || "").trim(); }
-function buildCompletedTurnPairsFromActiveChatMessages() {
-  return [{userContent: "new copied-session input", assistantContent: "final copied-session output"}];
-}
-function normalizeAssistantPersistenceCandidate(value) { return String(value || "").trim(); }
-function isAssistantPrefillSeedText() { return false; }
-function debugLog() {}
-(async function() {
-  const recovered = await recoverAssistantContentFromActiveChat("char_1_cid_target", null, "new copied-session input");
-  if (recovered !== "final copied-session output") {
-    throw new Error("recovered=" + JSON.stringify(recovered));
-  }
-})().catch(function(err) { console.error(err && err.stack || err); process.exit(1); });
-`
-	cmd := exec.Command(nodePath, "-e", script)
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("copied-session final output recovery fixture failed: %v\n%s", err, output)
-	}
-}
-
-func TestHistoryTrimGuardRequiresObservedSlashCommand(t *testing.T) {
-	nodePath := strings.TrimSpace(os.Getenv("ARCHIVE_CENTER_NODE_BINARY"))
-	if nodePath == "" {
-		var err error
-		nodePath, err = exec.LookPath("node")
-		if err != nil {
-			t.Skip("node is required for Archive Center history trim runtime fixture")
-		}
-	}
-	src := readArchiveCenterJS(t)
-	functions := []string{
-		extractArchiveCenterJSFunction(t, src, "recordRisuHistoryTrimGuard"),
-		extractArchiveCenterJSFunction(t, src, "getRecentRisuHistoryTrimGuard"),
-		extractArchiveCenterJSFunction(t, src, "buildSnapshotHistoryTrimGuardOr1f"),
-	}
-	script := strings.Join(functions, "\n\n") + `
-const _rollbackHistoryTrimGuardBySession = new Map();
-const ROLLBACK_HISTORY_TRIM_GUARD_MS = 5 * 60 * 1000;
-function compactSnapshotMessages(messages) { return Array.isArray(messages) ? messages : []; }
-function computeTailHash() { return "fixture-tail"; }
-function assertTrue(value, label) { if (!value) throw new Error(label); }
-
-recordRisuHistoryTrimGuard("s", "active_chat_suffix_window_trim", {});
-assertTrue(getRecentRisuHistoryTrimGuard("s") === null, "inferred trim must not become command intent");
-const withoutCommand = buildSnapshotHistoryTrimGuardOr1f(
-  "s",
-  {messagesPreview:[{role:"user",content:"old"},{role:"assistant",content:"kept"}], turnIndex:1, tailHash:"old"},
-  [{role:"assistant",content:"kept"}],
-  {commonPrefixLen:0, commonSuffixLen:1, removedMsgCount:1, insertedMsgCount:0},
-  {previousAssistantCount:1, currentAssistantCount:1}
-);
-assertTrue(withoutCommand === null, "ordinary deletion must not be protected as slash trim");
-
-recordRisuHistoryTrimGuard("s", "risu_slash_command", {commandPreview:"/cut"});
-assertTrue(getRecentRisuHistoryTrimGuard("s") !== null, "observed slash command must enable trim protection");
-const withCommand = buildSnapshotHistoryTrimGuardOr1f(
-  "s",
-  {messagesPreview:[{role:"user",content:"old"},{role:"assistant",content:"kept"}], turnIndex:1, tailHash:"old"},
-  [{role:"assistant",content:"kept"}],
-  {commonPrefixLen:0, commonSuffixLen:1, removedMsgCount:1, insertedMsgCount:0},
-  {previousAssistantCount:1, currentAssistantCount:1}
-);
-assertTrue(!!withCommand && withCommand.explicitCommandObserved === true, "slash trim protection missing");
-`
-	cmd := exec.Command(nodePath, "-")
-	cmd.Stdin = strings.NewReader(script)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("Archive Center history trim runtime fixture failed: %v\n%s", err, out)
 	}
 }
 
@@ -6213,49 +6072,6 @@ const decision = {
 	}
 }
 
-func TestRollbackReadsCanonicalRisuChatAfterDeletion(t *testing.T) {
-	nodePath := strings.TrimSpace(os.Getenv("ARCHIVE_CENTER_NODE_BINARY"))
-	if nodePath == "" {
-		var err error
-		nodePath, err = exec.LookPath("node")
-		if err != nil {
-			t.Skip("node is required for canonical rollback chat fixture")
-		}
-	}
-	src := readArchiveCenterJS(t)
-	script := extractArchiveCenterJSFunction(t, src, "captureSessionHostContextFromCache") + "\n" +
-		extractArchiveCenterJSFunction(t, src, "activeChatMatchesCapturedSession") + "\n" +
-		extractArchiveCenterJSAsyncFunction(t, src, "resolveCurrentActiveChatObject") + "\n" +
-		extractArchiveCenterJSAsyncFunction(t, src, "getCurrentActiveChatRollbackMessages") + `
-let _sessionCache = null;
-const R = {
-  getCurrentCharacterIndex: async () => 4,
-  getCurrentChatIndex: async () => 2,
-  getChatFromIndex: async () => ({message:[]}),
-};
-function parseSessionDisplayIdentity() { return null; }
-function extractActiveChatRollbackMessages(chat) {
-  return (chat && Array.isArray(chat.message) ? chat.message : []).map(item => ({role:item.role,content:item.data}));
-}
-function debugLog() {}
-(async function() {
-  const messages = await getCurrentActiveChatRollbackMessages();
-  if (!Array.isArray(messages) || messages.length !== 0) {
-    throw new Error("rollback used stale character cache instead of canonical empty chat: " + JSON.stringify(messages));
-  }
-})().catch(function(err) {
-  console.error(err && err.stack || err);
-  process.exit(1);
-});
-`
-	cmd := exec.Command(nodePath, "-")
-	cmd.Stdin = strings.NewReader(script)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("canonical rollback chat JS runtime fixture failed: %v\n%s", err, out)
-	}
-}
-
 func TestCurrentChatIndexFailureFallsBackOnlyToIdentityMatchedCurrentCharacter(t *testing.T) {
 	nodePath := strings.TrimSpace(os.Getenv("ARCHIVE_CENTER_NODE_BINARY"))
 	if nodePath == "" {
@@ -6311,79 +6127,6 @@ function debugLog() {}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("current chat index fallback JS runtime fixture failed: %v\n%s", err, out)
-	}
-}
-
-func TestNormalSessionFinalOutputRecoverySurvivesCurrentChatIndexReadFailure(t *testing.T) {
-	nodePath := strings.TrimSpace(os.Getenv("ARCHIVE_CENTER_NODE_BINARY"))
-	if nodePath == "" {
-		var err error
-		nodePath, err = exec.LookPath("node")
-		if err != nil {
-			t.Skip("node is required for normal-session final-output recovery fixture")
-		}
-	}
-	src := readArchiveCenterJS(t)
-	script := extractArchiveCenterJSFunction(t, src, "resolveIdentityVerifiedCurrentCharacterChat") + "\n" +
-		extractArchiveCenterJSFunction(t, src, "parseSessionDisplayIdentity") + "\n" +
-		extractArchiveCenterJSFunction(t, src, "captureSessionHostContextFromCache") + "\n" +
-		extractArchiveCenterJSFunction(t, src, "activeChatMatchesCapturedSession") + "\n" +
-		extractArchiveCenterJSAsyncFunction(t, src, "resolveCurrentActiveChatObject") + "\n" +
-		(archiveTranslationOriginalReadJS(t, src) + extractArchiveCenterJSAsyncFunction(t, src, "recoverAssistantContentFromActiveChat")) + `
-let _sessionCache = null;
-const R = {
-  getCurrentCharacterIndex: async () => 4,
-  getCurrentChatIndex: async () => 2,
-  getChatFromIndex: async () => { throw new Error("transient index read failure"); },
-  getCharacter: async () => ({
-    chatPage: 2,
-    chats: [{}, {}, {
-      id: "target",
-      message: [
-        {role: "user", data: "normal user input"},
-        {role: "assistant", data: "normal final assistant output"},
-      ],
-    }],
-  }),
-};
-function extractActiveChatComparableMessages(chat) {
-  return (chat && Array.isArray(chat.message) ? chat.message : []).map(function(item, index) {
-    return {role: item.role, content: item.data, risuMessageIndex: index};
-  });
-}
-function buildCompletedTurnPairsFromActiveChatMessages(messages) {
-  return [{
-    userContent: messages[0].content,
-    assistantContent: messages[1].content,
-  }];
-}
-function normalizeMainTurnCompareText(value) { return String(value || "").trim(); }
-function mainTurnTextMatchesOriginal(left, right) { return normalizeMainTurnCompareText(left) === normalizeMainTurnCompareText(right); }
-function normalizeAssistantPersistenceCandidate(value) { return String(value || "").trim(); }
-function isAssistantPrefillSeedText() { return false; }
-function getSessionSnapshot() { return null; }
-function getLastNonEmptyAssistantComparableContent() { return ""; }
-function isSameAssistantComparableText(left, right) { return left === right; }
-function debugLog() {}
-(async function() {
-  const recovered = await recoverAssistantContentFromActiveChat(
-    "char_4_cid_target",
-    null,
-    "normal user input"
-  );
-  if (recovered !== "normal final assistant output") {
-    throw new Error("normal-session final output was not recovered: " + JSON.stringify(recovered));
-  }
-})().catch(function(err) {
-  console.error(err && err.stack || err);
-  process.exit(1);
-});
-`
-	cmd := exec.Command(nodePath, "-")
-	cmd.Stdin = strings.NewReader(script)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("normal-session final-output recovery fixture failed: %v\n%s", err, out)
 	}
 }
 
@@ -6569,10 +6312,6 @@ func TestRollbackHostSignalReconciliationIsSessionScopedRuntime(t *testing.T) {
 		extractArchiveCenterJSFunction(t, src, "extractActiveChatRollbackMessages"),
 		extractArchiveCenterJSFunction(t, src, "extractAssistantSnapshotMessages"),
 		extractArchiveCenterJSFunction(t, src, "computeTailHashFromSnapshotMessages"),
-		extractArchiveCenterJSFunction(t, src, "areSnapshotMessagesEqual"),
-		extractArchiveCenterJSFunction(t, src, "computeCommonSnapshotPrefixLength"),
-		extractArchiveCenterJSFunction(t, src, "computeCommonSnapshotSuffixLength"),
-		extractArchiveCenterJSFunction(t, src, "buildAssistantOutputDeletionStateOr1f"),
 		(archiveTranslationOriginalReadJS(t, src) + extractArchiveCenterJSAsyncFunction(t, src, "askActiveChatTailDeletionDecision") + "\n" + extractArchiveCenterJSAsyncFunction(t, src, "reconcileActiveChatTailDeletionWithBackend")),
 		extractArchiveCenterJSFunction(t, src, "buildRollbackPendingInputObservation"),
 		extractArchiveCenterJSAsyncFunction(t, src, "reconcileRollbackFromHostSignal"),

@@ -5546,7 +5546,6 @@
     status: "",
     error: "",
   };
-  let _setActiveSettingsTabForTimeline = null;
   const _timelineState = {
     sessionId: "",
     selectedSessionId: "",
@@ -5720,7 +5719,6 @@
   const ROLLBACK_TURN_LEDGER_KEY = `${PLUGIN_ID}_rollbackTurnLedger`;
   const _rollbackHostSignalReconcilePromiseBySession = new Map();
   const _rollbackTailReconcileInFlightBySession = new Set();
-  const _rollbackHistoryTrimGuardBySession = new Map();
   let _activeChatBackfillLedger = null;
   let _activeChatBackfillLedgerLoadPromise = null;
   const _activeChatBackfillInFlight = new Set();
@@ -6166,14 +6164,6 @@
       // check; beforeRequest runs the full one.
       const sessionId = await getCurrentChatSessionIdForView();
       cacheRawInputForSession(sessionId, rawInput);
-      if (isRisuHistoryTrimCommandText(rawInput)) {
-        recordRisuHistoryTrimGuard(sessionId, "risu_slash_command", {
-          commandPreview: String(rawInput || "").trim().slice(0, 40),
-          action: "preserve_archive_db",
-        });
-      } else {
-        _rollbackHistoryTrimGuardBySession.delete(String(sessionId || "").trim() || "default");
-      }
     } catch (err) {
       warnLog("onInputHook failed:", err.message);
     }
@@ -6831,101 +6821,6 @@
         guidance_token: cacheSnapshot.guidance_token,
       },
       snapshot: cacheSnapshot,
-    };
-  }
-
-  function assessOrchestrationCacheReuseOr1d(sessionId, pendingCtx) {
-    const policy = getOrchestrationCachePolicyOr1d();
-    const normalizedSessionId = String(sessionId || "").trim() || "default";
-    const currentInvalidation = {
-      rollback_token: Number(_rollbackInvalidationBySession.get(normalizedSessionId) || 0),
-      guidance_token: Number(_guidanceInvalidationBySession.get(normalizedSessionId) || 0),
-    };
-
-    if (!pendingCtx || pendingCtx.status !== "ready" || !pendingCtx.orchResult) {
-      return {
-        policyVersion: policy.policyVersion,
-        reusable: false,
-        route: "direct_result",
-        reason: "missing_ready_cache",
-        cacheKey: "",
-        currentInvalidation,
-      };
-    }
-
-    const descriptor = pendingCtx.cacheDescriptor;
-    if (!descriptor || typeof descriptor !== "object") {
-      return {
-        policyVersion: policy.policyVersion,
-        reusable: false,
-        route: "direct_result",
-        reason: "missing_cache_descriptor",
-        cacheKey: "",
-        currentInvalidation,
-      };
-    }
-
-    if (String(descriptor.sessionId || "") !== normalizedSessionId) {
-      return {
-        policyVersion: policy.policyVersion,
-        reusable: false,
-        route: "direct_result",
-        reason: "session_scope_mismatch",
-        cacheKey: String(descriptor.cacheKey || ""),
-        currentInvalidation,
-      };
-    }
-
-    const expectedDescriptor = buildOrchestrationCacheDescriptorOr1d(normalizedSessionId, {
-      policyVersion: descriptor.dirtyPolicyVersion || policy.cacheKeySourcePolicyVersion,
-      stableReuseEligible: descriptor.stableReuseEligible,
-      preferredStableReuseRoute: descriptor.preferredStableReuseRoute || "direct_result",
-      nextSnapshot: Object.assign({}, descriptor.snapshot || {}),
-    }, {
-      requestId: descriptor.requestId || "",
-    });
-
-    if (expectedDescriptor.cacheKey !== String(descriptor.cacheKey || "")) {
-      return {
-        policyVersion: policy.policyVersion,
-        reusable: false,
-        route: "direct_result",
-        reason: "cache_key_mismatch",
-        cacheKey: String(descriptor.cacheKey || ""),
-        expectedCacheKey: expectedDescriptor.cacheKey,
-        currentInvalidation,
-      };
-    }
-
-    if (Number(descriptor.invalidation && descriptor.invalidation.rollback_token || 0) !== currentInvalidation.rollback_token) {
-      return {
-        policyVersion: policy.policyVersion,
-        reusable: false,
-        route: "direct_result",
-        reason: "rollback_invalidation_drift",
-        cacheKey: String(descriptor.cacheKey || ""),
-        currentInvalidation,
-      };
-    }
-
-    if (Number(descriptor.invalidation && descriptor.invalidation.guidance_token || 0) !== currentInvalidation.guidance_token) {
-      return {
-        policyVersion: policy.policyVersion,
-        reusable: false,
-        route: "direct_result",
-        reason: "guidance_invalidation_drift",
-        cacheKey: String(descriptor.cacheKey || ""),
-        currentInvalidation,
-      };
-    }
-
-    return {
-      policyVersion: policy.policyVersion,
-      reusable: true,
-      route: policy.reuseRoute,
-      reason: "cache_key_match",
-      cacheKey: String(descriptor.cacheKey || ""),
-      currentInvalidation,
     };
   }
 
@@ -7638,15 +7533,6 @@
       };
     } catch (err) {
       warnLog("applyOrchestrationFallbackTraceOr1b failed:", err && err.message);
-    }
-  }
-
-  function notifyInputBlockedByLlmGate(blockInfo) {
-    try {
-      var info = blockInfo || {};
-      debugLog("[LLM_GATE_WARN suppressed]", info.code || "llm_gate_failed", "-", info.model || "LLM", "-", info.reason || "unknown");
-    } catch (err) {
-      warnLog("notifyInputBlockedByLlmGate failed:", err && err.message);
     }
   }
 
@@ -8542,16 +8428,6 @@
     };
   }
 
-  async function getCurrentActiveChatRollbackMessages(sessionId, hostContext = null) {
-    try {
-      const resolved = await resolveCurrentActiveChatObject(sessionId || "", hostContext);
-      return resolved.chat ? extractActiveChatRollbackMessages(resolved.chat) : [];
-    } catch (err) {
-      debugLog("getCurrentActiveChatRollbackMessages failed:", err && err.message);
-      return [];
-    }
-  }
-
   async function getCurrentActiveChatComparableMessages(sessionId, hostContext = null) {
     try {
       const resolved = await resolveCurrentActiveChatObject(sessionId || "", hostContext);
@@ -9012,51 +8888,6 @@
       reason,
       createdAt: Date.now(),
     });
-  }
-
-  function isSessionRoutingResumeAnchorReason(reason) {
-    const value = String(reason || "").trim();
-    return value === "timeline_copy" || value === "timeline_migrate" || value === "timeline_attach";
-  }
-
-  function resolveSessionRoutingResumeAnchorState(sessionId) {
-    try {
-      const sid = normalizeSessionId(sessionId);
-      if (!sid) return { active: false, reason: "missing_session" };
-      const baseline = getSessionRoutingTurnBaseline(sid);
-      if (!baseline) return { active: false, reason: "no_routing_baseline" };
-      const baselineReason = String(baseline.reason || "");
-      if (!isSessionRoutingResumeAnchorReason(baselineReason)) {
-        return { active: false, reason: "baseline_not_resume_route", baseline };
-      }
-      const backendBase = Math.max(0, Math.floor(Number(baseline.backendTurnAtRoute || 0)));
-      if (backendBase <= 0) return { active: false, reason: "baseline_without_backend_turn", baseline };
-      const nextTurn = Math.max(0, Math.floor(Number(peekNextTurnIndex(sid) || 0)));
-      const postRouteTurn = nextTurn > backendBase ? nextTurn - backendBase : 0;
-      if (postRouteTurn < 1) {
-        return {
-          active: false,
-          reason: "outside_resume_window",
-          baseline,
-          backendTurnAtRoute: backendBase,
-          nextTurn,
-          postRouteTurn,
-          maxPostRouteTurns: null,
-        };
-      }
-      return {
-        active: true,
-        baseline,
-        routeReason: baselineReason,
-        backendTurnAtRoute: backendBase,
-        nextTurn,
-        postRouteTurn,
-        maxPostRouteTurns: null,
-      };
-    } catch (err) {
-      debugLog("resolveSessionRoutingResumeAnchorState failed:", err && err.message);
-      return { active: false, reason: "error" };
-    }
   }
 
 
@@ -11128,8 +10959,6 @@
     }
   }
 
-  let _sessionReadCompatCache = { cacheKey: "", plan: null, cachedAt: 0 };
-  let _sessionWriteCanonicalCache = { cacheKey: "", sessionId: "", rawSessionId: "", reason: "", cachedAt: 0 };
 
   // HS-1i/HS-1j: session mapping audit gate + guarded apply
   // 정책: 무검증 bulk migration은 금지한다.
@@ -11186,7 +11015,7 @@
     }
   }
 
-  function saveSessionMigrationAudit(force) {
+  function saveSessionMigrationAudit() {
     try {
       const now = Date.now();
       _sessionMigrationAudit.lastSavedAt = now;
@@ -11403,7 +11232,7 @@
     _sessionMigrationAudit.byPrimary[primary] = entry;
 
     pruneSessionMigrationAudit();
-    saveSessionMigrationAudit(false);
+    saveSessionMigrationAudit();
 
     updateRuntimeState("lastSessionMigrationAudit", assessment.status, {
       detail: primary + " -> " + (assessment.topAliasSessionId || "none") +
@@ -11466,7 +11295,7 @@
     }
   }
 
-  function saveSessionMigrationApplyState(force) {
+  function saveSessionMigrationApplyState() {
     try {
       const now = Date.now();
       _sessionMigrationApply.lastSavedAt = now;
@@ -11510,7 +11339,7 @@
       sourceRowsRemaining: Number(meta && meta.source_rows_remaining || 0),
     };
     pruneSessionMigrationApplyState();
-    saveSessionMigrationApplyState(false);
+    saveSessionMigrationApplyState();
   }
 
   function shouldApplySessionMigration(gate, primarySessionId) {
@@ -11625,9 +11454,6 @@
         markSessionMigrationApplied(decision.primarySessionId, decision.sourceSessionId, result);
       }
 
-      // 이관 직후 plan 캐시를 비워 다음 조회에서 최신 alias 구성을 재해석한다.
-      _sessionReadCompatCache = { cacheKey: "", plan: null, cachedAt: 0 };
-
       updateRuntimeState("lastSessionMigrationApply", applyStatus, {
         detail: decision.sourceSessionId + " -> " + decision.primarySessionId +
           " | moved:" + movedRows + " | remain:" + sourceRowsRemaining,
@@ -11738,8 +11564,6 @@
     if (R && typeof R.getCurrentCharacterIndex === "function") {
       try { charIdx = await R.getCurrentCharacterIndex(); } catch { charIdx = null; }
     }
-    const baseKey = [primarySessionId || SESSION_FALLBACK, charIdx == null ? "x" : String(charIdx), chatIdx == null ? "x" : String(chatIdx)].join("|");
-    const now = Date.now();
 
     let activeChatIdentity = { chatUniqueId: "", messageCount: 0, isFreshChat: false };
     let chatUniqueId = null;
@@ -11758,11 +11582,6 @@
       allowStructuralAlias: !treatAsFreshCidSession && !primaryIsActiveCid,
       allowLooseFallback: false,
     });
-    _sessionReadCompatCache = {
-      cacheKey: baseKey + "|" + String(chatUniqueId || "x"),
-      plan,
-      cachedAt: now,
-    };
     return plan;
   }
 
@@ -11914,7 +11733,7 @@
     return candidates;
   }
 
-  async function resolveCanonicalWriteSessionId(rawSessionId, options = {}) {
+  async function resolveCanonicalWriteSessionId(rawSessionId) {
     const primary = normalizeSessionId(rawSessionId) || SESSION_FALLBACK;
     if (!settings.enabled || !settings.dbEnabled || primary === SESSION_FALLBACK) return primary;
 
@@ -11932,14 +11751,6 @@
         : { stableCharacterId: "", stableCharacterIdState: "unobserved", chatUniqueId: "", messageCount: 0, isFreshChat: false };
       const chatUniqueId = activeChatIdentity.chatUniqueId || "";
       const stableCharacterId = activeChatIdentity.stableCharacterId || "";
-      const cacheKey = [
-        primary,
-        stableCharacterId || "x",
-        charIdx == null ? "x" : String(charIdx),
-        chatIdx == null ? "x" : String(chatIdx),
-        chatUniqueId || "x",
-      ].join("|");
-      const now = Date.now();
       if (stableCharacterId && chatUniqueId) {
         const durableResolution = await requestBackendSessionRoutingTurnResolution(primary, "identity", {
           stableCharacterId,
@@ -11963,13 +11774,6 @@
           stableCharacterId,
           observedChatUniqueId: chatUniqueId,
         };
-        _sessionWriteCanonicalCache = {
-          cacheKey,
-          sessionId: durableTarget,
-          rawSessionId: primary,
-          reason: durableResolution.identityResolution || "durable_binding",
-          cachedAt: now,
-        };
         return durableTarget;
       }
       const activeCidSessionId = (charIdx != null && chatUniqueId)
@@ -11977,13 +11781,6 @@
         : "";
       const primaryMatchesActiveCid = !!(activeCidSessionId && primary === activeCidSessionId);
       if (primaryMatchesActiveCid) {
-        _sessionWriteCanonicalCache = {
-          cacheKey,
-          sessionId: primary,
-          rawSessionId: primary,
-          reason: "active_cid_session_kept",
-          cachedAt: now,
-        };
         updateRuntimeState("sessionWriteRouting", "ok", {
           detail: "active cid session kept",
           rawSessionId: primary,
@@ -12005,7 +11802,6 @@
       );
       const sessions = result && Array.isArray(result.sessions) ? result.sessions : [];
       if (sessions.length === 0) {
-        _sessionWriteCanonicalCache = { cacheKey, sessionId: primary, rawSessionId: primary, reason: "no_session_rows", cachedAt: now };
         return primary;
       }
 
@@ -12082,7 +11878,6 @@
         });
       }
 
-      _sessionWriteCanonicalCache = { cacheKey, sessionId: target, rawSessionId: primary, reason, cachedAt: now };
       return target;
     } catch (err) {
       warnLog("resolveCanonicalWriteSessionId failed:", err.message);
@@ -12884,11 +12679,6 @@
     return getPluginMainTimeoutSettingMs();
   }
 
-  function getSupervisorTimeoutMs(value) {
-    const source = value !== undefined ? value : (settings && settings.pluginMainTimeoutMs);
-    return getPluginMainTimeoutSettingMs(source);
-  }
-
   function getCriticTimeoutMs(value) {
     const source = value !== undefined ? value : (settings && settings.subLlmTimeoutMs);
     return getSubLlmTimeoutSettingMs(source);
@@ -12933,14 +12723,6 @@
   function getSubLlmReasoningBudgetTokensSetting(value) {
     const source = value !== undefined ? value : (settings && settings.subLlmReasoningBudgetTokens);
     return normalizeReasoningBudgetTokens(source, DEFAULT_SETTINGS.subLlmReasoningBudgetTokens);
-  }
-
-  function getOrchestrationTimeoutMs() {
-    return Math.max(
-      getRequestTimeoutSettingMs(),
-      getSupervisorTimeoutMs(),
-      getPluginMainTimeoutSettingMs(),
-    );
   }
 
 
@@ -15792,7 +15574,6 @@
   const TURN_WORKFLOW_HUD_STAGE_REASON_STYLE = "margin-top:3px;font-size:9px;line-height:1.35;color:#929BAB;overflow-wrap:anywhere";
   const TURN_WORKFLOW_HUD_WARNING_LIST_STYLE = "margin-top:5px;border:1px solid rgba(138,85,247,.28);border-radius:7px;background:rgba(138,85,247,.08);padding:4px";
   const TURN_WORKFLOW_HUD_WARNING_ITEM_STYLE = "font-size:7px;line-height:1.25;color:#B9A4F7;overflow-wrap:anywhere";
-  const TURN_WORKFLOW_HUD_WARNING_DETAIL_STYLE = "margin-top:2px;font-size:6.5px;line-height:1.25;color:#8B909A;white-space:normal;overflow-wrap:anywhere";
   const TURN_WORKFLOW_HUD_FACT_STYLE = "display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 6px;margin-top:4px";
   const TURN_WORKFLOW_HUD_FACT_CELL_STYLE = "min-width:0;border:1px solid rgba(255,255,255,.07);border-radius:6px;background:#13161C;padding:4px";
   const TURN_WORKFLOW_HUD_ERROR_MESSAGE_STYLE = "margin-top:5px;font-size:9px;line-height:1.35;color:#F4F5F7";
@@ -16313,48 +16094,6 @@
       return `<div style="${TURN_WORKFLOW_HUD_WARNING_ITEM_STYLE}">${escapeTurnWorkflowHUDHTML(message)}</div>`;
     }).filter(Boolean).join("");
     return `<div style="${TURN_WORKFLOW_HUD_WARNING_LIST_STYLE}">${warningHTML}</div>`;
-  }
-
-  function turnWorkflowHUDFactLabel(key) {
-    const labels = {
-      host_observation: "Host",
-      backend_processing: "Backend",
-      context_selection: "Context",
-      preprocessing_mode: "Preprocessing",
-      payload_delivery: "Payload",
-      finality: "Final",
-      raw_persistence: "Raw",
-      derived_memory: "Derived",
-      vector_index: "Vector",
-      narrative_guidance: "Guide",
-    };
-    return labels[String(key || "")] || String(key || "");
-  }
-
-  function turnWorkflowHUDFactColor(severity) {
-    switch (String(severity || "normal")) {
-      case "error": return "#E158A6";
-      case "warning": return "#B9A4F7";
-      case "notice": return "#F5C451";
-      default: return "#8FA7FF";
-    }
-  }
-
-  function turnWorkflowHUDFactLedgerHTML(view) {
-    const facts = Array.isArray(view && view.facts) ? view.facts : [];
-    if (!facts.length) return "";
-    const factHTML = facts.map(function(fact) {
-      const item = fact && typeof fact === "object" ? fact : {};
-      const parts = [item.disposition, item.status].filter(Boolean);
-      if (item.count != null) parts.push(String(item.count));
-      return `<div style="${TURN_WORKFLOW_HUD_FACT_CELL_STYLE}">`
-        + `<div style="${TURN_WORKFLOW_HUD_STAGE_LABEL_STYLE}">${escapeTurnWorkflowHUDHTML(turnWorkflowHUDFactLabel(item.key))}</div>`
-        + `<div style="${TURN_WORKFLOW_HUD_STAGE_META_STYLE};color:${turnWorkflowHUDFactColor(item.severity)}">${escapeTurnWorkflowHUDHTML(parts.join(" · ") || "unobserved")}</div>`
-        + (item.reason_code ? `<div style="${TURN_WORKFLOW_HUD_STAGE_REASON_STYLE}">${escapeTurnWorkflowHUDHTML(item.reason_code)}</div>` : "")
-        + `</div>`;
-    }).join("");
-    return `<div style="${TURN_WORKFLOW_HUD_SECTION_LABEL_STYLE}">WORKFLOW FACTS</div>`
-      + `<div style="${TURN_WORKFLOW_HUD_FACT_STYLE}">${factHTML}</div>`;
   }
 
   function turnWorkflowHUDCountPresentation(counts) {
@@ -20171,15 +19910,6 @@
   // before it authorizes any canonical tail rollback.
   // ──────────────────────────────────────────────────────────────
 
-  /** 메시지 배열의 마지막 N개에서 간단한 hash를 생성 */
-  function extractSnapshotTailMessages(messages, tailCount = 4) {
-    try {
-      const compactMessages = compactSnapshotMessages(messages);
-      if (compactMessages.length === 0) return [];
-      return compactMessages.slice(-tailCount);
-    } catch { return []; }
-  }
-
   function extractAssistantSnapshotMessages(messages) {
     try {
       return compactSnapshotMessages(messages).filter(function(message) {
@@ -20213,38 +19943,10 @@
     return computeTailHashFromSnapshotMessages([{ role: "assistant", content: String(canonical || "").slice(0, 100) }]);
   }
 
-  function computeTailHash(messages, tailCount = 4) {
-    return computeTailHashFromSnapshotMessages(extractSnapshotTailMessages(messages, tailCount));
-  }
-
   function rollbackTurnLedgerStorageKey(sessionId) {
     return sessionId && sessionId !== "default"
       ? `${ROLLBACK_TURN_LEDGER_KEY}_${sessionId}`
       : ROLLBACK_TURN_LEDGER_KEY;
-  }
-
-  function getRollbackDetectionPolicyOr1f() {
-    return {
-      policyVersion: "or1f.v1",
-      owner: "step12.orchestration",
-      detectionSources: [
-        "history_diff_common_prefix_suffix",
-        "persisted_turn_ledger",
-        "tail_hash_guard",
-      ],
-      historyDiffMode: "common_prefix_plus_suffix",
-      primaryTargetResolver: "backend_source_revision_then_client_sequence_hint",
-      fallbackResolver: "assistant_output_sequence_hint_only",
-      ledgerStorage: "plugin_storage_and_sync_cache",
-      ledgerEntryFields: ["message_index", "role", "turn_index", "fingerprint"],
-      supportedDeleteShapes: [
-        "tail_delete",
-        "assistant_deleted_before_next_user_turn",
-        "historical_contiguous_delete",
-      ],
-      duplicateGuard: "session_history_diff_signature",
-      runtimeStatus: "host_observation_only",
-    };
   }
 
   function buildRollbackTurnLedgerOr1f(messages, trackedTurnIndex) {
@@ -20320,202 +20022,6 @@
       return parsed;
     } catch {
       return null;
-    }
-  }
-
-  function recordRisuHistoryTrimGuard(sessionId, source, detail = {}) {
-    try {
-      const sid = String(sessionId || "").trim() || "default";
-      const normalizedSource = String(source || "unknown");
-      const entry = Object.assign({}, detail || {}, {
-        policyVersion: "or1f.risu_history_trim_guard.v1",
-        sessionId: sid,
-        source: normalizedSource,
-        explicitCommandObserved: normalizedSource === "risu_slash_command" || detail.explicitCommandObserved === true,
-        action: "skip_db_rollback_preserve_archive_db",
-        recordedAtMs: Date.now(),
-      });
-      _rollbackHistoryTrimGuardBySession.set(sid, entry);
-      return entry;
-    } catch {
-      return null;
-    }
-  }
-
-  function getRecentRisuHistoryTrimGuard(sessionId) {
-    try {
-      const sid = String(sessionId || "").trim() || "default";
-      const entry = _rollbackHistoryTrimGuardBySession.get(sid);
-      if (!entry) return null;
-      if (entry.explicitCommandObserved !== true) {
-        _rollbackHistoryTrimGuardBySession.delete(sid);
-        return null;
-      }
-      return Object.assign({}, entry);
-    } catch {
-      return null;
-    }
-  }
-
-  function computeLedgerCurrentSuffixLengthOr1f(ledgerState, currentMessages, commonPrefixLen = 0) {
-    try {
-      const entries = ledgerState && Array.isArray(ledgerState.entries) ? ledgerState.entries : [];
-      const currentList = compactSnapshotMessages(currentMessages);
-      let ledgerIndex = entries.length - 1;
-      let currentIndex = currentList.length - 1;
-      let matched = 0;
-      while (ledgerIndex >= commonPrefixLen && currentIndex >= commonPrefixLen) {
-        const entry = entries[ledgerIndex];
-        const current = currentList[currentIndex];
-        const currentRole = current && current.role === "assistant" ? "assistant" : "user";
-        const currentFingerprint = computeTailHashFromSnapshotMessages([{ role: currentRole, content: String(current && current.content || "") }]);
-        if (!entry || entry.role !== currentRole || String(entry.fingerprint || "") !== currentFingerprint) break;
-        matched += 1;
-        ledgerIndex -= 1;
-        currentIndex -= 1;
-      }
-      return matched;
-    } catch {
-      return 0;
-    }
-  }
-
-  function buildPersistedLedgerHistoryTrimGuardOr1f(sessionId, currentMessages) {
-    try {
-      const commandIntent = getRecentRisuHistoryTrimGuard(sessionId);
-      if (!commandIntent) return null;
-      const ledgerState = loadRollbackTurnLedgerOr1f(sessionId);
-      const entries = ledgerState && Array.isArray(ledgerState.entries) ? ledgerState.entries : [];
-      const currentList = compactSnapshotMessages(currentMessages);
-      if (!ledgerState || entries.length === 0 || currentList.length === 0) return null;
-      if (currentList.length >= entries.length) return null;
-      const commonPrefixLen = computeLedgerCurrentPrefixLengthOr1f(ledgerState, currentList);
-      const commonSuffixLen = computeLedgerCurrentSuffixLengthOr1f(ledgerState, currentList, commonPrefixLen);
-      const suffixOnlyTrim = commonPrefixLen === 0 && commonSuffixLen === currentList.length;
-      if (!suffixOnlyTrim) return null;
-      return {
-        policyVersion: "or1f.risu_history_trim_guard.v1",
-        guardReason: "persisted_ledger_suffix_window_trim",
-        previousMsgCount: entries.length,
-        currentMsgCount: currentList.length,
-        removedHeadMsgCount: entries.length - currentList.length,
-        commonPrefixLen,
-        commonSuffixLen,
-        trackedTurnIndex: Number(ledgerState.trackedTurnIndex || 0),
-        commandIntent: true,
-        explicitCommandObserved: true,
-        note: "RisuAI /cut or /del can shorten the visible active chat without meaning Archive Center DB deletion.",
-      };
-    } catch {
-      return null;
-    }
-  }
-
-  function buildSnapshotHistoryTrimGuardOr1f(sessionId, previousSnapshot, currentMessages, detectionState, assistantDeletionState) {
-    try {
-      const commandIntent = getRecentRisuHistoryTrimGuard(sessionId);
-      if (!commandIntent) return null;
-      const prevList = Array.isArray(previousSnapshot && previousSnapshot.messagesPreview) ? previousSnapshot.messagesPreview : [];
-      const currentList = compactSnapshotMessages(currentMessages);
-      if (prevList.length === 0 || currentList.length === 0 || currentList.length >= prevList.length) return null;
-      const commonPrefixLen = Number(detectionState && detectionState.commonPrefixLen || 0);
-      const commonSuffixLen = Number(detectionState && detectionState.commonSuffixLen || 0);
-      const removedMsgCount = Number(detectionState && detectionState.removedMsgCount || 0);
-      const insertedMsgCount = Number(detectionState && detectionState.insertedMsgCount || 0);
-      const suffixOnlyTrim = commonPrefixLen === 0
-        && commonSuffixLen === currentList.length
-        && removedMsgCount > 0
-        && insertedMsgCount === 0;
-      if (!suffixOnlyTrim) return null;
-      const currentTailHash = computeTailHash(currentList);
-      return {
-        policyVersion: "or1f.risu_history_trim_guard.v1",
-        guardReason: "active_chat_suffix_window_trim",
-        previousMsgCount: prevList.length,
-        currentMsgCount: currentList.length,
-        previousAssistantMsgCount: Number(assistantDeletionState && assistantDeletionState.previousAssistantCount || 0),
-        currentAssistantMsgCount: Number(assistantDeletionState && assistantDeletionState.currentAssistantCount || 0),
-        removedHeadMsgCount: prevList.length - currentList.length,
-        commonPrefixLen,
-        commonSuffixLen,
-        removedMsgCount,
-        insertedMsgCount,
-        previousTailHash: String(previousSnapshot && previousSnapshot.tailHash || ""),
-        currentTailHash,
-        previousTurnIndex: Number(previousSnapshot && previousSnapshot.turnIndex || 0),
-        commandIntent: true,
-        explicitCommandObserved: true,
-        note: "Visible RisuAI history was trimmed from the head; Archive Center keeps DB rows and only refreshes the local snapshot.",
-      };
-    } catch {
-      return null;
-    }
-  }
-
-  function buildAmbiguousHistoryTrimGuardOr1f(sessionId, previousSnapshot, currentMessages, detectionState, assistantDeletionState, reason) {
-    try {
-      const commandIntent = getRecentRisuHistoryTrimGuard(sessionId);
-      if (!commandIntent) return null;
-      const prevList = Array.isArray(previousSnapshot && previousSnapshot.messagesPreview) ? previousSnapshot.messagesPreview : [];
-      const currentList = compactSnapshotMessages(currentMessages);
-      const removedMsgCount = Number(detectionState && detectionState.removedMsgCount || Math.max(0, prevList.length - currentList.length));
-      const insertedMsgCount = Number(detectionState && detectionState.insertedMsgCount || 0);
-      const commonPrefixLen = Number(detectionState && detectionState.commonPrefixLen || 0);
-      const commonSuffixLen = Number(detectionState && detectionState.commonSuffixLen || 0);
-      if (removedMsgCount <= 0) return null;
-      const middleOrCompressedWindow = commonSuffixLen > 0 || commonPrefixLen === 0 || insertedMsgCount > 0;
-      if (!middleOrCompressedWindow) return null;
-      return {
-        policyVersion: "or1f.risu_history_trim_guard.v2",
-        guardReason: String(reason || "ambiguous_visible_history_trim"),
-        previousMsgCount: prevList.length,
-        currentMsgCount: currentList.length,
-        previousAssistantMsgCount: Number(assistantDeletionState && assistantDeletionState.previousAssistantCount || 0),
-        currentAssistantMsgCount: Number(assistantDeletionState && assistantDeletionState.currentAssistantCount || 0),
-        removedMsgCount,
-        insertedMsgCount,
-        removedAssistantCount: Number(assistantDeletionState && assistantDeletionState.removedAssistantCount || 0),
-        commonPrefixLen,
-        commonSuffixLen,
-        ledgerAnchorTurnIndex: Number(detectionState && detectionState.ledgerAnchorTurnIndex || 0),
-        commandIntent: true,
-        explicitCommandObserved: true,
-        action: "skip_db_rollback_preserve_archive_db",
-        note: "Ambiguous active-chat gap may be Hypa/RisuAI visible history compression. Automatic Archive DB rollback is blocked; use explicit Explorer delete for real deletion.",
-      };
-    } catch {
-      return null;
-    }
-  }
-
-  function resolveRollbackTurnAnchorOr1f(ledgerState, commonPrefixLen) {
-    try {
-      const entries = ledgerState && Array.isArray(ledgerState.entries) ? ledgerState.entries : [];
-      if (!Number.isFinite(commonPrefixLen) || commonPrefixLen < 0 || commonPrefixLen >= entries.length) return null;
-      const anchorEntry = entries[commonPrefixLen];
-      return anchorEntry && typeof anchorEntry.turnIndex === "number" && anchorEntry.turnIndex >= 1
-        ? anchorEntry.turnIndex
-        : null;
-    } catch {
-      return null;
-    }
-  }
-
-  function buildRollbackDuplicateSignatureOr1f(sessionId, currentCount, currentTailHash, detectionState) {
-    try {
-      const state = detectionState && typeof detectionState === "object" ? detectionState : {};
-      return [
-        String(sessionId || "default"),
-        Number(currentCount || 0),
-        String(currentTailHash || "empty"),
-        Number(state.commonPrefixLen || 0),
-        Number(state.commonSuffixLen || 0),
-        Number(state.removedMsgCount || 0),
-        Number(state.insertedMsgCount || 0),
-        Number(state.ledgerAnchorTurnIndex || 0),
-      ].join("|");
-    } catch {
-      return String(sessionId || "default") + "|rollback-or1f-signature-error";
     }
   }
 
@@ -21242,16 +20748,6 @@
         allowedRoute: "direct_result",
       };
     }
-  }
-
-  function selectAfterRequestOrchestrationResultOr1j(currentOrchResult, pendingCtx, resolvedState) {
-    if (currentOrchResult) return currentOrchResult;
-    if (!pendingCtx || pendingCtx.status !== "ready" || !pendingCtx.orchResult) return null;
-    const state = resolvedState && typeof resolvedState === "object"
-      ? resolvedState
-      : assessOrchestrationStaleProposalServingOr1j(null, pendingCtx);
-    if (state.persistenceSalvageAllowed !== true) return null;
-    return pendingCtx.orchResult;
   }
 
   function applyOrchestrationStaleProposalTraceOr1j(trace, resolvedState) {
@@ -22807,258 +22303,6 @@
     }
   }
 
-  function areSnapshotMessagesEqual(left, right) {
-    const a = canonicalizeSnapshotMessageForComparison(left);
-    const b = canonicalizeSnapshotMessageForComparison(right);
-    return !!a && !!b && a.role === b.role && String(a.content || "") === String(b.content || "");
-  }
-
-  function computeCommonSnapshotPrefixLength(previousMessages, currentMessages) {
-    const prevList = Array.isArray(previousMessages) ? previousMessages : [];
-    const currentList = Array.isArray(currentMessages) ? currentMessages : [];
-    const limit = Math.min(prevList.length, currentList.length);
-    let index = 0;
-    while (index < limit && areSnapshotMessagesEqual(prevList[index], currentList[index])) {
-      index += 1;
-    }
-    return index;
-  }
-
-  function computeCommonSnapshotSuffixLength(previousMessages, currentMessages, commonPrefixLen = 0) {
-    const prevList = Array.isArray(previousMessages) ? previousMessages : [];
-    const currentList = Array.isArray(currentMessages) ? currentMessages : [];
-    let prevIndex = prevList.length - 1;
-    let currentIndex = currentList.length - 1;
-    let matched = 0;
-    while (prevIndex >= commonPrefixLen && currentIndex >= commonPrefixLen) {
-      if (!areSnapshotMessagesEqual(prevList[prevIndex], currentList[currentIndex])) break;
-      matched += 1;
-      prevIndex -= 1;
-      currentIndex -= 1;
-    }
-    return matched;
-  }
-
-  function computeLedgerCurrentPrefixLengthOr1f(ledgerState, currentMessages) {
-    try {
-      const entries = ledgerState && Array.isArray(ledgerState.entries) ? ledgerState.entries : [];
-      const currentList = compactSnapshotMessages(currentMessages);
-      const limit = Math.min(entries.length, currentList.length);
-      let index = 0;
-      while (index < limit) {
-        const entry = entries[index];
-        const current = currentList[index];
-        const currentRole = current && current.role === "assistant" ? "assistant" : "user";
-        const currentFingerprint = computeTailHashFromSnapshotMessages([{ role: currentRole, content: String(current && current.content || "") }]);
-        if (!entry || entry.role !== currentRole || String(entry.fingerprint || "") !== currentFingerprint) break;
-        index += 1;
-      }
-      return index;
-    } catch {
-      return 0;
-    }
-  }
-
-  function buildRollbackFromPersistedLedgerFallbackOr1f(sessionId, currentMessages) {
-    try {
-      const ledgerState = loadRollbackTurnLedgerOr1f(sessionId);
-      const entries = ledgerState && Array.isArray(ledgerState.entries) ? ledgerState.entries : [];
-      if (!ledgerState || entries.length === 0) return null;
-      const trackedTurnIndex = Number(ledgerState.trackedTurnIndex || 0);
-      if (!Number.isFinite(trackedTurnIndex) || trackedTurnIndex < 1) return null;
-
-      const currentList = compactSnapshotMessages(currentMessages);
-      if (currentList.length === 0) return null;
-      if (currentList.length >= entries.length) return null;
-
-      const commonPrefixLen = computeLedgerCurrentPrefixLengthOr1f(ledgerState, currentList);
-      const removedMsgCount = Math.max(0, entries.length - currentList.length);
-      if (removedMsgCount < 1) return null;
-
-      const previousAssistantEntries = entries.filter(function(entry) {
-        return entry && entry.role === "assistant";
-      });
-      const currentAssistantEntries = currentList
-        .filter(function(entry) { return entry && entry.role === "assistant"; })
-        .map(function(entry) {
-          return {
-            fingerprint: computeTailHashFromSnapshotMessages([{
-              role: "assistant",
-              content: String(entry && entry.content || ""),
-            }]),
-          };
-        });
-      let assistantPrefixLen = 0;
-      while (assistantPrefixLen < Math.min(previousAssistantEntries.length, currentAssistantEntries.length)
-        && String(previousAssistantEntries[assistantPrefixLen].fingerprint || "") === String(currentAssistantEntries[assistantPrefixLen].fingerprint || "")) {
-        assistantPrefixLen += 1;
-      }
-      let previousAssistantIndex = previousAssistantEntries.length - 1;
-      let currentAssistantIndex = currentAssistantEntries.length - 1;
-      let assistantSuffixLen = 0;
-      while (previousAssistantIndex >= assistantPrefixLen && currentAssistantIndex >= assistantPrefixLen
-        && String(previousAssistantEntries[previousAssistantIndex].fingerprint || "") === String(currentAssistantEntries[currentAssistantIndex].fingerprint || "")) {
-        assistantSuffixLen += 1;
-        previousAssistantIndex -= 1;
-        currentAssistantIndex -= 1;
-      }
-      const removedAssistantCount = Math.max(0, previousAssistantEntries.length - assistantPrefixLen - assistantSuffixLen);
-      const insertedAssistantCount = Math.max(0, currentAssistantEntries.length - assistantPrefixLen - assistantSuffixLen);
-      if (removedAssistantCount <= 0 || insertedAssistantCount > 0) return null;
-
-      const firstRemovedAssistant = previousAssistantEntries[assistantPrefixLen] || null;
-      const ledgerAnchorTurnIndex = Number(firstRemovedAssistant && firstRemovedAssistant.turnIndex || 0)
-        || resolveRollbackTurnAnchorOr1f(ledgerState, commonPrefixLen);
-      const fallbackTurnsRemoved = removedAssistantCount;
-      const fallbackRollbackToTurn = Math.max(1, trackedTurnIndex - fallbackTurnsRemoved + 1);
-      const rollbackToTurn = ledgerAnchorTurnIndex || fallbackRollbackToTurn;
-      const currentTailHash = computeTailHash(currentList);
-      const detectionState = {
-        policyVersion: "or1f.v1",
-        historyDiffMode: "persisted_ledger_fallback",
-        commonPrefixLen,
-        commonSuffixLen: 0,
-        removedMsgCount,
-        insertedMsgCount: 0,
-        appendedUserAfterDelete: currentList.length > 0 && currentList[currentList.length - 1].role === "user",
-        isContiguousDeletion: true,
-        deletedFromMiddle: commonPrefixLen < currentList.length,
-        deletedFromTail: commonPrefixLen >= currentList.length,
-        ledgerAvailable: true,
-        ledgerAnchorTurnIndex,
-        detectionSourcesUsed: ["persisted_turn_ledger", "active_chat_current_count"],
-        primaryResolver: ledgerAnchorTurnIndex != null ? "persisted_ledger_anchor" : "tracked_turn_count_delta",
-      };
-      return {
-        rollbackToTurn,
-        detail: {
-          prevMsgCount: entries.length,
-          currentMsgCount: currentList.length,
-          countDelta: removedMsgCount,
-          prevTurnIndex: trackedTurnIndex,
-          currentTailHash,
-          commonPrefixLen,
-          commonSuffixLen: 0,
-          removedMsgCount,
-          appendedMsgCount: 0,
-          insertedMsgCount: 0,
-          removedAssistantCount,
-          insertedAssistantCount,
-          assistantPrefixLen,
-          assistantSuffixLen,
-          detectionPolicyVersion: "or1f.v1",
-          detectionSourcesUsed: detectionState.detectionSourcesUsed.slice(),
-          ledgerAvailable: true,
-          ledgerAnchorTurnIndex,
-          targetResolution: detectionState.primaryResolver,
-          turnsRemoved: fallbackTurnsRemoved,
-          rollbackToTurn,
-          duplicateSignature: buildRollbackDuplicateSignatureOr1f(sessionId, currentList.length, currentTailHash, detectionState),
-          fallbackReason: "no_memory_snapshot_but_persisted_ledger_detected_deletion",
-        },
-      };
-    } catch (err) {
-      debugLog("buildRollbackFromPersistedLedgerFallbackOr1f failed:", err && err.message);
-      return null;
-    }
-  }
-
-  function buildAssistantOutputDeletionStateOr1f(previousSnapshot, currentMessages) {
-    try {
-      const previousAssistantMessages = Array.isArray(previousSnapshot && previousSnapshot.assistantMessagesPreview)
-        ? previousSnapshot.assistantMessagesPreview
-        : extractAssistantSnapshotMessages(previousSnapshot && previousSnapshot.messagesPreview);
-      const currentAssistantMessages = extractAssistantSnapshotMessages(currentMessages);
-      const commonPrefixLen = computeCommonSnapshotPrefixLength(previousAssistantMessages, currentAssistantMessages);
-      const commonSuffixLen = computeCommonSnapshotSuffixLength(previousAssistantMessages, currentAssistantMessages, commonPrefixLen);
-      const removedAssistantCount = Math.max(0, previousAssistantMessages.length - commonPrefixLen - commonSuffixLen);
-      const insertedAssistantCount = Math.max(0, currentAssistantMessages.length - commonPrefixLen - commonSuffixLen);
-      const assistantTurnAnchors = Array.isArray(previousSnapshot && previousSnapshot.assistantTurnAnchors)
-        ? previousSnapshot.assistantTurnAnchors
-        : [];
-      const firstRemovedTurnIndex = Number(assistantTurnAnchors[commonPrefixLen] || 0);
-      return {
-        previousAssistantCount: previousAssistantMessages.length,
-        currentAssistantCount: currentAssistantMessages.length,
-        commonPrefixLen,
-        commonSuffixLen,
-        removedAssistantCount,
-        insertedAssistantCount,
-        firstRemovedTurnIndex: firstRemovedTurnIndex >= 1 ? firstRemovedTurnIndex : null,
-        previousAssistantTailHash: computeTailHashFromSnapshotMessages(previousAssistantMessages.slice(-4)),
-        currentAssistantTailHash: computeTailHashFromSnapshotMessages(currentAssistantMessages.slice(-4)),
-        deletionDetected: removedAssistantCount > 0 && insertedAssistantCount === 0,
-      };
-    } catch {
-      return {
-        previousAssistantCount: 0,
-        currentAssistantCount: 0,
-        commonPrefixLen: 0,
-        commonSuffixLen: 0,
-        removedAssistantCount: 0,
-        insertedAssistantCount: 0,
-        firstRemovedTurnIndex: null,
-        previousAssistantTailHash: "err",
-        currentAssistantTailHash: "err",
-        deletionDetected: false,
-      };
-    }
-  }
-
-  function analyzeTailDeletePattern(previousMessages, currentMessages) {
-    const prevList = Array.isArray(previousMessages) ? previousMessages : [];
-    const currentList = Array.isArray(currentMessages) ? currentMessages : [];
-    const currentLastRole = currentList.length > 0 ? (currentList[currentList.length - 1].role || "") : "";
-    const commonPrefixLen = computeCommonSnapshotPrefixLength(prevList, currentList);
-    const removedMsgCount = Math.max(0, prevList.length - commonPrefixLen);
-    const appendedMsgCount = Math.max(0, currentList.length - commonPrefixLen);
-    const appendedUserAfterDelete = appendedMsgCount === 1 && currentLastRole === "user";
-    return {
-      commonPrefixLen,
-      removedMsgCount,
-      appendedMsgCount,
-      appendedUserAfterDelete,
-      isReliable: removedMsgCount > 0 && (appendedMsgCount === 0 || appendedUserAfterDelete),
-    };
-  }
-
-  function buildRollbackDetectionStateOr1f(sessionId, previousSnapshot, currentMessages) {
-    const policy = getRollbackDetectionPolicyOr1f();
-    const prevList = Array.isArray(previousSnapshot && previousSnapshot.messagesPreview) ? previousSnapshot.messagesPreview : [];
-    const currentList = Array.isArray(currentMessages) ? currentMessages : [];
-    const currentLastRole = currentList.length > 0 ? (currentList[currentList.length - 1].role || "") : "";
-    const commonPrefixLen = computeCommonSnapshotPrefixLength(prevList, currentList);
-    const commonSuffixLen = computeCommonSnapshotSuffixLength(prevList, currentList, commonPrefixLen);
-    const removedMsgCount = Math.max(0, prevList.length - commonPrefixLen - commonSuffixLen);
-    const insertedMsgCount = Math.max(0, currentList.length - commonPrefixLen - commonSuffixLen);
-    const appendedUserAfterDelete = commonSuffixLen === 0 && insertedMsgCount === 1 && currentLastRole === "user";
-    const isContiguousDeletion = removedMsgCount > 0 && insertedMsgCount === 0 && (commonPrefixLen + commonSuffixLen === currentList.length);
-    const ledgerState = previousSnapshot && previousSnapshot.turnLedgerState
-      ? previousSnapshot.turnLedgerState
-      : loadRollbackTurnLedgerOr1f(sessionId);
-    const ledgerAnchorTurnIndex = resolveRollbackTurnAnchorOr1f(ledgerState, commonPrefixLen);
-    const detectionSourcesUsed = [];
-    if (removedMsgCount > 0 || insertedMsgCount > 0 || commonSuffixLen > 0) detectionSourcesUsed.push("history_diff_common_prefix_suffix");
-    if (ledgerAnchorTurnIndex != null) detectionSourcesUsed.push("persisted_turn_ledger");
-    if (previousSnapshot && previousSnapshot.tailHash) detectionSourcesUsed.push("tail_hash_guard");
-    return {
-      policyVersion: policy.policyVersion,
-      historyDiffMode: policy.historyDiffMode,
-      commonPrefixLen,
-      commonSuffixLen,
-      removedMsgCount,
-      insertedMsgCount,
-      appendedUserAfterDelete,
-      isContiguousDeletion,
-      deletedFromMiddle: isContiguousDeletion && commonSuffixLen > 0,
-      deletedFromTail: removedMsgCount > 0 && commonSuffixLen === 0 && insertedMsgCount === 0,
-      ledgerAvailable: !!(ledgerState && Array.isArray(ledgerState.entries) && ledgerState.entries.length > 0),
-      ledgerAnchorTurnIndex,
-      detectionSourcesUsed,
-      primaryResolver: ledgerAnchorTurnIndex != null ? policy.primaryTargetResolver : policy.fallbackResolver,
-    };
-  }
-
   /**
    * 자동 rollback을 실행한다. 실패해도 채팅 흐름을 깨지 않는다.
    * @returns {boolean} 성공 여부
@@ -23417,7 +22661,6 @@
         persistentDelete(rollbackTurnLedgerStorageKey(sessionId)).catch(function() {});
 
         // turn counter를 rollback 지점으로 되돌림
-        const newCounter = Math.max(0, decidedTurnIndex - 1);
         const effectiveRollbackTurn = Number.isFinite(Number(result.turn_index)) && Number(result.turn_index) > 0
           ? Number(result.turn_index)
           : turnIndex;
@@ -24407,7 +23650,7 @@
       // 1-2. Multi-Path Recall (Phase 1-2)
       if (it.recallPaths && it.recallPaths.length > 0) {
         lines.push("\n━━ Recall Paths (" + it.recallPaths.length + ") ━━");
-        it.recallPaths.forEach((p, i) => {
+        it.recallPaths.forEach((p) => {
           lines.push("[" + t('dash.transparency.recall.path') + " " + p.id + "] " + p.label + " → " + (p.itemCount || 0) + " items | query: " + (p.queryPreview || t('common.none')));
         });
         if (it.dedupeStats && it.dedupeStats.removed > 0) {
@@ -27796,138 +27039,6 @@
     }
   }
 
-  /**
-   * Phase 2-3: 활성 상태 목록을 사람이 읽기 쉬운 보조 블록으로 조립한다.
-   * 빈 상태이면 빈 문자열을 반환한다.
-   * 반환: { text, sections, trimmedSections }
-   */
-  function formatActiveStateBlock(activeStatesResult, maxChars) {
-    const empty = { text: "", sections: [], trimmedSections: [] };
-    try {
-      if (!activeStatesResult || !Array.isArray(activeStatesResult.states) || activeStatesResult.states.length === 0) {
-        return empty;
-      }
-
-      const stateMap = {};
-      for (const s of activeStatesResult.states) {
-        if (s && s.state_type && s.content) {
-          stateMap[s.state_type] = s;
-        }
-      }
-
-      const sections = [];
-      const trimmedSections = [];
-
-      // 1. scene_state — snapshot형 요약
-      if (stateMap.scene_state) {
-        try {
-          const raw = typeof stateMap.scene_state.content === "string"
-            ? JSON.parse(stateMap.scene_state.content)
-            : stateMap.scene_state.content;
-          if (raw && typeof raw === "object") {
-            const lines = [];
-            if (raw.mood) lines.push("Mood: " + raw.mood);
-            if (raw.location) lines.push("Location: " + raw.location);
-            if (raw.time_of_day) lines.push("Time: " + raw.time_of_day);
-            if (raw.tension != null) lines.push("Tension: " + raw.tension + "/5");
-            if (lines.length > 0) {
-              sections.push({ type: "scene_state", header: "━━ Current Scene State ━━", lines, lineCount: lines.length });
-            }
-          }
-        } catch { /* parse 실패 시 생략 */ }
-      }
-
-      // 2. relationship_state — bullet list
-      if (stateMap.relationship_state) {
-        try {
-          const raw = typeof stateMap.relationship_state.content === "string"
-            ? JSON.parse(stateMap.relationship_state.content)
-            : stateMap.relationship_state.content;
-          if (Array.isArray(raw) && raw.length > 0) {
-            const lines = raw.map(function(r) {
-              const from = formatDisplayEntityLabel(r.from);
-              const to = formatDisplayEntityLabel(r.to);
-              const change = sanitizePlayerTokenForDisplayText(r.change || "");
-              const reason = r.reason ? " (" + sanitizePlayerTokenForDisplayText(r.reason) + ")" : "";
-              return "• " + from + " → " + to + ": " + change + reason;
-            });
-            sections.push({ type: "relationship_state", header: "━━ Relationship Changes ━━", lines, lineCount: lines.length });
-          }
-        } catch { /* parse 실패 시 생략 */ }
-      }
-
-      // 3. unresolved_threads — bullet list
-      if (stateMap.unresolved_threads) {
-        try {
-          const raw = typeof stateMap.unresolved_threads.content === "string"
-            ? JSON.parse(stateMap.unresolved_threads.content)
-            : stateMap.unresolved_threads.content;
-          if (raw && typeof raw === "object") {
-            const lines = [];
-            if (Array.isArray(raw.opened) && raw.opened.length > 0) {
-              for (const t of raw.opened) {
-                if (t && typeof t === "string") lines.push("• " + t);
-              }
-            }
-            if (Array.isArray(raw.resolved) && raw.resolved.length > 0) {
-              for (const t of raw.resolved) {
-                if (t && typeof t === "string") lines.push("• [Resolved] " + t);
-              }
-            }
-            if (lines.length > 0) {
-              sections.push({ type: "unresolved_threads", header: "━━ Unresolved Threads ━━", lines, lineCount: lines.length });
-            }
-          }
-        } catch { /* parse 실패 시 생략 */ }
-      }
-
-      if (sections.length === 0) return empty;
-
-      // Trimming: 예산 초과 시 하위 항목 생략
-      // 우선순위: scene_state 유지 > relationship 줄이기 > unresolved 줄이기
-      const cap = maxChars || 600;
-      let totalChars = 0;
-      const builtParts = [];
-
-      for (const sec of sections) {
-        const header = sec.header + "\n";
-        const fullText = header + sec.lines.join("\n");
-
-        if (totalChars + fullText.length <= cap) {
-          builtParts.push(fullText);
-          totalChars += fullText.length;
-        } else {
-          // 남은 여유 내에서 가능한 만큼 포함
-          const budgetLeft = cap - totalChars;
-          if (budgetLeft <= header.length + 10) {
-            trimmedSections.push({ type: sec.type, reason: "budget_exhausted", originalLines: sec.lineCount, keptLines: 0 });
-            continue;
-          }
-          let keptLines = 0;
-          let partText = header;
-          for (const line of sec.lines) {
-            if (partText.length + line.length + 1 > budgetLeft) break;
-            partText += line + "\n";
-            keptLines++;
-          }
-          const omitted = sec.lineCount - keptLines;
-          if (omitted > 0) {
-            partText += ("(" + omitted + " more omitted)");
-            trimmedSections.push({ type: sec.type, reason: "truncated", originalLines: sec.lineCount, keptLines, omittedLines: omitted });
-          }
-          builtParts.push(partText.trim());
-          totalChars += partText.length;
-        }
-      }
-
-      const text = builtParts.join("\n\n");
-      return { text, sections: sections.map(function(s) { return { type: s.type, lineCount: s.lineCount }; }), trimmedSections };
-    } catch (err) {
-      warnLog("formatActiveStateBlock failed:", err.message);
-      return empty;
-    }
-  }
-
   function isRisuPromptScaffoldMessage(content) {
     try {
       const s = String(content || "").trim();
@@ -30014,43 +29125,6 @@
   }
 
   // ──────────────────────────────────────────────────────────────
-  // L-3c: Guidance Snapshot fetch helper (Step 7)
-  // GET /sessions/{chat_session_id}/guidance-snapshot 로부터
-  // GuidancePlanState + CompactRecords + MaintenanceLastPass 스냅샷을 가져온다.
-  // rollback/resume 이후 guidance layer 복구 확인 및 trace 보강에 사용.
-  // backend 미연결 또는 오류 시 null을 반환 (non-fatal).
-  // ──────────────────────────────────────────────────────────────
-  async function fetchGuidanceSnapshot(chatSessionId) {
-    if (!settings.enabled || !settings.dbEnabled) return null;
-    const sessionId = chatSessionId || await getCurrentChatSessionId();
-    if (!sessionId) return null;
-    try {
-      const result = await safeCall(
-        () => bridgeFetch("/sessions/" + encodeURIComponent(sessionId) + "/guidance-snapshot", {
-          method: "GET",
-          timeoutMs: getRequestTimeoutSettingMs(),
-        }),
-        null, "fetchGuidanceSnapshot"
-      );
-      if (!result || result.status !== "ok") return null;
-      return {
-        stateStatus:    String(result.state_status || "no_state"),
-        lastTurn:       typeof result.last_turn === "number" ? result.last_turn : -1,
-        storyPlan:      (result.story_plan && typeof result.story_plan === "object") ? result.story_plan : {},
-        director:       (result.director && typeof result.director === "object") ? result.director : {},
-        compactRecords: Array.isArray(result.compact_records) ? result.compact_records : [],
-        maintenanceLast: result.maintenance_last || null,
-        generatedAt:    result.generated_at || null,
-        warnings:       Array.isArray(result.warnings) ? result.warnings : [],
-        fetched: true,
-      };
-    } catch (err) {
-      warnLog("fetchGuidanceSnapshot failed (non-fatal):", err.message);
-      return null;
-    }
-  }
-
-  // ──────────────────────────────────────────────────────────────
   // L-4a: Auto-advance Trigger Resolver
   // continuityInfo.triggerMode → auto_advance_trigger string
   //   empty_input   → "empty"
@@ -30661,66 +29735,6 @@
     }
   }
 
-  function isAssistantPrefillSeedText(text, seedRecord) {
-    try {
-      if (!text || !seedRecord || typeof seedRecord !== "object") return false;
-      const seeds = [seedRecord.display, seedRecord.critic, seedRecord.raw];
-      return seeds.some(function(seed) {
-        return isSameAssistantComparableText(text, seed);
-      });
-    } catch {
-      return false;
-    }
-  }
-
-  async function recoverAssistantContentFromActiveChat(chatSessionId, seedRecord, expectedUserContent, hostContext = null) {
-    try {
-      const resolvedActiveChat = await resolveCurrentActiveChatObject(chatSessionId || "", hostContext);
-      const messages = await extractActiveChatOriginalMessages(resolvedActiveChat.chat);
-      if (!Array.isArray(messages) || messages.length === 0) return "";
-
-      const expectedUser = normalizeMainTurnCompareText(expectedUserContent);
-      if (expectedUser) {
-        const pairs = buildCompletedTurnPairsFromActiveChatMessages(messages);
-        if (!Array.isArray(pairs) || pairs.length === 0) return "";
-        for (let i = pairs.length - 1; i >= 0; i--) {
-          const pair = pairs[i];
-          if (!pair || !pair.userContent || !pair.assistantContent) continue;
-          const pairUser = String(pair.userContent || "");
-          const userMatches = mainTurnTextMatchesOriginal(pairUser, expectedUser)
-            || mainTurnTextMatchesOriginal(expectedUser, pairUser);
-          if (!userMatches) continue;
-          const candidate = normalizeAssistantPersistenceCandidate(String(pair.assistantContent || ""));
-          if (!candidate) return "";
-          if (isAssistantPrefillSeedText(candidate, seedRecord)) return "";
-          return candidate;
-        }
-        return "";
-      }
-
-      const previousSnapshot = getSessionSnapshot(chatSessionId);
-      const previousAssistant = getLastNonEmptyAssistantComparableContent(
-        previousSnapshot && Array.isArray(previousSnapshot.messagesPreview)
-          ? previousSnapshot.messagesPreview
-          : []
-      );
-
-      for (let i = messages.length - 1; i >= 0; i--) {
-        const comparable = messages[i];
-        if (!comparable || comparable.role !== "assistant") continue;
-        const candidate = normalizeAssistantPersistenceCandidate(String(comparable.content || ""));
-        if (!candidate) continue;
-        if (isAssistantPrefillSeedText(candidate, seedRecord)) continue;
-        if (previousAssistant && isSameAssistantComparableText(candidate, previousAssistant)) continue;
-        return candidate;
-      }
-      return "";
-    } catch (err) {
-      debugLog("recoverAssistantContentFromActiveChat failed:", err && err.message);
-      return "";
-    }
-  }
-
   async function recoverUserInputFromActiveChatPair(chatSessionId, assistantContent, hostContext = null) {
     try {
       const resolvedActiveChat = await resolveCurrentActiveChatObject(chatSessionId || "", hostContext);
@@ -30762,23 +29776,6 @@
       return "";
     } catch (err) {
       debugLog("recoverCurrentUserInputFromActiveChatTail failed:", err && err.message);
-      return "";
-    }
-  }
-
-  async function recoverUserInputFromBackendChatLogs(chatSessionId, turnIndex) {
-    try {
-      const items = await fetchCanonicalChatLogsForTurn(chatSessionId, turnIndex);
-      if (!Array.isArray(items) || items.length === 0) return "";
-      for (const item of items) {
-        const extracted = extractCanonicalChatLogRoleContent(item);
-        if (!extracted || extracted.role !== "user") continue;
-        if (shouldSkipUserInputPersistence(extracted.content)) continue;
-        return String(extracted.content || "");
-      }
-      return "";
-    } catch (err) {
-      debugLog("recoverUserInputFromBackendChatLogs failed:", err && err.message);
       return "";
     }
   }
@@ -31117,97 +30114,6 @@
       }
       return lc;
     } catch { return null; }
-  }
-
-  async function saveTurnToBackend(turnIndex, userContent, assistantContent, chatSessionId) {
-    if (!settings.enabled || !settings.dbEnabled) return;
-    const rawSessionId = chatSessionId || await getCurrentChatSessionId();
-    const sessionId = await resolveCanonicalWriteSessionId(rawSessionId, { stage: "save_turn" });
-    const safeUserContent = shouldSkipUserInputPersistence(userContent) ? "" : String(userContent || "");
-    const body = {
-      turn_index: typeof turnIndex === "number" ? turnIndex : 0,
-      user_content: sanitizeForCritic(safeUserContent),
-      assistant_content: sanitizeForCritic(String(assistantContent || "")),
-      chat_session_id: sessionId,
-    };
-    const result = await safeCall(
-      () => bridgeFetchWithRetry("/turns", { method: "POST", body }, 1),
-      null, "saveTurnToBackend"
-    );
-    if (result) {
-      debugLog("saveTurnToBackend OK (turn", turnIndex, ")");
-      trackTurnIndex(turnIndex, sessionId);
-      updateRuntimeState("lastSaveStatus", "ok", { turnIndex, detail: "saved" });
-      return true;
-    } else {
-      warnLog("saveTurnToBackend: all retries failed, queuing turn", turnIndex);
-      const queueResult = await persistFailedQueueAdmission("save", body, enqueue("save", body));
-      const detail = queueResult && queueResult.queued
-        ? `save failed → queued (${_failedQueue.length})`
-        : String(queueResult && queueResult.code || "failed_queue_admission_failed");
-      updateRuntimeState("lastSaveStatus", "fail", { turnIndex, detail });
-      return false;
-    }
-  }
-
-  async function notifyTurnComplete(turnIndex, turnContent, contextMessages, chatSessionId, hostContext = null) {
-    if (!settings.enabled || !settings.dbEnabled) return;
-    const rawSessionId = chatSessionId || await getCurrentChatSessionId();
-    const sessionId = await resolveCanonicalWriteSessionId(rawSessionId, { stage: "turn_complete" });
-    const outputLanguageOverride = await resolveRuntimeOutputLanguageOverride(sessionId, hostContext);
-    const body = {
-      turn_index: typeof turnIndex === "number" ? turnIndex : 0,
-      turn_content: String(turnContent || ""),
-      context: Array.isArray(contextMessages) ? contextMessages : [],
-      chat_session_id: sessionId,
-      output_language_override: outputLanguageOverride || null,
-    };
-    const result = await safeCall(
-      () => bridgeFetchWithRetry("/turns/complete", { method: "POST", body }, 1),
-      null, "notifyTurnComplete"
-    );
-    if (result) {
-      debugLog("notifyTurnComplete sent (turn", turnIndex, ")");
-      updateRuntimeState("lastCompleteStatus", "ok", { turnIndex, detail: "accepted" });
-    } else {
-      warnLog("notifyTurnComplete: all retries failed, queuing turn", turnIndex);
-      const queueResult = await persistFailedQueueAdmission("complete", body, enqueue("complete", body));
-      const detail = queueResult && queueResult.queued
-        ? `complete failed → queued (${_failedQueue.length})`
-        : String(queueResult && queueResult.code || "failed_queue_admission_failed");
-      updateRuntimeState("lastCompleteStatus", "fail", { turnIndex, detail });
-    }
-  }
-
-  /** notifyTurnComplete 와 동일하지만 result 를 호출자에 반환 */
-  async function notifyTurnCompleteWithResult(turnIndex, turnContent, contextMessages, chatSessionId, hostContext = null) {
-    if (!settings.enabled || !settings.dbEnabled) return null;
-    const rawSessionId = chatSessionId || await getCurrentChatSessionId();
-    const sessionId = await resolveCanonicalWriteSessionId(rawSessionId, { stage: "turn_complete_result" });
-    const outputLanguageOverride = await resolveRuntimeOutputLanguageOverride(sessionId, hostContext);
-    const body = {
-      turn_index: typeof turnIndex === "number" ? turnIndex : 0,
-      turn_content: String(turnContent || ""),
-      context: Array.isArray(contextMessages) ? contextMessages : [],
-      chat_session_id: sessionId,
-      output_language_override: outputLanguageOverride || null,
-    };
-    const result = await safeCall(
-      () => bridgeFetchWithRetry("/turns/complete", { method: "POST", body }, 1),
-      null, "notifyTurnCompleteWithResult"
-    );
-    if (result) {
-      debugLog("notifyTurnComplete sent (turn", turnIndex, ")");
-      updateRuntimeState("lastCompleteStatus", "ok", { turnIndex, detail: "accepted" });
-    } else {
-      warnLog("notifyTurnComplete: all retries failed, queuing turn", turnIndex);
-      const queueResult = await persistFailedQueueAdmission("complete", body, enqueue("complete", body));
-      const detail = queueResult && queueResult.queued
-        ? `complete failed → queued (${_failedQueue.length})`
-        : String(queueResult && queueResult.code || "failed_queue_admission_failed");
-      updateRuntimeState("lastCompleteStatus", "fail", { turnIndex, detail });
-    }
-    return result;
   }
 
   // ──────────────────────────────────────────────────────────────
@@ -32263,7 +31169,6 @@
       // re-resolve it from the chat that happens to be visible later.
       const chatSessionId = String(orchestrationOptions.chatSessionId || "").trim()
         || await getCurrentChatSessionId();
-      const predictedTurnIndex = peekNextTurnIndex(chatSessionId);
       trace.chatSessionId = chatSessionId;
       debugLog("session:", chatSessionId, continuityInfo ? "(continuity trigger: " + (continuityInfo.triggerMode || "unknown") + ")" : "");
 
@@ -32686,11 +31591,6 @@
         trace.guidanceState.suppressedCount = (_guidanceArbitration.suppressed || []).length;
         trace.guidanceState.arbitrationNotes = _guidanceArbitration.notes;
       }
-      // K-4d: arbitration 결과를 trace.guidanceState에 반영
-      if (trace.guidanceState) {
-        trace.guidanceState.suppressedCount = (_guidanceArbitration.suppressed || []).length;
-        trace.guidanceState.arbitrationNotes = _guidanceArbitration.notes;
-      }
       const _pmShadowPromise = (function() {
         if (freshFirstTurnLightMode) return Promise.resolve(null);
         if (!_applyGate.shouldRunShadow) return Promise.resolve(null);
@@ -32707,24 +31607,17 @@
       // M-2c: bundled supervisor input pack 사용 여부
       const _supervisorPack = (preparedBundle && preparedBundle.supervisorInputPack) || null;
 
-      let _persistentGuidanceSuffix, _autoAdvanceTrigger, _autoAdvanceHint, _finalGuidanceSuffix;
+      let _autoAdvanceTrigger, _autoAdvanceHint;
       if (_supervisorPack) {
         // M-2c: backend 미리 조립 → 로컬 빌드 skip
-        _persistentGuidanceSuffix = _supervisorPack.persistent_guidance || "";
         _autoAdvanceTrigger       = _supervisorPack.auto_advance_trigger || "none";
         _autoAdvanceHint          = _supervisorPack.auto_advance_hint    || "";
-        _finalGuidanceSuffix      = _supervisorPack.final_guidance_suffix || _persistentGuidanceSuffix;
         debugLog("M-2c: supervisor guidance from bundle (trigger:", _autoAdvanceTrigger, "momentum:", !!_supervisorPack.momentum_packet, ")");
       } else {
-        // K-4a: persistent guidance suffix 빌드 — skeleton/empty 상태면 "" 반환
-        _persistentGuidanceSuffix = buildPersistentGuidanceSuffix(narrativeControlResult);
         // L-4a: continuityInfo.triggerMode → auto_advance_trigger
         _autoAdvanceTrigger = resolveAutoAdvanceTrigger(continuityInfo);
         // L-4b+L-4c: auto-advance reentry 힌트 빌드 — trigger != "none" 일 때만 suffix에 추가
         _autoAdvanceHint = buildAutoAdvanceHint(narrativeControlResult, _autoAdvanceTrigger);
-        _finalGuidanceSuffix = _autoAdvanceHint
-          ? (_persistentGuidanceSuffix ? _persistentGuidanceSuffix + "\n" + _autoAdvanceHint : _autoAdvanceHint)
-          : _persistentGuidanceSuffix;
       }
       if (_autoAdvanceTrigger !== "none") {
         debugLog("L-4a: auto_advance_trigger =", _autoAdvanceTrigger, "(continuityTrigger:", (continuityInfo && continuityInfo.triggerMode) || "none", ")");
@@ -33409,36 +32302,6 @@
    */
 
   /**
-   * E-3: formatSpeechStyleBlock
-   * characterResult의 speech_style_json을 파싱하여 말투 지시 블록 생성.
-   * character 블록 내부에 포함되므로 별도 budget을 차지하지 않음.
-   */
-  function formatSpeechStyleBlock(characterResult) {
-    try {
-      if (!characterResult || !Array.isArray(characterResult.items) || characterResult.items.length === 0) return "";
-      var lines = [];
-      for (var i = 0; i < characterResult.items.length; i++) {
-        var c = characterResult.items[i];
-        var speech = null;
-        try { speech = typeof c.speech_style_json === "string" ? JSON.parse(c.speech_style_json) : c.speech_style_json; } catch {}
-        if (!speech || typeof speech !== "object") continue;
-        // 최소 하나의 필드가 있어야 출력
-        var hasTone = speech.default_tone;
-        var hasHonorific = speech.honorific_style;
-        var hasNotes = speech.speech_notes;
-        if (!hasTone && !hasHonorific && !hasNotes) continue;
-        var name = formatDisplayEntityLabel(c.character_name || "?");
-        var parts = [];
-        if (hasTone) parts.push("Tone: " + speech.default_tone);
-        if (hasHonorific) parts.push("Honorific: " + speech.honorific_style);
-        if (hasNotes) parts.push("Notes: " + speech.speech_notes);
-        lines.push("• " + name + " — " + parts.join(" / "));
-      }
-      return lines.length > 0 ? lines.join("\n") : "";
-    } catch { return ""; }
-  }
-
-  /**
    * E-4: formatWorldRulesBlock
    * fetchWorldRules 결과를 받아 세계 규칙 블록 생성.
    */
@@ -33530,73 +32393,6 @@
       DEFAULT_SETTINGS.narrativeGuideStrength,
       NARRATIVE_GUIDE_STRENGTH_OPTIONS,
     );
-  }
-
-  /**
-   * K-4a: buildPersistentGuidanceSuffix
-   * narrativeControlResult (fetchNarrativeControl 반환값)를 받아
-   * supervisor system prompt에 추가할 compact 텍스트 블록을 만든다.
-   *
-   * 규칙:
-   *   - fetched=false 또는 skeletonOnly=true이면 빈 문자열 반환 (skeleton 상태는 주입하지 않음)
-   *   - 내용이 없는(공백/빈) 필드는 생략
-   *   - 목록은 최대 3개만 포함 (토큰 절약)
-   *   - "보조 컨텍스트" 임을 명시 — explicit user input 우선 원칙을 텍스트로 고지
-   */
-  function buildPersistentGuidanceSuffix(ncResult) {
-    if (!ncResult || !ncResult.fetched || ncResult.skeletonOnly) return "";
-
-    const sp = ncResult.storyPlan || {};
-    const dr = ncResult.director  || {};
-
-    // story plan 상태 자체가 empty면 의미 없는 주입 방지
-    if (
-      !sp.currentArc && !sp.narrativeGoal &&
-      (!sp.nextBeats || sp.nextBeats.length === 0) &&
-      (!dr.requiredOutcomes || dr.requiredOutcomes.length === 0) &&
-      (!dr.forbiddenMoves   || dr.forbiddenMoves.length   === 0)
-    ) {
-      return "";
-    }
-
-    const lines = ["\n[Persistent Story Guidance — multi-turn carry-over]"];
-
-    // Story Plan
-    if (sp.currentArc)      lines.push("Current arc: " + sp.currentArc);
-    if (sp.narrativeGoal)   lines.push("Narrative goal: " + sp.narrativeGoal);
-    if (Array.isArray(sp.activeTensions) && sp.activeTensions.length > 0) {
-      lines.push("Active tensions: " + sp.activeTensions.slice(0, 3).join(" / "));
-    }
-    if (Array.isArray(sp.nextBeats) && sp.nextBeats.length > 0) {
-      lines.push("Next beats to continue:");
-      sp.nextBeats.slice(0, 3).forEach(function(b) { if (b) lines.push("- " + b); });
-    }
-    if (Array.isArray(sp.continuityAnchors) && sp.continuityAnchors.length > 0) {
-      lines.push("Continuity anchors: " + sp.continuityAnchors.slice(0, 3).join(" / "));
-    }
-
-    // Director
-    if (dr.sceneMandate)    lines.push("Scene mandate: " + dr.sceneMandate);
-    if (Array.isArray(dr.requiredOutcomes) && dr.requiredOutcomes.length > 0) {
-      lines.push("Required outcomes:");
-      dr.requiredOutcomes.slice(0, 3).forEach(function(r) { if (r) lines.push("- " + r); });
-    }
-    if (Array.isArray(dr.forbiddenMoves) && dr.forbiddenMoves.length > 0) {
-      lines.push("Forbidden moves:");
-      dr.forbiddenMoves.slice(0, 3).forEach(function(f) { if (f) lines.push("- " + f); });
-    }
-    if (dr.pressureLevel && dr.pressureLevel !== "steady") {
-      lines.push("Pressure: " + dr.pressureLevel);
-    }
-    if (Array.isArray(dr.personaGuardrails) && dr.personaGuardrails.length > 0) {
-      lines.push("Persona guardrails: " + dr.personaGuardrails.slice(0, 2).join("; "));
-    }
-    if (Array.isArray(dr.worldGuardrails) && dr.worldGuardrails.length > 0) {
-      lines.push("World guardrails: " + dr.worldGuardrails.slice(0, 2).join("; "));
-    }
-
-    lines.push("(This is persistent story context. Explicit user input takes priority. Do not reference these notes mechanically.)");
-    return lines.join("\n");
   }
 
   /**
@@ -33853,7 +32649,7 @@
    * User Priority + Base Rules를 auxiliary block으로 삽입한다.
    * 실패 시 원본 payload를 그대로 반환한다.
    */
-  function applyProtectionOnlyInjection(payload, userInput) {
+  function applyProtectionOnlyInjection(payload) {
     try {
       const prot = buildProtectionBlocks(null);
       if (!prot.text) return payload;
@@ -35781,7 +34577,7 @@
       let beforeRequestRecoveredForRead = false;
       if (payloadComparableMessageCount === 0) {
         if (isSaveType(type)) {
-          orchSessionId = await resolveCanonicalWriteSessionId(await getCurrentChatSessionId(), { stage: "before_request" });
+          orchSessionId = await resolveCanonicalWriteSessionId(await getCurrentChatSessionId());
           orchHostContext = captureSessionHostContextFromCache(orchSessionId);
           const recoveredMessages = await recoverBeforeRequestMessagesForRead(orchSessionId, orchHostContext);
           if (recoveredMessages && Array.isArray(recoveredMessages.messages) && recoveredMessages.messages.length > 0) {
@@ -35811,7 +34607,7 @@
       const runtimeTokenInfo = extractRuntimeCurrentChatTokenInfo(payload, messages);
 
       if (!orchSessionId) {
-        orchSessionId = await resolveCanonicalWriteSessionId(await getCurrentChatSessionId(), { stage: "before_request" });
+        orchSessionId = await resolveCanonicalWriteSessionId(await getCurrentChatSessionId());
       }
       if (!orchHostContext) {
         orchHostContext = captureSessionHostContextFromCache(orchSessionId);
@@ -36363,7 +35159,7 @@
           syncRuntimeStateFromTurnTrace(lastOrchResult._trace);
         }
         commitOrchestrationDirtySnapshotOr1c(orchSessionId, orchestrationDirtySignals);
-        return applyProtectionOnlyInjection(payload, userInput);
+        return applyProtectionOnlyInjection(payload);
       }
       // orchestration이 스킵되었어도 최소 trace를 보장
       if (!lastOrchResult._trace) {
@@ -39154,7 +37950,6 @@
 
   function resetSessionRoutingRuntimeCaches() {
     _sessionCache = { charIdx: null, chatIdx: null, sessionId: null, stableCharacterId: "", observedChatUniqueId: "" };
-    _sessionReadCompatCache = { cacheKey: "", plan: null, cachedAt: 0 };
     _sessionRoutingTurnBaselines.clear();
     _sessionMigrationApplyInFlight.clear();
     _rawInputBySession.clear();
@@ -39222,7 +38017,7 @@
       if (Object.keys(_sessionMigrationAudit.byPrimary).length === 0) {
         safeStorageRemove(SESSION_MIGRATION_AUDIT_KEY);
       } else {
-        saveSessionMigrationAudit(true);
+        saveSessionMigrationAudit();
       }
     }
     return removed;
@@ -39250,7 +38045,7 @@
       if (Object.keys(_sessionMigrationApply.byPair).length === 0) {
         safeStorageRemove(SESSION_MIGRATION_APPLY_KEY);
       } else {
-        saveSessionMigrationApplyState(true);
+        saveSessionMigrationApplyState();
       }
     }
     return removed;
@@ -39427,58 +38222,6 @@
     return true;
   }
 
-  // ──────────────────────────────────────────────────────────────
-  // [SESSION EXPORT — Sprint 3-C-2]
-  // ──────────────────────────────────────────────────────────────
-
-  let _exportState = { loading: false, error: null };
-
-  async function exportSession(sessionId) {
-    if (!sessionId) {
-      alert(t('export.noSession'));
-      return;
-    }
-    if (_exportState.loading) return;
-
-    const shortId = sessionId.length > 30 ? sessionId.slice(0, 15) + "…" + sessionId.slice(-10) : sessionId;
-    const confirmed = await showConfirmModal("Session Export",
-      "[Session Export]\n\n" +
-      t('export.confirmTarget') + " " + shortId + "\n\n" +
-      t('export.confirmDesc') + "\n\n" + t('common.confirmContinue')
-    );
-    if (!confirmed) return;
-
-    _exportState.loading = true;
-    _exportState.error = null;
-    refreshExplorerUI();
-
-    try {
-      const encodedSid = encodeURIComponent(sessionId);
-      const result = await safeCall(
-        () => bridgeFetch("/sessions/" + encodedSid + "/export", { timeoutMs: 0 }),
-        null, "exportSession"
-      );
-
-      _exportState.loading = false;
-
-      if (!result || result.status !== "ok") {
-        _exportState.error = (result && result.detail) ? result.detail : t('export.failed');
-        refreshExplorerUI();
-        alert("Export " + t('common.failed') + ": " + _exportState.error);
-        return;
-      }
-
-      // export 성공 — modal 표시
-      showExportModal(result);
-
-    } catch (err) {
-      _exportState.loading = false;
-      _exportState.error = err.message || t('common.unknownError');
-      refreshExplorerUI();
-      alert("Export " + t('common.error') + ": " + _exportState.error);
-    }
-  }
-
   function showConfirmModal(title, message) {
     const existing = document.getElementById("mo-confirm-modal");
     if (existing) existing.remove();
@@ -39521,81 +38264,6 @@
       document.getElementById("mo-confirm-close-btn").addEventListener("click", () => finish(false));
       document.getElementById("mo-confirm-cancel-btn").addEventListener("click", () => finish(false));
       document.getElementById("mo-confirm-ok-btn").addEventListener("click", () => finish(true));
-    });
-  }
-
-  function showExportModal(exportData) {
-    // 기존 모달 제거
-    const existing = document.getElementById("mo-export-modal");
-    if (existing) existing.remove();
-
-    const jsonStr = JSON.stringify(exportData, null, 2);
-    const summary = exportData.summary || {};
-    const sid = exportData.chat_session_id || "?";
-    const shortSid = sid.length > 35 ? sid.slice(0, 15) + "…" + sid.slice(-10) : sid;
-
-    const modal = document.createElement("div");
-    modal.id = "mo-export-modal";
-    modal.className = "mo-export-overlay";
-    modal.innerHTML =
-      '<div class="mo-export-panel">' +
-        '<div class="mo-export-hdr">' +
-          '<h3>📦 Session Export</h3>' +
-          '<button class="mo-close" id="mo-export-close-btn">✕</button>' +
-        '</div>' +
-        '<div class="mo-export-info">' +
-          '<div><strong>Session:</strong> ' + escapeAttr(shortSid) + '</div>' +
-          '<div><strong>Exported:</strong> ' + escapeAttr(exportData.exported_at || "?") + '</div>' +
-          '<div><strong>Chat Logs:</strong> ' + (summary.chat_logs_count ?? 0) +
-            ' · <strong>Memories:</strong> ' + (summary.memories_count ?? 0) +
-            ' · <strong>KG Triples:</strong> ' + (summary.kg_triples_count ?? 0) +
-          '</div>' +
-        '</div>' +
-        '<div class="mo-export-actions">' +
-          '<button class="mo-btn mo-btn-primary" id="mo-export-download-btn">' + t('export.downloadBtn') + '</button>' +
-          '<button class="mo-btn mo-btn-info" id="mo-export-copy-btn">' + t('export.copyBtn') + '</button>' +
-        '</div>' +
-        '<div class="mo-export-json-wrap">' +
-          '<textarea class="mo-export-json" id="mo-export-json-textarea" readonly>' + escapeAttr(jsonStr) + '</textarea>' +
-        '</div>' +
-      '</div>';
-
-    document.body.appendChild(modal);
-
-    // 이벤트 연결
-    document.getElementById("mo-export-close-btn").addEventListener("click", () => modal.remove());
-    modal.addEventListener("click", (e) => { if (e.target === modal) modal.remove(); });
-
-    document.getElementById("mo-export-download-btn").addEventListener("click", () => {
-      try {
-        const blob = new Blob([JSON.stringify(exportData, null, 2)], { type: "application/json" });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement("a");
-        const ts = (exportData.exported_at || new Date().toISOString()).replace(/[:.]/g, "-").slice(0, 19);
-        const safeSid = (sid || "session").replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 40);
-        a.href = url;
-        a.download = "session_export_" + safeSid + "_" + ts + ".json";
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        URL.revokeObjectURL(url);
-      } catch (err) {
-        alert(t('export.downloadFailed') + ": " + (err.message || "unknown"));
-      }
-    });
-
-    document.getElementById("mo-export-copy-btn").addEventListener("click", () => {
-      try {
-        const textarea = document.getElementById("mo-export-json-textarea");
-        if (textarea) {
-          textarea.select();
-          document.execCommand("copy");
-          const btn = document.getElementById("mo-export-copy-btn");
-          if (btn) btn.textContent = t('export.copied');
-        }
-      } catch {
-        alert(t('export.copyFailed'));
-      }
     });
   }
 
@@ -41515,48 +40183,6 @@
     }
     return Array.from(byTurn.values())
       .map(entry => sanitizeChatLogRepairEntry(entry, sourceType))
-      .filter(Boolean)
-      .sort((left, right) => left.turn_index - right.turn_index);
-  }
-
-  function buildChatLogRepairEntriesFromComparableMessages(messages, trackedTurnIndex, sourceType) {
-    const comparableMessages = Array.isArray(messages)
-      ? messages.map(extractComparableMessageRoleAndContent).filter(Boolean)
-      : [];
-    if (comparableMessages.length === 0) return [];
-
-    const ledgerState = buildRollbackTurnLedgerOr1f(comparableMessages, trackedTurnIndex);
-    const maxCompletedTurn = Math.max(
-      Number(ledgerState && ledgerState.trackedTurnIndex || 0),
-      Number(ledgerState && ledgerState.assistantMessageCount || 0),
-      0
-    );
-    const byTurn = new Map();
-
-    for (const ledgerEntry of Array.isArray(ledgerState && ledgerState.entries) ? ledgerState.entries : []) {
-      const comparable = comparableMessages[ledgerEntry.messageIndex];
-      const turnIndex = parseInt(ledgerEntry && ledgerEntry.turnIndex, 10);
-      const role = String(ledgerEntry && ledgerEntry.role || "").trim().toLowerCase();
-      if (!comparable || isNaN(turnIndex) || turnIndex < 1 || turnIndex > maxCompletedTurn) continue;
-      if (role !== "user" && role !== "assistant") continue;
-
-      const content = String(comparable.content || "");
-      if (!content) continue;
-
-      const entry = byTurn.get(turnIndex) || {
-        turn_index: turnIndex,
-        user_content: "",
-        assistant_content: "",
-        created_at: "",
-        source: String(sourceType || "active_chat"),
-      };
-      if (role === "user" && !entry.user_content) entry.user_content = content;
-      if (role === "assistant" && !entry.assistant_content) entry.assistant_content = content;
-      byTurn.set(turnIndex, entry);
-    }
-
-    return Array.from(byTurn.values())
-      .map(entry => sanitizeChatLogRepairEntry(entry, sourceType || "active_chat"))
       .filter(Boolean)
       .sort((left, right) => left.turn_index - right.turn_index);
   }
@@ -43794,9 +42420,6 @@
       const label = escapeAttr(getSessionDisplayLabel(s.chat_session_id, false)) + " (" + (s.chat_logs_count || 0) + " logs)";
       return `<option value="${escapeAttr(s.chat_session_id)}">${label}</option>`;
     }).join("");
-
-    const selA = _compare.sessionA || "";
-    const selB = _compare.sessionB || "";
 
     let pickerHtml = `<div style="margin-bottom:8px">
       <button class="mo-btn mo-btn-info" id="mo-compare-collapse">${t('compare.collapseBtn')}</button>
@@ -46730,7 +45353,6 @@
     if (!_explorer.viewModel) composePresentationViewModels();
     const viewModel = _explorer.viewModel;
     const selectedSid = _explorer.selectedSessionId;
-    const liveSid = _explorer.activeChatSessionId;
     const debugToolsVisible = managementMode && !!settings.debug;
     const sidDisplay = selectedSid ? getSessionDisplayLabel(selectedSid, true) : t('explorer.sessions.empty');
 
@@ -55578,7 +54200,6 @@ button:disabled,input:disabled,select:disabled,textarea:disabled{opacity:.45;cur
           _settingsTabScrollTops[prevTab] = body.scrollTop || 0;
         }
         _settingsActiveTab = tab;
-        _setActiveSettingsTabForTimeline = setActiveSettingsTab;
         if (prevPrimaryTab !== nextPrimaryTab || (nextPrimaryTab === "reference" && prevTab !== tab)) {
           const canvas = document.getElementById("mo-timeline-worldline-canvas");
           if (canvas) unmountTimelineWorldlineCanvas(canvas);
@@ -55930,7 +54551,6 @@ button:disabled,input:disabled,select:disabled,textarea:disabled{opacity:.45;cur
           nextTab.focus();
         });
       });
-      _setActiveSettingsTabForTimeline = setActiveSettingsTab;
       if (_settingsActiveTab === "timeline") attachTimelineEvents();
       if (_settingsActiveTab === "archive" || _settingsActiveTab === "memory_admin") attachExplorerEvents();
       if (_settingsActiveTab === "persona") attachPersonaCapsuleEvents();
