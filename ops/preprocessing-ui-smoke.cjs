@@ -39,7 +39,8 @@ const fixture = {
   ])) }
 };
 const css = source.match(/const PANEL_CSS = \x60([\s\S]*?)\x60;/)[1];
-const renderer = owner('  async function renderSettingsPanel(options)', '\n  async function closeSettingsPanel()');
+const renderer = owner('  const SETTINGS_FAMILY_TABS =', '  // The button of the top row that a tab belongs to.')
+  + owner('  async function renderSettingsPanel(options)', '\n  async function closeSettingsPanel()');
 const loader = owner('  async function loadMemoryPreprocessingPanel()', '\n  async function savePromptEditorPrompt(');
 const providers = source.match(/const LLM_PROVIDER_OPTIONS = Object.freeze\((\[[^\n]+?\])\);/)[1];
 const version = source.match(/const VERSION = ("[^"]+");/)[1];

@@ -593,7 +593,13 @@ func TestArchiveCenterJSWorkspaceTabStateRuntime(t *testing.T) {
 		}
 	}
 	src := readArchiveCenterJS(t)
-	setActiveTab := extractJSFunctionBlockForTest(t, src, "function setActiveSettingsTab(tab)")
+	familiesStart := strings.Index(src, "  const SETTINGS_FAMILY_TABS =")
+	familiesEnd := strings.Index(src, "  // The button of the top row that a tab belongs to.")
+	if familiesStart < 0 || familiesEnd < familiesStart {
+		t.Fatal("Archive Center.js is missing the lists of nested tabs")
+	}
+	setActiveTab := src[familiesStart:familiesEnd] +
+		extractJSFunctionsForTest(t, src, "primarySettingsTab", "markActiveTabButtons", "loadSettingsTabContent", "setActiveSettingsTab")
 	script := `
 const assert = (condition, message) => { if (!condition) throw new Error(message); };
 class FakeClassList {

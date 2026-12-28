@@ -1368,11 +1368,11 @@ let saveResult = true;
 function sanitizeEnumValue(value, fallback, options) {
   return options.includes(value) ? value : fallback;
 }
-function $(id) {
+const document = { getElementById(id) {
   if (id === "mo-uiLanguage") return selector;
   if (id === "mo-save-status") return statusEl;
   return null;
-}
+} };
 async function updateSettings(patch) {
   savedPayloads.push(patch);
   if (!saveResult) return false;

@@ -48480,8 +48480,8 @@ button:disabled,input:disabled,select:disabled,textarea:disabled{opacity:.45;cur
       const guideModeDashboardState = lastGuideSupervisor && lastGuideSupervisor.guideMode
         ? { status: "ok", detail: String(lastGuideSupervisor.guideMode) + (lastGuideSupervisor.guideModeBasis ? " / " + String(lastGuideSupervisor.guideModeBasis) : "") }
         : { status: "unknown", detail: t("dash.status.value.notYet") };
-      const settingsFamilyActive = ["settings", "review", "prompt", "dashboard", "debug"].includes(_settingsActiveTab);
-      const extensionsFamilyActive = ["reference", "persona", "lorebook", "memory-preprocessing", "jev", "body-tracking", "find-replace"].includes(_settingsActiveTab);
+      const settingsFamilyActive = SETTINGS_FAMILY_TABS.includes(_settingsActiveTab);
+      const extensionsFamilyActive = EXTENSION_FAMILY_TABS.includes(_settingsActiveTab);
       if (_settingsActiveTab === "persona") {
         await personaCapsuleResolveSessionDefaults();
       }
@@ -49861,6 +49861,243 @@ ${renderDebugTabPanel(s, settingsDatabaseResetButtonHtml, rs)}
     }
   }
 
+  const SETTINGS_FAMILY_TABS = ["settings", "review", "prompt", "dashboard", "debug"];
+  const EXTENSION_FAMILY_TABS = ["reference", "persona", "lorebook", "memory-preprocessing", "jev", "body-tracking", "find-replace"];
+
+  // The button of the top row that a tab belongs to.
+  function primarySettingsTab(tab) {
+    if (SETTINGS_FAMILY_TABS.includes(tab)) return "settings";
+    return EXTENSION_FAMILY_TABS.includes(tab) ? "reference" : tab;
+  }
+
+  function markActiveTabButtons(selector, attribute, value) {
+    document.querySelectorAll(selector).forEach((el) => {
+      const active = el.getAttribute(attribute) === value;
+      el.classList.toggle("is-active", active);
+      el.setAttribute("aria-selected", active ? "true" : "false");
+      el.tabIndex = active ? 0 : -1;
+    });
+  }
+
+  // Asks for what the newly opened tab shows.
+  function loadSettingsTabContent(tab) {
+    if (tab === "prompt") {
+      loadPromptEditor(false);
+    }
+    if (tab === "persona") {
+      personaCapsuleResolveSessionDefaults().then(() => {
+        personaCapsuleRefreshUI();
+      }).catch(() => {});
+    }
+    if (tab === "archive" || tab === "memory_admin") {
+      const inspectionSessionId = String(_timelineState.selectedSessionId || _timelineState.sessionId || "");
+      explorerChangeSession(inspectionSessionId, false);
+      if (tab === "archive") {
+        explorerShowTabLoading(_explorer.activeTab);
+        explorerRenderActiveTabShell();
+        explorerLoadTab(_explorer.activeTab, true).then(() => {
+          refreshExplorerUI({ preserveScroll: false });
+        }).catch(() => {});
+      } else {
+        refreshExplorerUI({ preserveScroll: false });
+      }
+    }
+    if (tab === "reference") {
+      if (_referenceLibraryState.works.length === 0) {
+        referenceLibraryLoadWorks().catch(() => {});
+      } else if (_referenceLibraryState.panelView === "binding") {
+        referenceLibraryLoadBindings().catch(() => {});
+      } else {
+        referenceLibraryRefreshUI();
+      }
+    }
+  }
+
+  function setActiveSettingsTab(tab) {
+    if (!tab) return;
+    if (tab === "detail") tab = "timeline";
+    const prevTab = _settingsActiveTab || "timeline";
+    const body = document.querySelector("#mo-settings-overlay .mo-workspace") || document.querySelector(".mo-workspace");
+    const viewportScrollState = captureSettingsViewportScrollState();
+    const prevPrimaryTab = primarySettingsTab(prevTab);
+    const nextPrimaryTab = primarySettingsTab(tab);
+    if (body && prevTab && prevTab !== tab) {
+      _settingsTabScrollTops[prevTab] = body.scrollTop || 0;
+    }
+    _settingsActiveTab = tab;
+    if (prevPrimaryTab !== nextPrimaryTab || (nextPrimaryTab === "reference" && prevTab !== tab)) {
+      const canvas = document.getElementById("mo-timeline-worldline-canvas");
+      if (canvas) unmountTimelineWorldlineCanvas(canvas);
+      renderSettingsPanel({ recompose: true }).then(() => {
+        const activeTabButton = document.querySelector('.mo-tab-btn[data-tab="' + nextPrimaryTab + '"]');
+        if (activeTabButton && typeof activeTabButton.focus === "function") activeTabButton.focus();
+      }).catch(() => {});
+      return;
+    }
+    markActiveTabButtons(".mo-tab-btn", "data-tab", nextPrimaryTab);
+    document.querySelectorAll(".mo-tab-panel").forEach((panel) => {
+      const active = panel.getAttribute("data-tab-panel") === tab;
+      panel.classList.toggle("is-active", active);
+      panel.setAttribute("aria-hidden", active ? "false" : "true");
+    });
+    markActiveTabButtons(".mo-settings-subtabs .mo-subtab-btn", "data-tab-jump", tab);
+    const settingsFooter = document.querySelector("#mo-settings-overlay .mo-footer");
+    if (settingsFooter) settingsFooter.hidden = tab !== "settings";
+    loadSettingsTabContent(tab);
+    if (body && prevTab !== tab) {
+      const hasSavedScroll = Object.prototype.hasOwnProperty.call(_settingsTabScrollTops, tab);
+      const nextScrollTop = hasSavedScroll ? _settingsTabScrollTops[tab] : 0;
+      const restoreTabScroll = () => {
+        if (viewportScrollState) viewportScrollState.bodyScrollTop = nextScrollTop;
+        body.scrollTop = nextScrollTop;
+        restoreSettingsViewportScrollState(viewportScrollState);
+      };
+      try {
+        requestAnimationFrame(() => {
+          restoreTabScroll();
+          requestAnimationFrame(restoreTabScroll);
+        });
+      } catch {
+        restoreTabScroll();
+      }
+    }
+  }
+
+  async function applyUiLanguageChange(nextLang) {
+    const $ = (id) => document.getElementById(id);
+    const normalized = sanitizeEnumValue(nextLang, DEFAULT_SETTINGS.uiLanguage, UI_LANGUAGE_OPTIONS);
+    const prevLang = settings.uiLanguage || DEFAULT_SETTINGS.uiLanguage;
+    const selector = $("mo-uiLanguage");
+    if (normalized === prevLang) return;
+    if (selector) selector.disabled = true;
+    const prevActiveTab = _settingsActiveTab || "timeline";
+    const saved = await updateSettings({ uiLanguage: normalized });
+    if (!saved) {
+      if (selector) {
+        selector.value = prevLang;
+        selector.disabled = false;
+      }
+      const statusEl = $("mo-save-status");
+      if (statusEl) {
+        statusEl.textContent = t("settings.status.saveFailed", prevLang);
+        statusEl.style.color = "#e74c3c";
+      }
+      return;
+    }
+    _settingsActiveTab = prevActiveTab;
+    await closeSettingsPanel();
+    await renderSettingsPanel();
+  }
+
+  // The lorebook view of the extensions. One thing at a time: while a read is
+  // under way, further clicks are ignored. Returns what keeps its refresh button
+  // disabled meanwhile.
+  function attachLorebookReferenceEvents($) {
+    let busy = false;
+    const syncRefreshButton = () => {
+      const button = $("mo-refresh-lorebook-reference");
+      if (button && busy) button.disabled = true;
+    };
+    const whileBusy = async (work) => {
+      busy = true;
+      syncRefreshButton();
+      try {
+        await work();
+      } finally {
+        busy = false;
+        updateLorebookReferenceManagementStatus();
+      }
+    };
+    const fetchAndShow = async (reset) => {
+      const pending = explorerFetchLorebook(reset);
+      updateLorebookReferenceManagementStatus();
+      await pending;
+    };
+    const root = $("mo-lorebook-reference-root");
+    if (!root) return syncRefreshButton;
+    root.addEventListener("change", async (event) => {
+      const target = event.target;
+      if (!target || target.id !== "mo-lorebook-session-select" || busy) return;
+      const sessionId = String(target.value || "").trim();
+      if (!sessionId) return;
+      await whileBusy(async () => {
+        await selectWorkspaceSession(sessionId, "lorebook");
+        await fetchAndShow(true);
+      });
+    });
+    root.addEventListener("click", async (event) => {
+      const target = event.target;
+      if (!target || !target.closest || busy) return;
+      const expandButton = target.closest(".mo-ex-expand-btn");
+      if (expandButton) {
+        const item = expandButton.closest(".mo-ex-item");
+        const ordinal = item ? parseInt(item.dataset.expandId, 10) : NaN;
+        if (item && item.dataset.expandType === "lore" && !isNaN(ordinal)) {
+          explorerToggleExpand("lore", ordinal);
+          updateLorebookReferenceManagementStatus();
+        }
+        return;
+      }
+      if (target.closest('.mo-ex-more-btn[data-more-type="lorebook"]')) {
+        await whileBusy(() => fetchAndShow(false));
+        return;
+      }
+      const refreshButton = target.closest("#mo-refresh-lorebook-reference");
+      if (!refreshButton || refreshButton.disabled) return;
+      await whileBusy(async () => {
+        const statusEl = $("mo-lorebook-reference-status");
+        if (statusEl) statusEl.textContent = "reading_host_lorebook";
+        try {
+          await syncCurrentLorebookReference({ force: true });
+          await fetchAndShow(true);
+        } catch (err) {
+          _explorer.lorebook.error = String(err && err.message || err);
+        }
+      });
+    });
+    return syncRefreshButton;
+  }
+
+  // Arrow keys, Home and End move along a row of tabs.
+  function tabReachedByKey(e, btn, tabs) {
+    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return null;
+    const currentIndex = tabs.indexOf(btn);
+    if (currentIndex < 0) return null;
+    e.preventDefault();
+    if (e.key === "Home") return tabs[0];
+    if (e.key === "End") return tabs[tabs.length - 1];
+    return tabs[(currentIndex + (e.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length];
+  }
+
+  function attachSettingsTabEvents() {
+    document.querySelectorAll(".mo-tab-btn").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.preventDefault();
+        const tab = btn.getAttribute("data-tab");
+        if (tab && tab !== _settingsActiveTab) setActiveSettingsTab(tab);
+      });
+      btn.addEventListener("keydown", (e) => {
+        const nextTab = tabReachedByKey(e, btn, Array.from(document.querySelectorAll("#mo-main-tabs .mo-tab-btn")));
+        if (!nextTab) return;
+        nextTab.focus();
+        nextTab.click();
+      });
+    });
+    document.querySelectorAll("[data-tab-jump]").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.preventDefault();
+        setActiveSettingsTab(btn.getAttribute("data-tab-jump") || "timeline");
+      });
+      btn.addEventListener("keydown", (e) => {
+        const row = btn.closest(".mo-settings-subtabs");
+        const nextTab = tabReachedByKey(e, btn, row ? Array.from(row.querySelectorAll("[data-tab-jump]")) : []);
+        if (!nextTab) return;
+        nextTab.click();
+        nextTab.focus();
+      });
+    });
+  }
+
   function attachSettingsEvents() {
     try {
       const $ = (id) => document.getElementById(id);
@@ -49880,123 +50117,6 @@ ${renderDebugTabPanel(s, settingsDatabaseResetButtonHtml, rs)}
         if (e.target.id === "mo-settings-overlay") closeSettingsPanel();
       });
 
-      function setActiveSettingsTab(tab) {
-        if (!tab) return;
-        if (tab === "detail") tab = "timeline";
-        const prevTab = _settingsActiveTab || "timeline";
-        const body = document.querySelector("#mo-settings-overlay .mo-workspace") || document.querySelector(".mo-workspace");
-        const viewportScrollState = captureSettingsViewportScrollState();
-        const settingsRoutes = ["settings", "review", "prompt", "dashboard", "debug"];
-        const extensionRoutes = ["reference", "persona", "lorebook", "memory-preprocessing", "jev", "body-tracking", "find-replace"];
-        const prevPrimaryTab = settingsRoutes.includes(prevTab) ? "settings" : (extensionRoutes.includes(prevTab) ? "reference" : prevTab);
-        const nextPrimaryTab = settingsRoutes.includes(tab) ? "settings" : (extensionRoutes.includes(tab) ? "reference" : tab);
-        if (body && prevTab && prevTab !== tab) {
-          _settingsTabScrollTops[prevTab] = body.scrollTop || 0;
-        }
-        _settingsActiveTab = tab;
-        if (prevPrimaryTab !== nextPrimaryTab || (nextPrimaryTab === "reference" && prevTab !== tab)) {
-          const canvas = document.getElementById("mo-timeline-worldline-canvas");
-          if (canvas) unmountTimelineWorldlineCanvas(canvas);
-          renderSettingsPanel({ recompose: true }).then(() => {
-            const activeTabButton = document.querySelector('.mo-tab-btn[data-tab="' + nextPrimaryTab + '"]');
-            if (activeTabButton && typeof activeTabButton.focus === "function") activeTabButton.focus();
-          }).catch(() => {});
-          return;
-        }
-        const topTab = extensionRoutes.includes(tab) ? "reference" : (settingsRoutes.includes(tab) ? "settings" : tab);
-        document.querySelectorAll(".mo-tab-btn").forEach((el) => {
-          const active = el.getAttribute("data-tab") === topTab;
-          el.classList.toggle("is-active", active);
-          el.setAttribute("aria-selected", active ? "true" : "false");
-          el.tabIndex = active ? 0 : -1;
-        });
-        document.querySelectorAll(".mo-tab-panel").forEach((panel) => {
-          const active = panel.getAttribute("data-tab-panel") === tab;
-          panel.classList.toggle("is-active", active);
-          panel.setAttribute("aria-hidden", active ? "false" : "true");
-        });
-        document.querySelectorAll(".mo-settings-subtabs .mo-subtab-btn").forEach((el) => {
-          const active = el.getAttribute("data-tab-jump") === tab;
-          el.classList.toggle("is-active", active);
-          el.setAttribute("aria-selected", active ? "true" : "false");
-          el.tabIndex = active ? 0 : -1;
-        });
-        const settingsFooter = document.querySelector("#mo-settings-overlay .mo-footer");
-        if (settingsFooter) settingsFooter.hidden = tab !== "settings";
-        if (tab === "prompt") {
-          loadPromptEditor(false);
-        }
-        if (tab === "persona") {
-          personaCapsuleResolveSessionDefaults().then(() => {
-            personaCapsuleRefreshUI();
-          }).catch(() => {});
-        }
-        if (tab === "archive" || tab === "memory_admin") {
-          const inspectionSessionId = String(_timelineState.selectedSessionId || _timelineState.sessionId || "");
-          explorerChangeSession(inspectionSessionId, false);
-          if (tab === "archive") {
-            explorerShowTabLoading(_explorer.activeTab);
-            explorerRenderActiveTabShell();
-            explorerLoadTab(_explorer.activeTab, true).then(() => {
-              refreshExplorerUI({ preserveScroll: false });
-            }).catch(() => {});
-          } else {
-            refreshExplorerUI({ preserveScroll: false });
-          }
-        }
-        if (tab === "reference") {
-          if (_referenceLibraryState.works.length === 0) {
-            referenceLibraryLoadWorks().catch(() => {});
-          } else if (_referenceLibraryState.panelView === "binding") {
-            referenceLibraryLoadBindings().catch(() => {});
-          } else {
-            referenceLibraryRefreshUI();
-          }
-        }
-        if (body && prevTab !== tab) {
-          const hasSavedScroll = Object.prototype.hasOwnProperty.call(_settingsTabScrollTops, tab);
-          const nextScrollTop = hasSavedScroll ? _settingsTabScrollTops[tab] : 0;
-          const restoreTabScroll = () => {
-            if (viewportScrollState) viewportScrollState.bodyScrollTop = nextScrollTop;
-            body.scrollTop = nextScrollTop;
-            restoreSettingsViewportScrollState(viewportScrollState);
-          };
-          try {
-            requestAnimationFrame(() => {
-              restoreTabScroll();
-              requestAnimationFrame(restoreTabScroll);
-            });
-          } catch {
-            restoreTabScroll();
-          }
-        }
-      }
-
-      async function applyUiLanguageChange(nextLang) {
-        const normalized = sanitizeEnumValue(nextLang, DEFAULT_SETTINGS.uiLanguage, UI_LANGUAGE_OPTIONS);
-        const prevLang = settings.uiLanguage || DEFAULT_SETTINGS.uiLanguage;
-        const selector = $("mo-uiLanguage");
-        if (normalized === prevLang) return;
-        if (selector) selector.disabled = true;
-        const prevActiveTab = _settingsActiveTab || "timeline";
-        const saved = await updateSettings({ uiLanguage: normalized });
-        if (!saved) {
-          if (selector) {
-            selector.value = prevLang;
-            selector.disabled = false;
-          }
-          const statusEl = $("mo-save-status");
-          if (statusEl) {
-            statusEl.textContent = t("settings.status.saveFailed", prevLang);
-            statusEl.style.color = "#e74c3c";
-          }
-          return;
-        }
-        _settingsActiveTab = prevActiveTab;
-        await closeSettingsPanel();
-        await renderSettingsPanel();
-      }
-
       const uiLanguageSelect = $("mo-uiLanguage");
       if (uiLanguageSelect) {
         uiLanguageSelect.addEventListener("change", () => {
@@ -50004,125 +50124,14 @@ ${renderDebugTabPanel(s, settingsDatabaseResetButtonHtml, rs)}
         });
       }
 
-      const lorebookReferenceRoot = $("mo-lorebook-reference-root");
-      let lorebookReferenceControlBusy = false;
-      const syncLorebookRefreshButton = () => {
-        const button = $("mo-refresh-lorebook-reference");
-        if (button && lorebookReferenceControlBusy) {
-          button.disabled = true;
-        }
-      };
-      syncLorebookRefreshButton();
-      if (lorebookReferenceRoot) {
-        lorebookReferenceRoot.addEventListener("change", async (event) => {
-          const target = event.target;
-          if (!target || target.id !== "mo-lorebook-session-select" || lorebookReferenceControlBusy) return;
-          const sessionId = String(target.value || "").trim();
-          if (!sessionId) return;
-          lorebookReferenceControlBusy = true;
-          syncLorebookRefreshButton();
-          try {
-            await selectWorkspaceSession(sessionId, "lorebook");
-            const pending = explorerFetchLorebook(true);
-            updateLorebookReferenceManagementStatus();
-            await pending;
-          } finally {
-            lorebookReferenceControlBusy = false;
-            updateLorebookReferenceManagementStatus();
-          }
-        });
-        lorebookReferenceRoot.addEventListener("click", async (event) => {
-          const target = event.target;
-          if (!target || lorebookReferenceControlBusy) return;
-          const expandButton = target.closest && target.closest(".mo-ex-expand-btn");
-          if (expandButton) {
-            const item = expandButton.closest(".mo-ex-item");
-            const ordinal = item ? parseInt(item.dataset.expandId, 10) : NaN;
-            if (item && item.dataset.expandType === "lore" && !isNaN(ordinal)) {
-              explorerToggleExpand("lore", ordinal);
-              updateLorebookReferenceManagementStatus();
-            }
-            return;
-          }
-          const loadMoreButton = target.closest && target.closest('.mo-ex-more-btn[data-more-type="lorebook"]');
-          if (loadMoreButton) {
-            lorebookReferenceControlBusy = true;
-            try {
-              const pending = explorerFetchLorebook(false);
-              updateLorebookReferenceManagementStatus();
-              await pending;
-            } finally {
-              lorebookReferenceControlBusy = false;
-              updateLorebookReferenceManagementStatus();
-            }
-            return;
-          }
-          const refreshButton = target.closest && target.closest("#mo-refresh-lorebook-reference");
-          if (!refreshButton || refreshButton.disabled) return;
-          const statusEl = $("mo-lorebook-reference-status");
-          lorebookReferenceControlBusy = true;
-          syncLorebookRefreshButton();
-          if (statusEl) statusEl.textContent = "reading_host_lorebook";
-          try {
-            await syncCurrentLorebookReference({ force: true });
-            const pending = explorerFetchLorebook(true);
-            updateLorebookReferenceManagementStatus();
-            await pending;
-          } catch (err) {
-            _explorer.lorebook.error = String(err && err.message || err);
-          } finally {
-            lorebookReferenceControlBusy = false;
-            updateLorebookReferenceManagementStatus();
-          }
-        });
-      }
+      const syncLorebookRefreshButton = attachLorebookReferenceEvents($);
       attachDebugModeEvents($, setActiveSettingsTab);
+      attachSettingsTabEvents();
 
-      // 상단 탭 전환
-      document.querySelectorAll(".mo-tab-btn").forEach((btn) => {
-        btn.addEventListener("click", (e) => {
-          e.preventDefault();
-          const tab = btn.getAttribute("data-tab");
-          if (!tab || tab === _settingsActiveTab) return;
-          setActiveSettingsTab(tab);
-        });
-        btn.addEventListener("keydown", (e) => {
-          if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
-          const tabs = Array.from(document.querySelectorAll("#mo-main-tabs .mo-tab-btn"));
-          const currentIndex = tabs.indexOf(btn);
-          if (currentIndex < 0 || tabs.length === 0) return;
-          e.preventDefault();
-          const nextIndex = e.key === "Home" ? 0
-            : e.key === "End" ? tabs.length - 1
-            : (currentIndex + (e.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length;
-          tabs[nextIndex].focus();
-          tabs[nextIndex].click();
-        });
-      });
-      document.querySelectorAll("[data-tab-jump]").forEach((btn) => {
-        btn.addEventListener("click", (e) => {
-          e.preventDefault();
-          setActiveSettingsTab(btn.getAttribute("data-tab-jump") || "timeline");
-        });
-        btn.addEventListener("keydown", (e) => {
-          if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) return;
-          const container = btn.closest(".mo-settings-subtabs");
-          const tabs = container ? Array.from(container.querySelectorAll("[data-tab-jump]")) : [];
-          const currentIndex = tabs.indexOf(btn);
-          if (currentIndex < 0 || tabs.length === 0) return;
-          e.preventDefault();
-          const nextIndex = e.key === "Home" ? 0
-            : e.key === "End" ? tabs.length - 1
-            : (currentIndex + (e.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length;
-          const nextTab = tabs[nextIndex];
-          nextTab.click();
-          nextTab.focus();
-        });
-      });
       if (_settingsActiveTab === "timeline") attachTimelineEvents();
       if (_settingsActiveTab === "archive" || _settingsActiveTab === "memory_admin") attachExplorerEvents();
       if (_settingsActiveTab === "persona") attachPersonaCapsuleEvents();
-      if (!["settings", "review", "prompt", "dashboard", "debug"].includes(_settingsActiveTab)) return;
+      if (!SETTINGS_FAMILY_TABS.includes(_settingsActiveTab)) return;
 
       bindSettingsRangeSyncEvents(document);
       const syncAllRangesFromInputs = () => syncSettingsRangesFromInputs(document);
@@ -50157,7 +50166,6 @@ ${renderDebugTabPanel(s, settingsDatabaseResetButtonHtml, rs)}
       function getCurrentUiRequestTimeoutMs() {
         return getRequestTimeoutSettingMs(($("mo-requestTimeoutMs") || { value: settings.requestTimeoutMs }).value);
       }
-
 
       async function withUiBridgeSettings(fn) {
         const bridgeSettings = {

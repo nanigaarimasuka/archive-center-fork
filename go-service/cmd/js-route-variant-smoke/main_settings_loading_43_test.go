@@ -32,6 +32,7 @@ const assert = require('node:assert/strict');
 const nodes = new Map(), pending = [], failures = [];
 let shown = 0, attached = 0, panelOpen = false, _settingsPanelRenderRequestId = 0;
 let _settingsActiveTab = 'settings';
+const SETTINGS_FAMILY_TABS = ['settings', 'review', 'prompt', 'dashboard', 'debug'], EXTENSION_FAMILY_TABS = ['reference', 'persona', 'lorebook'];
 const settings = {bridgeUrl:'http://100.64.0.10:28080',memoryDeliveryBudgets:{},embeddingProvider:'voyageai',embeddingModel:'voyage-context-4',embeddingEndpoint:''};
 const getSettings = () => settings, DEFAULT_SETTINGS = settings;
 const runtimeState = {queuePersistence:{}}, _settingsStorageStatus = {}, _turnHistory = [], _failedQueue = [];
