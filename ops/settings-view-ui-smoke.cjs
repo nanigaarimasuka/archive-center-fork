@@ -24,8 +24,8 @@ declarations=declarations.replace(/const attachSettingsEvents = [^\n]+\n/,'');
 declarations=declarations.slice(0,declarations.indexOf('async function bridgeFetch(path)'));
 declarations=declarations.replace("const PANEL_CSS = '',",'const PANEL_CSS = '+JSON.stringify(source.match(/const PANEL_CSS = `([\s\S]*?)`;/)[1])+',');
 declarations=declarations.replace('const resolveEffectiveCriticConfig = () => ({})','const resolveEffectiveCriticConfig = s => ({apiKey:s.subLlmApiKey,endpoint:s.subLlmEndpoint,model:s.subLlmModel})');
-const functions=['renderLlmProviderOptions','renderSettingsPanel','endpointSummary','closeSettingsPanel','loadDashboardViewModel','bindLlmSettingsView','applyReasoningFieldsToPayload','sanitizeNumber','sanitizeEnumValue','normalizeLlmProvider','normalizeReasoningPreset','normalizeReasoningBudgetTokens','normalizeVertexFlexModeSetting','normalizeLlmGatewayServiceTierSetting','normalizeClaudePromptCacheModeSetting','sanitizeProviderOverrideJsonSetting','isValidBridgeUrlInput','sanitizeBridgeUrl'];
-const events=between('      function getCurrentUiRequestTimeoutMs()', '      // /wakeup');
+const functions=['readBackupLlmRoleChecks','forkSanitizeOpenRouterProviderRoute','forkOpenRouterProviderSlugs','forkExtraBodyWithProviderRoute','syncRisuProviderFields','sanitizeMemoryOverflowMinRelevance','renderLlmProviderOptions','renderSettingsPanel','endpointSummary','closeSettingsPanel','loadDashboardViewModel','bindLlmSettingsView','applyReasoningFieldsToPayload','sanitizeNumber','sanitizeEnumValue','normalizeLlmProvider','normalizeReasoningPreset','normalizeReasoningBudgetTokens','normalizeVertexFlexModeSetting','normalizeLlmGatewayServiceTierSetting','normalizeClaudePromptCacheModeSetting','sanitizeProviderOverrideJsonSetting','isValidBridgeUrlInput','sanitizeBridgeUrl'];
+const events=between('      function getCurrentUiRequestTimeoutMs()', '      attachUpdateCheckEvents(');
 const runtime=[declarations, "const COMPLETION_TOKEN_PROFILE_VERSION='fixture';", defaults, constants,
 `let settings={...DEFAULT_SETTINGS, pluginMainProvider:'openai',pluginMainModel:'gpt-5.6-luna',pluginMainApiKey:'publisher-fixture-key',pluginMainReasoningEffort:'max',pluginMainTemperature:0,pluginMainMaxCompletionTokens:4096,subLlmProvider:'claude',subLlmModel:'claude-sonnet-4-5',subLlmApiKey:'critic-fixture-key',subLlmReasoningBudgetTokens:2048,subLlmMaxCompletionTokens:3072};
 const getSettings=()=>({...settings});
@@ -46,7 +46,7 @@ async function bridgeFetch(route,options={}) {
  throw new Error('Unexpected HTTP route '+route);
 }
 const formatBridgeFailureForDisplay=()=> 'fixture failure';`,
-...functions.map(fn), fn('diagnosticText'), 'function attachSettingsEvents(){const $ = id => document.getElementById(id);'+events+'}',
+...functions.map(fn), fn('diagnosticText'), fn('attachProviderFieldEvents'), fn('attachSettingsSaveEvent'), fn('attachConnectionTestEvents'), 'function attachSettingsEvents(){const $ = id => document.getElementById(id);'+events+'}',
 `window.openPanel=()=>renderSettingsPanel({recompose:true});window.resetFixture=async()=>{settings={...DEFAULT_SETTINGS};await saveSettings();};`
 ].join('\n');
 
@@ -62,7 +62,7 @@ const formatBridgeFailureForDisplay=()=> 'fixture failure';`,
     await page.evaluate(({index,view})=>window.pendingViews[index].resolve(view),{index,view:{...captured.view,allowedPresets:['auto','gpt','gemini','claude','glm','custom']}});
   };
   assert.deepEqual(await page.evaluate(()=>window.failures),[]);
-  const expectedProviders=['openai','claude','gemini','openrouter','opencode','opencode-go','llmgateway','vercel','neuralwatt','vertex','copilot','ollama','custom'];
+  const expectedProviders=['openai','claude','gemini','openrouter','opencode','opencode-go','llmgateway','vercel','neuralwatt','vertex','copilot','ollama','custom','risu'];
   for(const role of ['pluginMain','subLlm']) assert.deepEqual(await page.locator('#mo-'+role+'Provider option').evaluateAll(els=>els.map(el=>el.value)),expectedProviders);
   assert.equal(await page.locator('#mo-pluginMainApiKey').inputValue(),'publisher-fixture-key');
   await answer(0,'openai','gpt-5.6-luna','max');await answer(1,'claude','claude-sonnet-4-5','high');

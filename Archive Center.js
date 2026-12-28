@@ -54196,6 +54196,916 @@ button:disabled,input:disabled,select:disabled,textarea:disabled{opacity:.45;cur
 
   }
 
+  // The debug switch of the header and the two reset buttons.
+  function attachDebugModeEvents($, setActiveSettingsTab) {
+    // 헤더 디버그 토글 (Save 없이 즉시 반영)
+    const debugToggleBtn = $("mo-debug-header-btn");
+    const debugHardResetBtn = $("mo-debug-hard-reset-btn");
+    const adminDbResetBtn = $("mo-admin-db-reset-btn");
+    const adminDbResetHeaderBtn = $("mo-admin-db-reset-header-btn");
+    const debugToggleInput = $("mo-debug");
+    const debugTabButtons = Array.from(document.querySelectorAll('.mo-settings-subtabs [data-tab-jump="debug"]'));
+    const debugTabPanel = $("mo-tab-panel-debug");
+    const debugEnabledGroup = $("mo-debug-enabled-group");
+    const debugDisabledNote = $("mo-debug-disabled-note");
+    let debugToggleBusy = false;
+    function syncDebugToggleHeader() {
+      if (!debugToggleBtn || !debugToggleInput) return;
+      const isOn = !!debugToggleInput.checked;
+      debugToggleBtn.classList.toggle("is-on", isOn);
+      debugToggleBtn.setAttribute("aria-pressed", isOn ? "true" : "false");
+    }
+    function syncDebugTabVisibility() {
+      const isOn = !!(debugToggleInput && debugToggleInput.checked);
+      debugTabButtons.forEach((button) => {
+        button.style.display = isOn ? "" : "none";
+      });
+      if (debugHardResetBtn) {
+        debugHardResetBtn.style.display = isOn ? "" : "none";
+      }
+      if (adminDbResetBtn) {
+        adminDbResetBtn.style.display = isOn ? "" : "none";
+      }
+      if (adminDbResetHeaderBtn) {
+        adminDbResetHeaderBtn.style.display = isOn ? "" : "none";
+      }
+      if (debugTabPanel) {
+        debugTabPanel.style.display = isOn ? "" : "none";
+      }
+      if (debugEnabledGroup) {
+        if (isOn) {
+          debugEnabledGroup.style.display = "flex";
+          debugEnabledGroup.style.flexDirection = "column";
+          debugEnabledGroup.style.gap = "14px";
+        } else {
+          debugEnabledGroup.style.display = "none";
+        }
+      }
+      if (debugDisabledNote) {
+        debugDisabledNote.style.display = isOn ? "none" : "block";
+      }
+      if (!isOn && _settingsActiveTab === "debug") {
+        setActiveSettingsTab("settings");
+      }
+    }
+    if (debugToggleBtn && debugToggleInput) {
+      syncDebugToggleHeader();
+      syncDebugTabVisibility();
+      debugToggleBtn.addEventListener("click", async () => {
+        if (debugToggleBusy) return;
+      debugToggleBusy = true;
+
+        const prevDebug = !!debugToggleInput.checked;
+        const nextDebug = !prevDebug;
+        debugToggleInput.checked = nextDebug;
+        syncDebugToggleHeader();
+        syncDebugTabVisibility();
+
+        if (nextDebug) {
+          setActiveSettingsTab("debug");
+        }
+
+        const saved = await updateSettings({ debug: nextDebug });
+        const statusEl = $("mo-save-status");
+        if (!saved) {
+          debugToggleInput.checked = prevDebug;
+          syncDebugToggleHeader();
+          syncDebugTabVisibility();
+          if (statusEl) {
+            statusEl.textContent = t('settings.status.saveFailed');
+            statusEl.style.color = "#e74c3c";
+          }
+        } else if (statusEl) {
+          statusEl.textContent = t('settings.status.saved');
+          statusEl.style.color = "#5dbb5d";
+        }
+
+
+        debugToggleBusy = false;
+      });
+    }
+    if (debugHardResetBtn) {
+      debugHardResetBtn.addEventListener("click", async () => {
+        if (debugHardResetBtn.disabled) return;
+        const prevText = debugHardResetBtn.textContent;
+        debugHardResetBtn.disabled = true;
+        debugHardResetBtn.textContent = t('routing.hardReset.loading');
+        try {
+          const result = await hardResetCurrentSessionMapping();
+          if (result) {
+            const resultEl = $("mo-test-result");
+            if (resultEl) {
+              resultEl.innerHTML = '<div class="mo-status mo-status-ok">' + escapeAttr(t('routing.hardReset.success')) + '</div>';
+            }
+            await refreshExplorerUI();
+          }
+        } finally {
+          debugHardResetBtn.disabled = false;
+          debugHardResetBtn.textContent = prevText;
+        }
+      });
+    }
+    function bindAdminDbResetButton(button) {
+      if (!button) return;
+      button.addEventListener("click", async () => {
+        if (button.disabled) return;
+        const prevText = button.textContent;
+        button.disabled = true;
+        button.textContent = t("databaseReset.loading");
+        try {
+          await resetArchiveDatabaseFromDebugUI();
+        } finally {
+          button.disabled = false;
+          button.textContent = prevText;
+        }
+      });
+    }
+    bindAdminDbResetButton(adminDbResetBtn);
+    bindAdminDbResetButton(adminDbResetHeaderBtn);
+  }
+
+  // Shows the fields and hints that belong to the chosen provider.
+  function attachProviderFieldEvents($) {
+    const vertexEndpointPlaceholder = "https://aiplatform.googleapis.com/v1/projects/PROJECT_ID/locations/global/publishers/google/models";
+    const vertexServiceAccountPlaceholder = '{"type":"service_account",...}';
+    const llmGatewayEndpointPlaceholder = "https://api.llmgateway.io/v1";
+    const vercelEndpointPlaceholder = "https://ai-gateway.vercel.sh/v1";
+    const neuralWattEndpointPlaceholder = "https://api.neuralwatt.com/v1";
+    const openCodeEndpointPlaceholder = "https://opencode.ai/zen/v1";
+    const openRouterEndpointPlaceholder = "https://openrouter.ai/api/v1";
+    const syncVertexOverrideRows = (providerId, rowIds) => {
+      const providerEl = $(providerId);
+      if (!providerEl) return;
+      const sync = () => {
+        const isVertex = String(providerEl.value || "").trim().toLowerCase() === "vertex";
+        (rowIds || []).forEach((rowId) => {
+          const row = $(rowId);
+          if (!row) return;
+          row.style.display = isVertex ? "" : "none";
+          row.querySelectorAll("input,select,textarea,button").forEach((el) => {
+            el.disabled = !isVertex;
+          });
+        });
+      };
+      providerEl.addEventListener("change", sync);
+      sync();
+    };
+    const syncProviderSpecificRow = (providerId, rowId, expectedProvider) => {
+      const providerEl = $(providerId);
+      const row = $(rowId);
+      if (!providerEl || !row) return;
+      const sync = () => {
+        const expected = Array.isArray(expectedProvider) ? expectedProvider : [expectedProvider];
+        const enabled = expected.includes(String(providerEl.value || "").trim().toLowerCase());
+        row.style.display = enabled ? "" : "none";
+        row.querySelectorAll("input,select,textarea,button").forEach((el) => {
+          el.disabled = !enabled;
+        });
+      };
+      providerEl.addEventListener("change", sync);
+      sync();
+    };
+    const bindVertexProviderHints = (providerId, apiLabelId, apiInputId, endpointLabelId, endpointInputId, modelInputId, hintId, defaults) => {
+      const providerEl = $(providerId);
+      if (!providerEl) return;
+      const sync = () => {
+        const provider = (providerEl.value || "").trim().toLowerCase();
+        const isVertex = provider === "vertex";
+        const isLlmGateway = provider === "llmgateway";
+        const isVercel = provider === "vercel";
+        const isNeuralWatt = provider === "neuralwatt";
+        const isOpenCode = provider === "opencode";
+        const isOpenCodeGo = provider === "opencode-go";
+        const isOpenRouter = provider === "openrouter";
+        const apiLabel = $(apiLabelId);
+        const apiInput = $(apiInputId);
+        const endpointLabel = $(endpointLabelId);
+        const endpointInput = $(endpointInputId);
+        const modelInput = $(modelInputId);
+        const hint = $(hintId);
+        if (apiLabel) apiLabel.textContent = isVertex ? "Service Account JSON" : "API Key";
+        if (apiInput) apiInput.placeholder = isVertex ? vertexServiceAccountPlaceholder : (defaults.api || "");
+        if (endpointLabel) endpointLabel.textContent = isVertex ? "Vertex Endpoint (비워두면 global 자동)" : "Endpoint (비워두면 자동)";
+        if (endpointInput) endpointInput.placeholder = isVertex
+          ? vertexEndpointPlaceholder
+          : (isLlmGateway ? llmGatewayEndpointPlaceholder : (isVercel ? vercelEndpointPlaceholder : (isNeuralWatt ? neuralWattEndpointPlaceholder : (isOpenCode ? openCodeEndpointPlaceholder : (isOpenCodeGo ? "https://opencode.ai/zen/go/v1" : (isOpenRouter ? openRouterEndpointPlaceholder : (defaults.endpoint || "")))))));
+        if (modelInput) modelInput.placeholder = isVertex ? (defaults.vertexModel || "예: gemini-2.5-flash") : (defaults.model || "");
+        if (hint) {
+          hint.textContent = provider === "risu"
+            ? "RisuAI에 다른 플러그인(예: PageFold)이 추가한 모델을 이 탭에서 실행합니다. 목록에는 플러그인을 통해 추가된 모델만 보이며, Endpoint와 API Key는 그 플러그인의 설정을 따릅니다."
+            : "비워두면 선택한 Provider의 공식 기본 Endpoint를 사용하며, 직접 입력하면 입력한 주소를 우선합니다.";
+        }
+        syncRisuProviderFields(provider, { endpoint: endpointInput, apiKey: apiInput, model: modelInput });
+      };
+      providerEl.addEventListener("change", sync);
+      sync();
+    };
+    bindVertexProviderHints("mo-pluginMainProvider", "mo-pluginMainApiKeyLabel", "mo-pluginMainApiKey", "mo-pluginMainEndpointLabel", "mo-pluginMainEndpoint", "mo-pluginMainModel", "mo-pluginMainVertexHint", {
+      api: "sk-...",
+      endpoint: "https://api.openai.com/v1",
+      model: "예: gpt-4o",
+    });
+    bindVertexProviderHints("mo-subLlmProvider", "mo-subLlmApiKeyLabel", "mo-subLlmApiKey", "mo-subLlmEndpointLabel", "mo-subLlmEndpoint", "mo-subLlmModel", "mo-subLlmVertexHint", {
+      api: t('settings.placeholder.sameAsMain'),
+      endpoint: t('settings.placeholder.sameAsMain'),
+      model: "예: gpt-4o-mini",
+    });
+    document.querySelectorAll("[data-backup-from-role]").forEach(function(box) {
+      const sync = function() {
+        String(box.getAttribute("data-backup-from-role") || "").split(",").forEach(function(id) {
+          const input = $(id);
+          if (input) input.disabled = box.checked;
+        });
+      };
+      box.addEventListener("change", sync);
+      sync();
+    });
+    bindVertexProviderHints("mo-backupProvider", "mo-backupApiKeyLabel", "mo-backupApiKey", "mo-backupEndpointLabel", "mo-backupEndpoint", "mo-backupModel", "mo-backupVertexHint", {
+      api: "sk-...",
+      endpoint: "https://api.openai.com/v1",
+      model: "예: gpt-4o",
+    });
+    bindVertexProviderHints("mo-embeddingProvider", "mo-embeddingApiKeyLabel", "mo-embeddingApiKey", "mo-embeddingEndpointLabel", "mo-embeddingEndpoint", "mo-embeddingModel", "mo-embeddingVertexHint", {
+      api: t('settings.placeholder.sameAsMain'),
+      endpoint: t('settings.placeholder.sameAsMain'),
+      model: "예: text-embedding-3-small",
+      vertexModel: "예: text-embedding-005",
+    });
+    // 저장
+    syncVertexOverrideRows("mo-pluginMainProvider", ["mo-pluginMainVertexFlexRow"]);
+    syncVertexOverrideRows("mo-subLlmProvider", ["mo-subLlmVertexFlexRow"]);
+    syncProviderSpecificRow("mo-pluginMainProvider", "mo-pluginMainLlmGatewayServiceTierRow", ["openai", "llmgateway", "vercel", "neuralwatt", "custom"]);
+    syncProviderSpecificRow("mo-subLlmProvider", "mo-subLlmLlmGatewayServiceTierRow", ["openai", "llmgateway", "vercel", "neuralwatt", "custom"]);
+    syncProviderSpecificRow("mo-pluginMainProvider", "mo-pluginMainOpenRouterProviderRouteRow", "openrouter");
+    syncProviderSpecificRow("mo-subLlmProvider", "mo-subLlmOpenRouterProviderRouteRow", "openrouter");
+    syncProviderSpecificRow("mo-backupProvider", "mo-backupOpenRouterProviderRouteRow", "openrouter");
+    syncProviderSpecificRow("mo-pluginMainProvider", "mo-pluginMainClaudePromptCacheModeRow", "claude");
+    syncProviderSpecificRow("mo-subLlmProvider", "mo-subLlmClaudePromptCacheModeRow", "claude");
+  }
+
+  function attachSettingsSaveEvent($, reasoningSyncRunners, syncMemoryDeliveryBudgetControls, syncLorebookRefreshButton, syncNarrativeGuideControls, syncAllRangesFromInputs) {
+    $("mo-save-btn")?.addEventListener("click", async () => {
+      try {
+        const prevDebug = settings.debug;
+        const prevTurnWorkflowHUDEnabled = settings.turnWorkflowHUDEnabled !== false;
+        const prevTurnWorkflowHUDMode = settings.turnWorkflowHUDMode;
+        const rawBridgeUrl = $("mo-bridgeUrl").value;
+        if (!isValidBridgeUrlInput(rawBridgeUrl)) {
+          throw new Error("bridge_url_invalid");
+        }
+        const readValue = (id, fallback = "", trim = false) => {
+          const el = $(id);
+          if (!el) return fallback;
+          const value = el.value;
+          return trim ? String(value || "").trim() : value;
+        };
+        const readChecked = (id, fallback = false) => {
+          const el = $(id);
+          return el ? !!el.checked : !!fallback;
+        };
+        const patch = {
+          debug: $("mo-debug").checked,
+          bridgeUrl: rawBridgeUrl,
+          webDirectBridgeEnabled: readChecked("mo-webDirectBridgeEnabled", false),
+          requestTimeoutMs: $("mo-requestTimeoutMs").value,
+          embeddingTimeout: $("mo-embeddingTimeout").value,
+          embeddingRetryCount: $("mo-embeddingRetryCount").value,
+          embeddingConcurrency: $("mo-embeddingConcurrency") ? $("mo-embeddingConcurrency").value : settings.embeddingConcurrency,
+          embeddingBatchSize: $("mo-embeddingBatchSize") ? $("mo-embeddingBatchSize").value : settings.embeddingBatchSize,
+          coreObjectiveMemoryMaxItems: $("mo-coreObjectiveMemoryMaxItems").value,
+          recentConversationReferenceCount: $("mo-recentConversationReferenceCount").value,
+          llmRetryCount: $("mo-llmRetryCount").value,
+          injectionBudgetExtraChars: $("mo-injectionBudgetExtraChars").value,
+          protectedSecretBudgetChars: $("mo-protectedSecretBudgetChars").value,
+          memoryDeliveryBudgetMode: readValue("mo-memoryDeliveryBudgetMode", settings.memoryDeliveryBudgetMode, true),
+          memoryTransportMode: readValue("mo-memoryTransportMode", settings.memoryTransportMode, true),
+          turnFinalizationMode: readValue("mo-turnFinalizationMode", settings.turnFinalizationMode, true),
+          memoryDeliveryBudgets: {
+            event_recent: readValue("mo-memoryBudgetEventRecent", settings.memoryDeliveryBudgets.event_recent),
+            character_objective: readValue("mo-memoryBudgetCharacterObjective", settings.memoryDeliveryBudgets.character_objective),
+            subjective_relationship: readValue("mo-memoryBudgetSubjectiveRelationship", settings.memoryDeliveryBudgets.subjective_relationship),
+            world_state: readValue("mo-memoryBudgetWorldState", settings.memoryDeliveryBudgets.world_state),
+            unresolved_goal: readValue("mo-memoryBudgetUnresolvedGoal", settings.memoryDeliveryBudgets.unresolved_goal),
+            direct_evidence: readValue("mo-memoryBudgetDirectEvidence", settings.memoryDeliveryBudgets.direct_evidence),
+          },
+          auxiliaryInjectionPlacement: readValue("mo-auxiliaryInjectionPlacement", settings.auxiliaryInjectionPlacement, true),
+          auxiliaryInjectionAnchorMarker: readValue("mo-auxiliaryInjectionAnchorMarker", settings.auxiliaryInjectionAnchorMarker, true),
+          pluginMainApiKey: $("mo-pluginMainApiKey").value,
+          pluginMainProvider: $("mo-pluginMainProvider").value,
+          pluginMainEndpoint: $("mo-pluginMainEndpoint").value.trim(),
+          pluginMainModel: $("mo-pluginMainModel").value.trim(),
+          pluginMainTimeoutMs: getPluginMainTimeoutSettingMs($("mo-pluginMainTimeoutMs").value),
+          pluginMainTemperature: $("mo-pluginMainTemperature").value,
+          pluginMainMaxCompletionTokens: $("mo-pluginMainMaxCompletionTokens").value,
+          pluginMainReasoningPreset: $("mo-pluginMainReasoningPreset").value.trim(),
+          pluginMainReasoningEffort: $("mo-pluginMainReasoningEffort").value.trim(),
+          pluginMainReasoningBudgetTokens: $("mo-pluginMainReasoningBudgetTokens").value,
+          pluginMainVertexFlexMode: readValue("mo-pluginMainVertexFlexMode", settings.pluginMainVertexFlexMode, true),
+          pluginMainLlmGatewayServiceTier: readValue("mo-pluginMainLlmGatewayServiceTier", settings.pluginMainLlmGatewayServiceTier, true),
+          pluginMainClaudePromptCacheMode: readValue("mo-pluginMainClaudePromptCacheMode", settings.pluginMainClaudePromptCacheMode, true),
+          pluginMainExtraHeadersJson: readValue("mo-pluginMainExtraHeadersJson", settings.pluginMainExtraHeadersJson, true),
+          pluginMainExtraBodyJson: readValue("mo-pluginMainExtraBodyJson", settings.pluginMainExtraBodyJson, true),
+          pluginMainOpenRouterProviderRoute: forkSanitizeOpenRouterProviderRoute(readValue("mo-pluginMainOpenRouterProviderRoute", settings.pluginMainOpenRouterProviderRoute, true)),
+          subLlmApiKey: $("mo-subLlmApiKey").value,
+          subLlmProvider: $("mo-subLlmProvider").value,
+          subLlmEndpoint: $("mo-subLlmEndpoint").value.trim(),
+          subLlmModel: $("mo-subLlmModel").value.trim(),
+          subLlmTimeoutMs: getSubLlmTimeoutSettingMs($("mo-subLlmTimeoutMs").value),
+          subLlmTemperature: $("mo-subLlmTemperature").value,
+          subLlmMaxCompletionTokens: $("mo-subLlmMaxCompletionTokens").value,
+          criticReferenceMaxChars: $("mo-criticReferenceMaxChars").value,
+          subLlmReasoningPreset: $("mo-subLlmReasoningPreset").value.trim(),
+          subLlmReasoningEffort: $("mo-subLlmReasoningEffort").value.trim(),
+          subLlmReasoningBudgetTokens: $("mo-subLlmReasoningBudgetTokens").value,
+          subLlmVertexFlexMode: readValue("mo-subLlmVertexFlexMode", settings.subLlmVertexFlexMode, true),
+          subLlmLlmGatewayServiceTier: readValue("mo-subLlmLlmGatewayServiceTier", settings.subLlmLlmGatewayServiceTier, true),
+          subLlmClaudePromptCacheMode: readValue("mo-subLlmClaudePromptCacheMode", settings.subLlmClaudePromptCacheMode, true),
+          subLlmExtraHeadersJson: readValue("mo-subLlmExtraHeadersJson", settings.subLlmExtraHeadersJson, true),
+          subLlmExtraBodyJson: readValue("mo-subLlmExtraBodyJson", settings.subLlmExtraBodyJson, true),
+          subLlmOpenRouterProviderRoute: forkSanitizeOpenRouterProviderRoute(readValue("mo-subLlmOpenRouterProviderRoute", settings.subLlmOpenRouterProviderRoute, true)),
+          embeddingProvider: $("mo-embeddingProvider").value,
+          embeddingApiKey: $("mo-embeddingApiKey").value,
+          embeddingEndpoint: $("mo-embeddingEndpoint").value.trim(),
+          embeddingModel: $("mo-embeddingModel").value.trim(),
+          backupLlmEnabled: $("mo-backupLlmEnabled") ? $("mo-backupLlmEnabled").checked : settings.backupLlmEnabled,
+          backupProvider: readValue("mo-backupProvider", settings.backupProvider, true),
+          backupApiKey: readValue("mo-backupApiKey", settings.backupApiKey),
+          backupEndpoint: readValue("mo-backupEndpoint", settings.backupEndpoint, true),
+          backupModel: readValue("mo-backupModel", settings.backupModel, true),
+          backupOpenRouterProviderRoute: forkSanitizeOpenRouterProviderRoute(readValue("mo-backupOpenRouterProviderRoute", settings.backupOpenRouterProviderRoute, true)),
+          backupTimeoutMs: readValue("mo-backupTimeoutMs", settings.backupTimeoutMs),
+          backupTimeoutFromRole: $("mo-backupTimeoutFromRole") ? $("mo-backupTimeoutFromRole").checked : settings.backupTimeoutFromRole,
+          backupTemperature: readValue("mo-backupTemperature", settings.backupTemperature),
+          backupTemperatureFromRole: $("mo-backupTemperatureFromRole") ? $("mo-backupTemperatureFromRole").checked : settings.backupTemperatureFromRole,
+          backupReasoningPreset: readValue("mo-backupReasoningPreset", settings.backupReasoningPreset, true),
+          backupReasoningEffort: readValue("mo-backupReasoningEffort", settings.backupReasoningEffort, true),
+          backupReasoningBudgetTokens: readValue("mo-backupReasoningBudgetTokens", settings.backupReasoningBudgetTokens),
+          backupMaxCompletionTokens: readValue("mo-backupMaxCompletionTokens", settings.backupMaxCompletionTokens),
+          backupLlmRoles: readBackupLlmRoleChecks(settings.backupLlmRoles),
+          sourceSearchPlannerProvider: readValue("mo-sourceSearchPlannerProvider", settings.sourceSearchPlannerProvider, true),
+          sourceSearchPlannerApiKey: readValue("mo-sourceSearchPlannerApiKey", settings.sourceSearchPlannerApiKey),
+          sourceSearchPlannerEndpoint: readValue("mo-sourceSearchPlannerEndpoint", settings.sourceSearchPlannerEndpoint, true),
+          sourceSearchPlannerModel: readValue("mo-sourceSearchPlannerModel", settings.sourceSearchPlannerModel, true),
+          sourceSearchPlannerTimeoutMs: readValue("mo-sourceSearchPlannerTimeoutMs", settings.sourceSearchPlannerTimeoutMs),
+          sourceSearchPlannerTemperature: readValue("mo-sourceSearchPlannerTemperature", settings.sourceSearchPlannerTemperature),
+          sourceSearchPlannerReasoningPreset: readValue("mo-sourceSearchPlannerReasoningPreset", settings.sourceSearchPlannerReasoningPreset, true),
+          sourceSearchPlannerReasoningEffort: readValue("mo-sourceSearchPlannerReasoningEffort", settings.sourceSearchPlannerReasoningEffort, true),
+          sourceSearchPlannerReasoningBudgetTokens: readValue("mo-sourceSearchPlannerReasoningBudgetTokens", settings.sourceSearchPlannerReasoningBudgetTokens),
+          sourceSearchPlannerMaxCompletionTokens: readValue("mo-sourceSearchPlannerMaxCompletionTokens", settings.sourceSearchPlannerMaxCompletionTokens),
+          // Phase 4-D-2: 고급 설정
+          episodeIntervalTurns: $("mo-episodeIntervalTurns").value,
+          chapterIntervalEpisodes: $("mo-chapterIntervalEpisodes").value,
+          arcIntervalChapters: $("mo-arcIntervalChapters").value,
+          sagaIntervalArcs: $("mo-sagaIntervalArcs").value,
+          maxInjectionChars: $("mo-maxInjectionChars").value,
+          memoryOverflowMinRelevance: $("mo-memoryOverflowMinRelevance") ? $("mo-memoryOverflowMinRelevance").value : settings.memoryOverflowMinRelevance,
+          maxInputContextChars: $("mo-maxInputContextChars").value,
+          failedQueueMaxSize: $("mo-failedQueueMaxSize").value,
+          failedQueueMaxAgeDays: $("mo-failedQueueMaxAgeDays").value,
+          failedQueueMaxAttempts: $("mo-failedQueueMaxAttempts").value,
+          criticReprocessingIntervalSec: $("mo-criticReprocessingIntervalSec").value,
+          narrativeGuideMode: $("mo-narrativeGuideMode").value,
+          narrativeGuideStrength: $("mo-narrativeGuideStrength").value,
+          publisherGuidanceFormat: $("mo-publisherGuidanceFormat").value,
+          narrativeSupportMaxChars: $("mo-narrativeSupportMaxChars").value,
+          // J-3a: Plugin Main Apply Mode
+          pluginMainApplyMode: $("mo-pluginMainApplyMode").value,
+          // F-1: UI Language
+          uiLanguage: $("mo-uiLanguage").value,
+          uiDetailMode: $("mo-uiDetailMode").value,
+          turnWorkflowHUDEnabled: readChecked("mo-turnWorkflowHUDEnabled", true),
+          turnWorkflowHUDMode: readValue("mo-turnWorkflowHUDMode", "normal"),
+        };
+        // sanitizeSettings가 숫자/URL 검증을 처리
+        const updated = await updateSettings(patch);
+        if (!updated) throw new Error("save failed");
+        if (prevTurnWorkflowHUDEnabled && settings.turnWorkflowHUDEnabled === false) {
+          await dismissTurnWorkflowHUD();
+        } else if (prevTurnWorkflowHUDMode !== settings.turnWorkflowHUDMode) {
+          if (_turnWorkflowHUDLastView) await renderTurnWorkflowHUD(_turnWorkflowHUDLastView);
+          else if (_turnWorkflowHUDPreviousLastView) await renderTurnWorkflowHUDPrevious(_turnWorkflowHUDPreviousLastView);
+        }
+        if (prevDebug !== settings.debug) {
+          await closeSettingsPanel();
+          await renderSettingsPanel();
+          return;
+        }
+        // UI 필드를 정규화된 값으로 갱신
+        $("mo-bridgeUrl").value = settings.bridgeUrl;
+        $("mo-webDirectBridgeEnabled").checked = settings.webDirectBridgeEnabled === true;
+        $("mo-requestTimeoutMs").value = settings.requestTimeoutMs;
+        $("mo-embeddingTimeout").value = settings.embeddingTimeout;
+        $("mo-embeddingRetryCount").value = settings.embeddingRetryCount;
+        if ($("mo-embeddingConcurrency")) $("mo-embeddingConcurrency").value = settings.embeddingConcurrency;
+        if ($("mo-embeddingBatchSize")) $("mo-embeddingBatchSize").value = settings.embeddingBatchSize;
+        $("mo-embeddingProvider").value = settings.embeddingProvider || "openai";
+        $("mo-pluginMainTimeoutMs").value = settings.pluginMainTimeoutMs;
+        $("mo-pluginMainTemperature").value = settings.pluginMainTemperature;
+        $("mo-pluginMainMaxCompletionTokens").value = settings.pluginMainMaxCompletionTokens;
+        $("mo-pluginMainProvider").value = settings.pluginMainProvider || "openai";
+        $("mo-pluginMainReasoningPreset").value = settings.pluginMainReasoningPreset || "auto";
+        $("mo-pluginMainReasoningEffort").value = settings.pluginMainReasoningEffort || "none";
+        $("mo-pluginMainReasoningBudgetTokens").value = settings.pluginMainReasoningBudgetTokens || 0;
+        $("mo-subLlmProvider").value = settings.subLlmProvider || "openai";
+        $("mo-subLlmTimeoutMs").value = settings.subLlmTimeoutMs || DEFAULT_SETTINGS.subLlmTimeoutMs;
+        $("mo-subLlmTemperature").value = settings.subLlmTemperature;
+        $("mo-subLlmMaxCompletionTokens").value = settings.subLlmMaxCompletionTokens;
+        $("mo-criticReferenceMaxChars").value = settings.criticReferenceMaxChars;
+        $("mo-subLlmReasoningPreset").value = settings.subLlmReasoningPreset || "auto";
+        $("mo-subLlmReasoningEffort").value = settings.subLlmReasoningEffort || "none";
+        $("mo-subLlmReasoningBudgetTokens").value = settings.subLlmReasoningBudgetTokens || 0;
+        const setValueIfPresent = (id, value) => {
+          const el = $(id);
+          if (el) el.value = value;
+        };
+        const setCheckedIfPresent = (id, value) => {
+          const el = $(id);
+          if (el) el.checked = !!value;
+        };
+        setValueIfPresent("mo-pluginMainVertexFlexMode", settings.pluginMainVertexFlexMode || "off");
+        setValueIfPresent("mo-pluginMainLlmGatewayServiceTier", settings.pluginMainLlmGatewayServiceTier || "standard");
+        setValueIfPresent("mo-pluginMainClaudePromptCacheMode", settings.pluginMainClaudePromptCacheMode || "off");
+        setValueIfPresent("mo-pluginMainExtraHeadersJson", settings.pluginMainExtraHeadersJson || "");
+        setValueIfPresent("mo-pluginMainExtraBodyJson", settings.pluginMainExtraBodyJson || "");
+        setValueIfPresent("mo-pluginMainOpenRouterProviderRoute", settings.pluginMainOpenRouterProviderRoute || "");
+        setValueIfPresent("mo-subLlmVertexFlexMode", settings.subLlmVertexFlexMode || "off");
+        setValueIfPresent("mo-subLlmLlmGatewayServiceTier", settings.subLlmLlmGatewayServiceTier || "standard");
+        setValueIfPresent("mo-subLlmClaudePromptCacheMode", settings.subLlmClaudePromptCacheMode || "off");
+        setValueIfPresent("mo-subLlmExtraHeadersJson", settings.subLlmExtraHeadersJson || "");
+        setValueIfPresent("mo-subLlmExtraBodyJson", settings.subLlmExtraBodyJson || "");
+        setValueIfPresent("mo-subLlmOpenRouterProviderRoute", settings.subLlmOpenRouterProviderRoute || "");
+        for (let i = 0; i < reasoningSyncRunners.length; i++) reasoningSyncRunners[i]();
+        $("mo-coreObjectiveMemoryMaxItems").value = settings.coreObjectiveMemoryMaxItems;
+        $("mo-recentConversationReferenceCount").value = settings.recentConversationReferenceCount;
+        $("mo-llmRetryCount").value = settings.llmRetryCount;
+        $("mo-injectionBudgetExtraChars").value = settings.injectionBudgetExtraChars ?? DEFAULT_SETTINGS.injectionBudgetExtraChars;
+        setValueIfPresent("mo-protectedSecretBudgetChars", settings.protectedSecretBudgetChars ?? DEFAULT_SETTINGS.protectedSecretBudgetChars);
+        setValueIfPresent("mo-memoryDeliveryBudgetMode", settings.memoryDeliveryBudgetMode || "auto");
+        setValueIfPresent("mo-memoryTransportMode", settings.memoryTransportMode || "text");
+        setValueIfPresent("mo-turnFinalizationMode", settings.turnFinalizationMode || "immediate_after_response");
+        setValueIfPresent("mo-memoryOverflowMinRelevance", sanitizeMemoryOverflowMinRelevance(settings.memoryOverflowMinRelevance));
+        const refreshedMemoryBudgets = settings.memoryDeliveryBudgets || DEFAULT_SETTINGS.memoryDeliveryBudgets;
+        setValueIfPresent("mo-memoryBudgetEventRecent", refreshedMemoryBudgets.event_recent);
+        setValueIfPresent("mo-memoryBudgetCharacterObjective", refreshedMemoryBudgets.character_objective);
+        setValueIfPresent("mo-memoryBudgetSubjectiveRelationship", refreshedMemoryBudgets.subjective_relationship);
+        setValueIfPresent("mo-memoryBudgetWorldState", refreshedMemoryBudgets.world_state);
+        setValueIfPresent("mo-memoryBudgetUnresolvedGoal", refreshedMemoryBudgets.unresolved_goal);
+        setValueIfPresent("mo-memoryBudgetDirectEvidence", refreshedMemoryBudgets.direct_evidence);
+        syncMemoryDeliveryBudgetControls();
+        syncLorebookRefreshButton();
+        setValueIfPresent("mo-auxiliaryInjectionPlacement", settings.auxiliaryInjectionPlacement || "auto");
+        setValueIfPresent("mo-auxiliaryInjectionAnchorMarker", settings.auxiliaryInjectionAnchorMarker || "");
+        setValueIfPresent("mo-narrativeGuideMode", settings.narrativeGuideMode || "auto");
+        $("mo-narrativeGuideStrength").value = settings.narrativeGuideStrength || "weak";
+        setValueIfPresent("mo-publisherGuidanceFormat", settings.publisherGuidanceFormat || "standard");
+        $("mo-uiDetailMode").value = settings.uiDetailMode || "full";
+        setCheckedIfPresent("mo-turnWorkflowHUDEnabled", settings.turnWorkflowHUDEnabled !== false);
+        setValueIfPresent("mo-turnWorkflowHUDMode", settings.turnWorkflowHUDMode || "normal");
+        syncNarrativeGuideControls();
+        syncAllRangesFromInputs();
+
+        const statusEl = $("mo-save-status");
+        if (statusEl) {
+          statusEl.textContent = t('settings.status.saved');
+          statusEl.style.color = "#5dbb5d";
+        }
+        debugLog("Settings saved from UI:", safeSettingsForLog(getSettings()));
+        // Plugin Main 설정 확인 로그
+        const _pmCfg = pluginMainHasConfig();
+        debugLog("[PluginMain config check] hasConfig:", _pmCfg,
+          "endpoint:", settings.pluginMainEndpoint || "(empty)",
+          "model:", settings.pluginMainModel || "(empty)",
+          "apiKey:", settings.pluginMainApiKey ? maskApiKey(settings.pluginMainApiKey) : "(empty)"
+        );
+      } catch (err) {
+        warnLog("Save from UI failed:", err.message);
+        const statusEl = $("mo-save-status");
+        if (statusEl) {
+          statusEl.textContent = t('settings.status.saveFailed');
+          statusEl.style.color = "#e74c3c";
+        }
+      }
+    });
+  }
+
+  // Backend address, defaults, and the buttons that try a connection.
+  function attachConnectionTestEvents($, withUiBridgeSettings) {
+    $("mo-save-backend-address")?.addEventListener("click", async () => {
+      const button = $("mo-save-backend-address");
+      const show = function(key, isError) {
+        // Looked up each time: a restore redraws the panel.
+        const statusEl = $("mo-save-backend-address-status");
+        if (!statusEl) return;
+        statusEl.textContent = t(key);
+        statusEl.style.color = isError ? "#e74c3c" : "";
+      };
+      if (button) button.disabled = true;
+      try {
+        const result = await saveBackendAddressOnly(
+          (($("mo-bridgeUrl") || {}).value || "").trim(),
+          !!(($("mo-webDirectBridgeEnabled") || {}).checked)
+        );
+        if (!result.ok) {
+          show("settings.status.backendAddressInvalid", true);
+          return;
+        }
+        if (result.restored) {
+          await renderSettingsPanel({ recompose: true });
+          show("settings.status.backendAddressRestored", false);
+          return;
+        }
+        show("settings.status.backendAddressSaved", false);
+      } catch (err) {
+        warnLog("Backend address save failed:", err && err.message);
+        show("settings.status.saveFailed", true);
+      } finally {
+        const current = $("mo-save-backend-address");
+        if (current) current.disabled = false;
+      }
+    });
+    // 기본값 복원
+    $("mo-reset-btn")?.addEventListener("click", async () => {
+      if (typeof confirm !== "function" || !confirm(t("settings.confirm.resetDefaults"))) {
+        return;
+      }
+      try {
+        settings = { ...DEFAULT_SETTINGS };
+        await saveSettings();
+        await closeSettingsPanel();
+        await renderSettingsPanel();
+      } catch (err) {
+        warnLog("Reset failed:", err.message);
+      }
+    });
+    // /health 테스트
+    $("mo-test-health")?.addEventListener("click", async () => {
+      const resultEl = $("mo-test-result");
+      if (!resultEl) return;
+      resultEl.innerHTML = '<div class="mo-status mo-status-wait">' + t('test.health.loading') + '</div>';
+      try {
+        const result = await withUiBridgeSettings(bridgeSettings => testBridgeHealth(bridgeSettings));
+        if (result) {
+          resultEl.innerHTML = renderBridgeHealthSummary(result);
+        } else {
+          resultEl.innerHTML = '<div class="mo-status mo-status-fail">' + t('test.health.fail') + '</div>';
+        }
+      } catch (err) {
+        resultEl.innerHTML = '<div class="mo-status mo-status-fail">' + t('test.error') + ': ' + escapeAttr(err.message) + '</div>';
+      }
+    });
+    // 출판사 LLM 호출 테스트 (출판사 입력값만 사용)
+    $("mo-test-call-publisher")?.addEventListener("click", async () => {
+      const resultEl = $("mo-test-result");
+      if (!resultEl) return;
+      const testApiKey = (($("mo-pluginMainApiKey") || {}).value || "").trim();
+      const testEndpoint = (($("mo-pluginMainEndpoint") || {}).value || "").trim();
+      const testModel = (($("mo-pluginMainModel") || {}).value || "").trim();
+      const testProvider = normalizeLlmProvider((($("mo-pluginMainProvider") || {}).value) || "openai", "openai");
+      if ((!testApiKey && testProvider !== "ollama" && testProvider !== "risu") || !testModel) {
+        resultEl.innerHTML = testProvider === "risu"
+          ? '<div class="mo-status mo-status-fail">❌ 출판사 LLM으로 쓸 RisuAI 플러그인 모델을 선택해 주세요.</div>'
+          : '<div class="mo-status mo-status-fail">❌ 출판사 LLM API Key / Model이 비어 있습니다. Endpoint는 비워두면 자동 설정됩니다.</div>';
+        return;
+      }
+
+      resultEl.innerHTML = '<div class="mo-status mo-status-wait">⏳ 출판사 LLM 호출 테스트 중 ('
+        + (testProvider === "risu" ? 'RisuAI 플러그인 모델 · 이 탭의 RisuAI에서 실행' : '백엔드 프록시') + ')...</div>';
+      try {
+        const savedPublisherConfigMatches = testProvider === getPluginMainProviderSetting(settings.pluginMainProvider)
+          && testApiKey === String(settings.pluginMainApiKey || "").trim()
+          && testEndpoint === String(settings.pluginMainEndpoint || "").trim()
+          && testModel === String(settings.pluginMainModel || "").trim();
+        if (!savedPublisherConfigMatches) {
+          resultEl.textContent = "출판사 LLM 설정을 먼저 저장한 뒤 호출 테스트를 실행해 주세요.";
+          return;
+        }
+        const runtimeSync = await syncConfigToBackend(settings);
+        if (!runtimeConfigSyncRoleReady(runtimeSync, "supervisor")) {
+          resultEl.textContent = "출판사 LLM 런타임 설정 동기화 실패: " + runtimeSync.code;
+          return;
+        }
+        const testTimeoutMs = getPluginMainTimeoutSettingMs((($("mo-pluginMainTimeoutMs") || {}).value));
+        const testReasoningPreset = (($("mo-pluginMainReasoningPreset") || {}).value || "auto").trim();
+        const testReasoningEffort = (( $("mo-pluginMainReasoningEffort") || {}).value || "none").trim();
+        const testReasoningBudgetTokens = normalizeReasoningBudgetTokens((($("mo-pluginMainReasoningBudgetTokens") || {}).value), 0);
+        const testMaxCompletionTokens = getPluginMainMaxCompletionTokensSetting((($("mo-pluginMainMaxCompletionTokens") || {}).value));
+        const testVertexFlexMode = normalizeVertexFlexModeSetting((($("mo-pluginMainVertexFlexMode") || {}).value || "off").trim());
+        const testLlmGatewayServiceTier = normalizeLlmGatewayServiceTierSetting((($("mo-pluginMainLlmGatewayServiceTier") || {}).value || "standard").trim());
+        const testClaudePromptCacheMode = normalizeClaudePromptCacheModeSetting((($("mo-pluginMainClaudePromptCacheMode") || {}).value || "off").trim());
+        const testExtraHeadersJson = sanitizeProviderOverrideJsonSetting((($("mo-pluginMainExtraHeadersJson") || {}).value || ""));
+        const testExtraBodyJson = forkExtraBodyWithProviderRoute(sanitizeProviderOverrideJsonSetting((($("mo-pluginMainExtraBodyJson") || {}).value || "")), (($("mo-pluginMainOpenRouterProviderRoute") || {}).value || ""), testProvider);
+        const testBody = {
+          model: testModel,
+          messages: [{ role: "user", content: "Reply with exactly: ARCHIVE_CENTER_PUBLISHER_OK" }],
+          temperature: 0,
+          max_tokens: 1024,
+          endpoint: testEndpoint,
+          api_key: testApiKey,
+          provider: testProvider,
+          timeout_ms: testTimeoutMs,
+          max_completion_tokens: testMaxCompletionTokens,
+        };
+        applyReasoningFieldsToPayload(testBody, testReasoningPreset, testReasoningEffort, testReasoningBudgetTokens);
+        if (testProvider === "vertex") {
+          if (testVertexFlexMode && testVertexFlexMode !== "off") testBody.vertex_flex_mode = testVertexFlexMode;
+        }
+        if (testExtraHeadersJson) testBody.extra_headers_json = testExtraHeadersJson;
+        if (testExtraBodyJson) testBody.extra_body_json = testExtraBodyJson;
+        if (testLlmGatewayServiceTier !== "standard") {
+          testBody.llm_gateway_service_tier = testLlmGatewayServiceTier;
+        }
+        if (testProvider === "claude") {
+          testBody.claude_prompt_cache_mode = testClaudePromptCacheMode;
+        }
+        const data = await withUiBridgeSettings(bridgeSettings => bridgeFetch("/proxy/plugin-main", {
+          bridgeSettings,
+          method: "POST",
+          timeoutMs: testTimeoutMs,
+          body: testBody,
+        }));
+        if (!data) {
+          resultEl.innerHTML = '<div class="mo-status mo-status-fail">❌ 연결 실패: ' + escapeAttr(formatBridgeFailureForDisplay("/proxy/plugin-main", "백엔드가 오류를 반환했습니다.")) + '</div>';
+        } else if (data.error) {
+          resultEl.innerHTML = '<div class="mo-status mo-status-fail">❌ ' + (testProvider === "risu" ? 'RisuAI 플러그인 모델 호출 오류' : '프록시 오류') + ': ' + escapeAttr(data.error) + '</div>';
+        } else {
+          const reply = String((data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content) || "").trim();
+          if (!reply) {
+            resultEl.innerHTML = '<div class="mo-status mo-status-fail">❌ 출판사 호출 실패 — 모델이 확인 응답을 반환하지 않았습니다.</div>';
+          } else {
+            resultEl.innerHTML = '<div class="mo-status mo-status-ok">✅ 출판사 호출 성공 — 모델: ' + escapeAttr(testModel) + ' / 응답: ' + escapeAttr(truncPreview(reply, 60)) + '</div>';
+          }
+        }
+      } catch (err) {
+        const reason = (err && err.message) ? err.message : "unknown";
+        resultEl.innerHTML = '<div class="mo-status mo-status-fail">❌ 연결 실패: ' + escapeAttr(reason) + '</div>';
+      }
+    });
+    // 평론가 LLM 호출 테스트 (평론가 입력값만 사용, 출판사 자동 대체 금지)
+    $("mo-test-call-critic")?.addEventListener("click", async () => {
+      const resultEl = $("mo-test-result");
+      if (!resultEl) return;
+      const testApiKey = (($("mo-subLlmApiKey") || {}).value || "").trim();
+      const testEndpoint = (($("mo-subLlmEndpoint") || {}).value || "").trim();
+      const testModel = (($("mo-subLlmModel") || {}).value || "").trim();
+      const testProvider = normalizeLlmProvider((($("mo-subLlmProvider") || {}).value) || "openai", "openai");
+      if ((!testApiKey && testProvider !== "ollama" && testProvider !== "risu") || !testModel) {
+        resultEl.innerHTML = testProvider === "risu"
+          ? '<div class="mo-status mo-status-fail">❌ 평론가 LLM으로 쓸 RisuAI 플러그인 모델을 선택해 주세요.</div>'
+          : '<div class="mo-status mo-status-fail">❌ 평론가 LLM API Key / Model이 비어 있습니다. Endpoint는 비워두면 자동 설정됩니다.</div>';
+        return;
+      }
+
+      resultEl.innerHTML = '<div class="mo-status mo-status-wait">⏳ 평론가 LLM 호출 테스트 중 ('
+        + (testProvider === "risu" ? 'RisuAI 플러그인 모델 · 이 탭의 RisuAI에서 실행' : '백엔드 프록시') + ')...</div>';
+      try {
+        const savedCriticConfig = resolveEffectiveCriticConfig(settings);
+        const savedCriticConfigMatches = testProvider === getSubLlmProviderSetting(settings.subLlmProvider)
+          && testApiKey === String(savedCriticConfig.apiKey || "").trim()
+          && testEndpoint === String(savedCriticConfig.endpoint || "").trim()
+          && testModel === String(savedCriticConfig.model || "").trim();
+        if (!savedCriticConfigMatches) {
+          resultEl.textContent = "평론가 설정을 먼저 저장한 뒤 호출 테스트를 실행해 주세요.";
+          return;
+        }
+        const runtimeSync = await syncConfigToBackend(settings);
+        if (!runtimeConfigSyncRoleReady(runtimeSync, "critic")) {
+          resultEl.textContent = "평론가 런타임 설정 동기화 실패: " + runtimeSync.code;
+          return;
+        }
+        const testTimeoutMs = getSubLlmTimeoutSettingMs((($("mo-subLlmTimeoutMs") || {}).value));
+        const testReasoningPreset = (($("mo-subLlmReasoningPreset") || {}).value || "auto").trim();
+        const testReasoningEffort = (( $("mo-subLlmReasoningEffort") || {}).value || "none").trim();
+        const testReasoningBudgetTokens = normalizeReasoningBudgetTokens((($("mo-subLlmReasoningBudgetTokens") || {}).value), 0);
+        const testVertexFlexMode = normalizeVertexFlexModeSetting((($("mo-subLlmVertexFlexMode") || {}).value || "off").trim());
+        const testLlmGatewayServiceTier = normalizeLlmGatewayServiceTierSetting((($("mo-subLlmLlmGatewayServiceTier") || {}).value || "standard").trim());
+        const testClaudePromptCacheMode = normalizeClaudePromptCacheModeSetting((($("mo-subLlmClaudePromptCacheMode") || {}).value || "off").trim());
+        const testExtraHeadersJson = sanitizeProviderOverrideJsonSetting((($("mo-subLlmExtraHeadersJson") || {}).value || ""));
+        const testExtraBodyJson = forkExtraBodyWithProviderRoute(sanitizeProviderOverrideJsonSetting((($("mo-subLlmExtraBodyJson") || {}).value || "")), (($("mo-subLlmOpenRouterProviderRoute") || {}).value || ""), testProvider);
+        const testBody = {
+          model: testModel,
+          messages: [{ role: "user", content: "Reply with exactly: OK" }],
+          endpoint: testEndpoint,
+          api_key: testApiKey,
+          provider: testProvider,
+          timeout_ms: testTimeoutMs,
+        };
+        applyReasoningFieldsToPayload(testBody, testReasoningPreset, testReasoningEffort, testReasoningBudgetTokens);
+        if (testProvider === "vertex") {
+          if (testVertexFlexMode && testVertexFlexMode !== "off") testBody.vertex_flex_mode = testVertexFlexMode;
+        }
+        if (testExtraHeadersJson) testBody.extra_headers_json = testExtraHeadersJson;
+        if (testExtraBodyJson) testBody.extra_body_json = testExtraBodyJson;
+        if (testLlmGatewayServiceTier !== "standard") {
+          testBody.llm_gateway_service_tier = testLlmGatewayServiceTier;
+        }
+        if (testProvider === "claude") {
+          testBody.claude_prompt_cache_mode = testClaudePromptCacheMode;
+        }
+        const testPath = "/proxy/plugin-main?connection_test=critic";
+        const data = await withUiBridgeSettings(bridgeSettings => bridgeFetch(testPath, {
+          bridgeSettings,
+          method: "POST",
+          timeoutMs: testTimeoutMs,
+          body: testBody,
+        }));
+        if (!data) {
+          resultEl.innerHTML = '<div class="mo-status mo-status-fail">❌ 연결 실패: ' + escapeAttr(formatBridgeFailureForDisplay(testPath, "백엔드가 오류를 반환했습니다.")) + '</div>';
+        } else {
+          const meta = data.provider_response && typeof data.provider_response === "object" ? data.provider_response : {};
+          const finishReason = String(meta.native_finish_reason || "").trim();
+          const tokenParts = [];
+          if (Number(meta.input_tokens || 0) > 0) tokenParts.push("입력 " + Number(meta.input_tokens));
+          if (Number(meta.output_tokens || 0) > 0) tokenParts.push("출력 " + Number(meta.output_tokens));
+          if (Number(meta.reasoning_tokens || 0) > 0) tokenParts.push("추론 " + Number(meta.reasoning_tokens));
+          const diagnostic = [finishReason ? "종료 " + finishReason : "", tokenParts.join(" · ")].filter(Boolean).join(" / ");
+          const diagnosticSuffix = diagnostic ? " — " + escapeAttr(diagnostic) : "";
+          if (data.status === "incomplete" && data.code === "final_output_token_exhausted") {
+            resultEl.innerHTML = '<div class="mo-status mo-status-fail">⚠️ 제공자 연결 성공 · 최종 출력 전 토큰 소진' + diagnosticSuffix + '</div>';
+          } else if (data.status !== "ok" || data.final_output_ok !== true) {
+            resultEl.innerHTML = '<div class="mo-status mo-status-fail">❌ 평론가 호출 실패 — ' + escapeAttr(data.error || data.code || "최종 텍스트 없음") + diagnosticSuffix + '</div>';
+          } else {
+            const reply = String(data.final_text || "").trim();
+            resultEl.innerHTML = '<div class="mo-status mo-status-ok">✅ 평론가 호출 성공 — 모델: ' + escapeAttr(testModel) + ' / 응답: ' + escapeAttr(truncPreview(reply, 60)) + diagnosticSuffix + '</div>';
+          }
+        }
+      } catch (err) {
+        const reason = (err && err.message) ? err.message : "unknown";
+        resultEl.innerHTML = '<div class="mo-status mo-status-fail">❌ 연결 실패: ' + escapeAttr(reason) + '</div>';
+      }
+    });
+    $("mo-test-call-embedding")?.addEventListener("click", () => forkTestEmbeddingCall(withUiBridgeSettings));
+    // /wakeup 테스트
+    $("mo-test-wakeup")?.addEventListener("click", async () => {
+      const resultEl = $("mo-test-result");
+      if (!resultEl) return;
+      resultEl.innerHTML = '<div class="mo-status mo-status-wait">' + t('test.wakeup.loading') + '</div>';
+      try {
+        const result = await withUiBridgeSettings(bridgeSettings => testSupervisorWakeup(bridgeSettings));
+        if (result) {
+          resultEl.innerHTML = '<div class="mo-status mo-status-ok">' + t('test.wakeup.ok') + ' — ' + escapeAttr(JSON.stringify(result)) + '</div>';
+        } else {
+          resultEl.innerHTML = '<div class="mo-status mo-status-fail">' + t('test.wakeup.fail') + '</div>';
+        }
+      } catch (err) {
+        resultEl.innerHTML = '<div class="mo-status mo-status-fail">' + t('test.error') + ': ' + escapeAttr(err.message) + '</div>';
+      }
+    });
+    // DB Stats 테스트
+    $("mo-test-stats")?.addEventListener("click", async () => {
+      const resultEl = $("mo-test-result");
+      if (!resultEl) return;
+      resultEl.innerHTML = '<div class="mo-status mo-status-wait">' + t('test.stats.loading') + '</div>';
+      try {
+        const result = await withUiBridgeSettings(bridgeSettings => safeCall(() => bridgeFetch("/stats", { bridgeSettings }), null, "testDbStats"));
+        if (result && result.status === "ok") {
+          resultEl.innerHTML = '<div class="mo-status mo-status-ok">✅ DB Stats — chat_logs: ' + result.chat_logs + ', memories: ' + result.memories + ', kg_triples: ' + result.kg_triples + '</div>';
+        } else {
+          resultEl.innerHTML = '<div class="mo-status mo-status-fail">' + t('test.stats.fail') + '</div>';
+        }
+      } catch (err) {
+        resultEl.innerHTML = '<div class="mo-status mo-status-fail">' + t('test.error') + ': ' + escapeAttr(err.message) + '</div>';
+      }
+    });
+  }
+
+  function attachUpdateCheckEvents($, withUiBridgeSettings) {
+    const updateCheckBtn = $("mo-update-check");
+    if (updateCheckBtn) {
+      updateCheckBtn.addEventListener("click", async () => {
+        const resultEl = $("mo-test-result");
+        if (!resultEl) return;
+        updateCheckBtn.disabled = true;
+        resultEl.innerHTML = '<div class="mo-status mo-status-wait">Checking GitHub release...</div>';
+        try {
+          const data = await withUiBridgeSettings(bridgeSettings => checkArchiveCenterUpdate(bridgeSettings));
+          resultEl.innerHTML = formatArchiveUpdateResult(data, "check");
+        } catch (err) {
+          resultEl.innerHTML = '<div class="mo-status mo-status-fail">Update check failed: ' + escapeAttr(err && err.message ? err.message : "unknown") + '</div>';
+        } finally {
+          updateCheckBtn.disabled = false;
+          void refreshArchiveCenterUpdateStatus();
+        }
+      });
+    }
+    const updateDownloadBtn = $("mo-update-download");
+    if (updateDownloadBtn) {
+      updateDownloadBtn.addEventListener("click", async () => {
+        const resultEl = $("mo-test-result");
+        if (!resultEl) return;
+        updateDownloadBtn.disabled = true;
+        resultEl.innerHTML = '<div class="mo-status mo-status-wait">Preparing verified update and restarting Archive Center...</div>';
+        try {
+          const data = await withUiBridgeSettings(bridgeSettings => applyArchiveCenterUpdate(bridgeSettings));
+          resultEl.innerHTML = formatArchiveUpdateResult(data, "apply");
+        } catch (err) {
+          resultEl.innerHTML = '<div class="mo-status mo-status-fail">Immediate update failed: ' + escapeAttr(err && err.message ? err.message : "unknown") + '</div>';
+          updateDownloadBtn.disabled = false;
+        }
+      });
+    }
+    void refreshArchiveCenterUpdateStatus();
+  }
+
+  function attachCriticLedgerEvents($, withUiBridgeSettings) {
+    document.querySelectorAll("[data-critic-ledger-probe]").forEach((btn) => {
+      btn.addEventListener("click", async (event) => {
+        event.stopPropagation();
+        const resultEl = $("mo-test-result");
+        const previousText = btn.textContent;
+        btn.disabled = true;
+        btn.textContent = "Probing...";
+        if (resultEl) {
+          resultEl.innerHTML = '<div class="mo-status mo-status-wait">Critic Ledger probe running...</div>';
+        }
+        try {
+          const data = await withUiBridgeSettings(bridgeSettings => runCriticLedgerDebugProbe({ bridgeSettings }));
+          if (resultEl) {
+            if (data) {
+              const detail = criticLedgerProbeDetailFromResponse(data, data.session_id || "");
+              resultEl.innerHTML = '<div class="mo-status mo-status-ok">Critic Ledger: ' + escapeAttr(detail) + '</div>';
+            } else {
+              const st = runtimeState.lastCriticLedgerProbe || {};
+              resultEl.innerHTML = '<div class="mo-status mo-status-fail">Critic Ledger failed: ' + escapeAttr(st.detail || "no response") + '</div>';
+            }
+          }
+        } catch (err) {
+          updateRuntimeState("lastCriticLedgerProbe", "fail", {
+            detail: err && err.message ? err.message : "critic ledger probe failed",
+          });
+          if (resultEl) {
+            resultEl.innerHTML = '<div class="mo-status mo-status-fail">Critic Ledger failed: ' + escapeAttr(err && err.message ? err.message : "unknown") + '</div>';
+          }
+        } finally {
+          btn.disabled = false;
+          btn.textContent = previousText || "Probe current session";
+          await closeSettingsPanel();
+          await renderSettingsPanel();
+        }
+      });
+    });
+    const debugForceIdleBtn = $("mo-debug-force-idle-once");
+    const debugForceIdleStatus = $("mo-debug-force-idle-status");
+    function syncDebugForceIdleUi() {
+      if (debugForceIdleBtn) {
+        debugForceIdleBtn.textContent = isDebugIdleReentryArmed()
+          ? t('settings.debug.forceIdleCancelBtn')
+          : t('settings.debug.forceIdleBtn');
+      }
+      if (debugForceIdleStatus) {
+        debugForceIdleStatus.textContent = isDebugIdleReentryArmed()
+          ? t('settings.debug.forceIdleArmed')
+          : t('settings.debug.forceIdleOff');
+      }
+    }
+    if (debugForceIdleBtn) {
+      syncDebugForceIdleUi();
+      debugForceIdleBtn.addEventListener("click", () => {
+        if (isDebugIdleReentryArmed()) clearDebugContinuityOverride("cancelled");
+        else armDebugIdleReentryOnce();
+        syncDebugForceIdleUi();
+        const resultEl = $("mo-test-result");
+        if (resultEl) {
+          resultEl.innerHTML = '<div class="mo-status mo-status-ok">'
+            + escapeAttr(isDebugIdleReentryArmed() ? t('settings.debug.forceIdleArmed') : t('settings.debug.forceIdleOff'))
+            + '</div>';
+        }
+      });
+    }
+  }
+
+  function attachQueueMaintenanceEvents($) {
+    // ── Sprint 3-C-1: 큐 비우기 버튼 ──
+    const dashboard = $("mo-dashboard");
+    if (dashboard) {
+      dashboard.addEventListener("click", async (event) => {
+        const normalizeBtn = event.target.closest('#mo-summary-failure-normalize-btn');
+        if (normalizeBtn) {
+          const sid = String(normalizeBtn.getAttribute("data-session-id") || "");
+          if (!sid) return;
+          normalizeBtn.disabled = true;
+          await normalizeSession(sid, 0);
+          normalizeBtn.disabled = !!_sessionNormalizeState.loading;
+          return;
+        }
+        if (!event.target.closest('#mo-queue-clear-btn')) return;
+        if (!confirm(t('settings.queue.clearConfirm'))) return;
+        await clearFailedQueue();
+        await closeSettingsPanel();
+        await renderSettingsPanel();
+      });
+    }
+    // ── Sprint 3-C-1: 파손 테스트 버튼 (debug only) ──
+    const corruptBtn = $("mo-queue-corrupt-test-btn");
+    if (corruptBtn) {
+      corruptBtn.addEventListener("click", async () => {
+        if (!confirm(t('settings.queue.corruptConfirm'))) return;
+        await corruptQueueStorageForTest();
+        corruptBtn.textContent = t('settings.queue.corruptDone');
+        corruptBtn.disabled = true;
+      });
+    }
+  }
+
   function attachSettingsEvents() {
     try {
       const $ = (id) => document.getElementById(id);
@@ -54411,133 +55321,7 @@ button:disabled,input:disabled,select:disabled,textarea:disabled{opacity:.45;cur
           }
         });
       }
-
-      // 헤더 디버그 토글 (Save 없이 즉시 반영)
-      const debugToggleBtn = $("mo-debug-header-btn");
-      const debugHardResetBtn = $("mo-debug-hard-reset-btn");
-      const adminDbResetBtn = $("mo-admin-db-reset-btn");
-      const adminDbResetHeaderBtn = $("mo-admin-db-reset-header-btn");
-      const debugToggleInput = $("mo-debug");
-      const debugTabButtons = Array.from(document.querySelectorAll('.mo-settings-subtabs [data-tab-jump="debug"]'));
-      const debugTabPanel = $("mo-tab-panel-debug");
-      const debugEnabledGroup = $("mo-debug-enabled-group");
-      const debugDisabledNote = $("mo-debug-disabled-note");
-      let debugToggleBusy = false;
-      function syncDebugToggleHeader() {
-        if (!debugToggleBtn || !debugToggleInput) return;
-        const isOn = !!debugToggleInput.checked;
-        debugToggleBtn.classList.toggle("is-on", isOn);
-        debugToggleBtn.setAttribute("aria-pressed", isOn ? "true" : "false");
-      }
-      function syncDebugTabVisibility() {
-        const isOn = !!(debugToggleInput && debugToggleInput.checked);
-        debugTabButtons.forEach((button) => {
-          button.style.display = isOn ? "" : "none";
-        });
-        if (debugHardResetBtn) {
-          debugHardResetBtn.style.display = isOn ? "" : "none";
-        }
-        if (adminDbResetBtn) {
-          adminDbResetBtn.style.display = isOn ? "" : "none";
-        }
-        if (adminDbResetHeaderBtn) {
-          adminDbResetHeaderBtn.style.display = isOn ? "" : "none";
-        }
-        if (debugTabPanel) {
-          debugTabPanel.style.display = isOn ? "" : "none";
-        }
-        if (debugEnabledGroup) {
-          if (isOn) {
-            debugEnabledGroup.style.display = "flex";
-            debugEnabledGroup.style.flexDirection = "column";
-            debugEnabledGroup.style.gap = "14px";
-          } else {
-            debugEnabledGroup.style.display = "none";
-          }
-        }
-        if (debugDisabledNote) {
-          debugDisabledNote.style.display = isOn ? "none" : "block";
-        }
-        if (!isOn && _settingsActiveTab === "debug") {
-          setActiveSettingsTab("settings");
-        }
-      }
-      if (debugToggleBtn && debugToggleInput) {
-        syncDebugToggleHeader();
-        syncDebugTabVisibility();
-        debugToggleBtn.addEventListener("click", async () => {
-          if (debugToggleBusy) return;
-        debugToggleBusy = true;
-
-          const prevDebug = !!debugToggleInput.checked;
-          const nextDebug = !prevDebug;
-          debugToggleInput.checked = nextDebug;
-          syncDebugToggleHeader();
-          syncDebugTabVisibility();
-
-          if (nextDebug) {
-            setActiveSettingsTab("debug");
-          }
-
-          const saved = await updateSettings({ debug: nextDebug });
-          const statusEl = $("mo-save-status");
-          if (!saved) {
-            debugToggleInput.checked = prevDebug;
-            syncDebugToggleHeader();
-            syncDebugTabVisibility();
-            if (statusEl) {
-              statusEl.textContent = t('settings.status.saveFailed');
-              statusEl.style.color = "#e74c3c";
-            }
-          } else if (statusEl) {
-            statusEl.textContent = t('settings.status.saved');
-            statusEl.style.color = "#5dbb5d";
-          }
-
-
-          debugToggleBusy = false;
-        });
-      }
-
-      if (debugHardResetBtn) {
-        debugHardResetBtn.addEventListener("click", async () => {
-          if (debugHardResetBtn.disabled) return;
-          const prevText = debugHardResetBtn.textContent;
-          debugHardResetBtn.disabled = true;
-          debugHardResetBtn.textContent = t('routing.hardReset.loading');
-          try {
-            const result = await hardResetCurrentSessionMapping();
-            if (result) {
-              const resultEl = $("mo-test-result");
-              if (resultEl) {
-                resultEl.innerHTML = '<div class="mo-status mo-status-ok">' + escapeAttr(t('routing.hardReset.success')) + '</div>';
-              }
-              await refreshExplorerUI();
-            }
-          } finally {
-            debugHardResetBtn.disabled = false;
-            debugHardResetBtn.textContent = prevText;
-          }
-        });
-      }
-
-      function bindAdminDbResetButton(button) {
-        if (!button) return;
-        button.addEventListener("click", async () => {
-          if (button.disabled) return;
-          const prevText = button.textContent;
-          button.disabled = true;
-          button.textContent = t("databaseReset.loading");
-          try {
-            await resetArchiveDatabaseFromDebugUI();
-          } finally {
-            button.disabled = false;
-            button.textContent = prevText;
-          }
-        });
-      }
-      bindAdminDbResetButton(adminDbResetBtn);
-      bindAdminDbResetButton(adminDbResetHeaderBtn);
+      attachDebugModeEvents($, setActiveSettingsTab);
 
       // 상단 탭 전환
       document.querySelectorAll(".mo-tab-btn").forEach((btn) => {
@@ -54634,787 +55418,15 @@ button:disabled,input:disabled,select:disabled,textarea:disabled{opacity:.45;cur
           bridgeFetch("/config/view-model", { method: "POST", body: draft, bridgeSettings })
         ))
       );
-      const vertexEndpointPlaceholder = "https://aiplatform.googleapis.com/v1/projects/PROJECT_ID/locations/global/publishers/google/models";
-      const vertexServiceAccountPlaceholder = '{"type":"service_account",...}';
-      const llmGatewayEndpointPlaceholder = "https://api.llmgateway.io/v1";
-      const vercelEndpointPlaceholder = "https://ai-gateway.vercel.sh/v1";
-      const neuralWattEndpointPlaceholder = "https://api.neuralwatt.com/v1";
-      const openCodeEndpointPlaceholder = "https://opencode.ai/zen/v1";
-      const openRouterEndpointPlaceholder = "https://openrouter.ai/api/v1";
-      const syncVertexOverrideRows = (providerId, rowIds) => {
-        const providerEl = $(providerId);
-        if (!providerEl) return;
-        const sync = () => {
-          const isVertex = String(providerEl.value || "").trim().toLowerCase() === "vertex";
-          (rowIds || []).forEach((rowId) => {
-            const row = $(rowId);
-            if (!row) return;
-            row.style.display = isVertex ? "" : "none";
-            row.querySelectorAll("input,select,textarea,button").forEach((el) => {
-              el.disabled = !isVertex;
-            });
-          });
-        };
-        providerEl.addEventListener("change", sync);
-        sync();
-      };
-      const syncProviderSpecificRow = (providerId, rowId, expectedProvider) => {
-        const providerEl = $(providerId);
-        const row = $(rowId);
-        if (!providerEl || !row) return;
-        const sync = () => {
-          const expected = Array.isArray(expectedProvider) ? expectedProvider : [expectedProvider];
-          const enabled = expected.includes(String(providerEl.value || "").trim().toLowerCase());
-          row.style.display = enabled ? "" : "none";
-          row.querySelectorAll("input,select,textarea,button").forEach((el) => {
-            el.disabled = !enabled;
-          });
-        };
-        providerEl.addEventListener("change", sync);
-        sync();
-      };
-      const bindVertexProviderHints = (providerId, apiLabelId, apiInputId, endpointLabelId, endpointInputId, modelInputId, hintId, defaults) => {
-        const providerEl = $(providerId);
-        if (!providerEl) return;
-        const sync = () => {
-          const provider = (providerEl.value || "").trim().toLowerCase();
-          const isVertex = provider === "vertex";
-          const isLlmGateway = provider === "llmgateway";
-          const isVercel = provider === "vercel";
-          const isNeuralWatt = provider === "neuralwatt";
-          const isOpenCode = provider === "opencode";
-          const isOpenCodeGo = provider === "opencode-go";
-          const isOpenRouter = provider === "openrouter";
-          const apiLabel = $(apiLabelId);
-          const apiInput = $(apiInputId);
-          const endpointLabel = $(endpointLabelId);
-          const endpointInput = $(endpointInputId);
-          const modelInput = $(modelInputId);
-          const hint = $(hintId);
-          if (apiLabel) apiLabel.textContent = isVertex ? "Service Account JSON" : "API Key";
-          if (apiInput) apiInput.placeholder = isVertex ? vertexServiceAccountPlaceholder : (defaults.api || "");
-          if (endpointLabel) endpointLabel.textContent = isVertex ? "Vertex Endpoint (비워두면 global 자동)" : "Endpoint (비워두면 자동)";
-          if (endpointInput) endpointInput.placeholder = isVertex
-            ? vertexEndpointPlaceholder
-            : (isLlmGateway ? llmGatewayEndpointPlaceholder : (isVercel ? vercelEndpointPlaceholder : (isNeuralWatt ? neuralWattEndpointPlaceholder : (isOpenCode ? openCodeEndpointPlaceholder : (isOpenCodeGo ? "https://opencode.ai/zen/go/v1" : (isOpenRouter ? openRouterEndpointPlaceholder : (defaults.endpoint || "")))))));
-          if (modelInput) modelInput.placeholder = isVertex ? (defaults.vertexModel || "예: gemini-2.5-flash") : (defaults.model || "");
-          if (hint) {
-            hint.textContent = provider === "risu"
-              ? "RisuAI에 다른 플러그인(예: PageFold)이 추가한 모델을 이 탭에서 실행합니다. 목록에는 플러그인을 통해 추가된 모델만 보이며, Endpoint와 API Key는 그 플러그인의 설정을 따릅니다."
-              : "비워두면 선택한 Provider의 공식 기본 Endpoint를 사용하며, 직접 입력하면 입력한 주소를 우선합니다.";
-          }
-          syncRisuProviderFields(provider, { endpoint: endpointInput, apiKey: apiInput, model: modelInput });
-        };
-        providerEl.addEventListener("change", sync);
-        sync();
-      };
-      bindVertexProviderHints("mo-pluginMainProvider", "mo-pluginMainApiKeyLabel", "mo-pluginMainApiKey", "mo-pluginMainEndpointLabel", "mo-pluginMainEndpoint", "mo-pluginMainModel", "mo-pluginMainVertexHint", {
-        api: "sk-...",
-        endpoint: "https://api.openai.com/v1",
-        model: "예: gpt-4o",
-      });
-      bindVertexProviderHints("mo-subLlmProvider", "mo-subLlmApiKeyLabel", "mo-subLlmApiKey", "mo-subLlmEndpointLabel", "mo-subLlmEndpoint", "mo-subLlmModel", "mo-subLlmVertexHint", {
-        api: t('settings.placeholder.sameAsMain'),
-        endpoint: t('settings.placeholder.sameAsMain'),
-        model: "예: gpt-4o-mini",
-      });
-      document.querySelectorAll("[data-backup-from-role]").forEach(function(box) {
-        const sync = function() {
-          String(box.getAttribute("data-backup-from-role") || "").split(",").forEach(function(id) {
-            const input = $(id);
-            if (input) input.disabled = box.checked;
-          });
-        };
-        box.addEventListener("change", sync);
-        sync();
-      });
-      bindVertexProviderHints("mo-backupProvider", "mo-backupApiKeyLabel", "mo-backupApiKey", "mo-backupEndpointLabel", "mo-backupEndpoint", "mo-backupModel", "mo-backupVertexHint", {
-        api: "sk-...",
-        endpoint: "https://api.openai.com/v1",
-        model: "예: gpt-4o",
-      });
-      bindVertexProviderHints("mo-embeddingProvider", "mo-embeddingApiKeyLabel", "mo-embeddingApiKey", "mo-embeddingEndpointLabel", "mo-embeddingEndpoint", "mo-embeddingModel", "mo-embeddingVertexHint", {
-        api: t('settings.placeholder.sameAsMain'),
-        endpoint: t('settings.placeholder.sameAsMain'),
-        model: "예: text-embedding-3-small",
-        vertexModel: "예: text-embedding-005",
-      });
-      // 저장
-      syncVertexOverrideRows("mo-pluginMainProvider", ["mo-pluginMainVertexFlexRow"]);
-      syncVertexOverrideRows("mo-subLlmProvider", ["mo-subLlmVertexFlexRow"]);
-      syncProviderSpecificRow("mo-pluginMainProvider", "mo-pluginMainLlmGatewayServiceTierRow", ["openai", "llmgateway", "vercel", "neuralwatt", "custom"]);
-      syncProviderSpecificRow("mo-subLlmProvider", "mo-subLlmLlmGatewayServiceTierRow", ["openai", "llmgateway", "vercel", "neuralwatt", "custom"]);
-      syncProviderSpecificRow("mo-pluginMainProvider", "mo-pluginMainOpenRouterProviderRouteRow", "openrouter");
-      syncProviderSpecificRow("mo-subLlmProvider", "mo-subLlmOpenRouterProviderRouteRow", "openrouter");
-      syncProviderSpecificRow("mo-backupProvider", "mo-backupOpenRouterProviderRouteRow", "openrouter");
-      syncProviderSpecificRow("mo-pluginMainProvider", "mo-pluginMainClaudePromptCacheModeRow", "claude");
-      syncProviderSpecificRow("mo-subLlmProvider", "mo-subLlmClaudePromptCacheModeRow", "claude");
-
-      $("mo-save-btn")?.addEventListener("click", async () => {
-        try {
-          const prevDebug = settings.debug;
-          const prevTurnWorkflowHUDEnabled = settings.turnWorkflowHUDEnabled !== false;
-          const prevTurnWorkflowHUDMode = settings.turnWorkflowHUDMode;
-          const rawBridgeUrl = $("mo-bridgeUrl").value;
-          if (!isValidBridgeUrlInput(rawBridgeUrl)) {
-            throw new Error("bridge_url_invalid");
-          }
-          const readValue = (id, fallback = "", trim = false) => {
-            const el = $(id);
-            if (!el) return fallback;
-            const value = el.value;
-            return trim ? String(value || "").trim() : value;
-          };
-          const readChecked = (id, fallback = false) => {
-            const el = $(id);
-            return el ? !!el.checked : !!fallback;
-          };
-          const patch = {
-            debug: $("mo-debug").checked,
-            bridgeUrl: rawBridgeUrl,
-            webDirectBridgeEnabled: readChecked("mo-webDirectBridgeEnabled", false),
-            requestTimeoutMs: $("mo-requestTimeoutMs").value,
-            embeddingTimeout: $("mo-embeddingTimeout").value,
-            embeddingRetryCount: $("mo-embeddingRetryCount").value,
-            embeddingConcurrency: $("mo-embeddingConcurrency") ? $("mo-embeddingConcurrency").value : settings.embeddingConcurrency,
-            embeddingBatchSize: $("mo-embeddingBatchSize") ? $("mo-embeddingBatchSize").value : settings.embeddingBatchSize,
-            coreObjectiveMemoryMaxItems: $("mo-coreObjectiveMemoryMaxItems").value,
-            recentConversationReferenceCount: $("mo-recentConversationReferenceCount").value,
-            llmRetryCount: $("mo-llmRetryCount").value,
-            injectionBudgetExtraChars: $("mo-injectionBudgetExtraChars").value,
-            protectedSecretBudgetChars: $("mo-protectedSecretBudgetChars").value,
-            memoryDeliveryBudgetMode: readValue("mo-memoryDeliveryBudgetMode", settings.memoryDeliveryBudgetMode, true),
-            memoryTransportMode: readValue("mo-memoryTransportMode", settings.memoryTransportMode, true),
-            turnFinalizationMode: readValue("mo-turnFinalizationMode", settings.turnFinalizationMode, true),
-            memoryDeliveryBudgets: {
-              event_recent: readValue("mo-memoryBudgetEventRecent", settings.memoryDeliveryBudgets.event_recent),
-              character_objective: readValue("mo-memoryBudgetCharacterObjective", settings.memoryDeliveryBudgets.character_objective),
-              subjective_relationship: readValue("mo-memoryBudgetSubjectiveRelationship", settings.memoryDeliveryBudgets.subjective_relationship),
-              world_state: readValue("mo-memoryBudgetWorldState", settings.memoryDeliveryBudgets.world_state),
-              unresolved_goal: readValue("mo-memoryBudgetUnresolvedGoal", settings.memoryDeliveryBudgets.unresolved_goal),
-              direct_evidence: readValue("mo-memoryBudgetDirectEvidence", settings.memoryDeliveryBudgets.direct_evidence),
-            },
-            auxiliaryInjectionPlacement: readValue("mo-auxiliaryInjectionPlacement", settings.auxiliaryInjectionPlacement, true),
-            auxiliaryInjectionAnchorMarker: readValue("mo-auxiliaryInjectionAnchorMarker", settings.auxiliaryInjectionAnchorMarker, true),
-            pluginMainApiKey: $("mo-pluginMainApiKey").value,
-            pluginMainProvider: $("mo-pluginMainProvider").value,
-            pluginMainEndpoint: $("mo-pluginMainEndpoint").value.trim(),
-            pluginMainModel: $("mo-pluginMainModel").value.trim(),
-            pluginMainTimeoutMs: getPluginMainTimeoutSettingMs($("mo-pluginMainTimeoutMs").value),
-            pluginMainTemperature: $("mo-pluginMainTemperature").value,
-            pluginMainMaxCompletionTokens: $("mo-pluginMainMaxCompletionTokens").value,
-            pluginMainReasoningPreset: $("mo-pluginMainReasoningPreset").value.trim(),
-            pluginMainReasoningEffort: $("mo-pluginMainReasoningEffort").value.trim(),
-            pluginMainReasoningBudgetTokens: $("mo-pluginMainReasoningBudgetTokens").value,
-            pluginMainVertexFlexMode: readValue("mo-pluginMainVertexFlexMode", settings.pluginMainVertexFlexMode, true),
-            pluginMainLlmGatewayServiceTier: readValue("mo-pluginMainLlmGatewayServiceTier", settings.pluginMainLlmGatewayServiceTier, true),
-            pluginMainClaudePromptCacheMode: readValue("mo-pluginMainClaudePromptCacheMode", settings.pluginMainClaudePromptCacheMode, true),
-            pluginMainExtraHeadersJson: readValue("mo-pluginMainExtraHeadersJson", settings.pluginMainExtraHeadersJson, true),
-            pluginMainExtraBodyJson: readValue("mo-pluginMainExtraBodyJson", settings.pluginMainExtraBodyJson, true),
-            pluginMainOpenRouterProviderRoute: forkSanitizeOpenRouterProviderRoute(readValue("mo-pluginMainOpenRouterProviderRoute", settings.pluginMainOpenRouterProviderRoute, true)),
-            subLlmApiKey: $("mo-subLlmApiKey").value,
-            subLlmProvider: $("mo-subLlmProvider").value,
-            subLlmEndpoint: $("mo-subLlmEndpoint").value.trim(),
-            subLlmModel: $("mo-subLlmModel").value.trim(),
-            subLlmTimeoutMs: getSubLlmTimeoutSettingMs($("mo-subLlmTimeoutMs").value),
-            subLlmTemperature: $("mo-subLlmTemperature").value,
-            subLlmMaxCompletionTokens: $("mo-subLlmMaxCompletionTokens").value,
-            criticReferenceMaxChars: $("mo-criticReferenceMaxChars").value,
-            subLlmReasoningPreset: $("mo-subLlmReasoningPreset").value.trim(),
-            subLlmReasoningEffort: $("mo-subLlmReasoningEffort").value.trim(),
-            subLlmReasoningBudgetTokens: $("mo-subLlmReasoningBudgetTokens").value,
-            subLlmVertexFlexMode: readValue("mo-subLlmVertexFlexMode", settings.subLlmVertexFlexMode, true),
-            subLlmLlmGatewayServiceTier: readValue("mo-subLlmLlmGatewayServiceTier", settings.subLlmLlmGatewayServiceTier, true),
-            subLlmClaudePromptCacheMode: readValue("mo-subLlmClaudePromptCacheMode", settings.subLlmClaudePromptCacheMode, true),
-            subLlmExtraHeadersJson: readValue("mo-subLlmExtraHeadersJson", settings.subLlmExtraHeadersJson, true),
-            subLlmExtraBodyJson: readValue("mo-subLlmExtraBodyJson", settings.subLlmExtraBodyJson, true),
-            subLlmOpenRouterProviderRoute: forkSanitizeOpenRouterProviderRoute(readValue("mo-subLlmOpenRouterProviderRoute", settings.subLlmOpenRouterProviderRoute, true)),
-            embeddingProvider: $("mo-embeddingProvider").value,
-            embeddingApiKey: $("mo-embeddingApiKey").value,
-            embeddingEndpoint: $("mo-embeddingEndpoint").value.trim(),
-            embeddingModel: $("mo-embeddingModel").value.trim(),
-            backupLlmEnabled: $("mo-backupLlmEnabled") ? $("mo-backupLlmEnabled").checked : settings.backupLlmEnabled,
-            backupProvider: readValue("mo-backupProvider", settings.backupProvider, true),
-            backupApiKey: readValue("mo-backupApiKey", settings.backupApiKey),
-            backupEndpoint: readValue("mo-backupEndpoint", settings.backupEndpoint, true),
-            backupModel: readValue("mo-backupModel", settings.backupModel, true),
-            backupOpenRouterProviderRoute: forkSanitizeOpenRouterProviderRoute(readValue("mo-backupOpenRouterProviderRoute", settings.backupOpenRouterProviderRoute, true)),
-            backupTimeoutMs: readValue("mo-backupTimeoutMs", settings.backupTimeoutMs),
-            backupTimeoutFromRole: $("mo-backupTimeoutFromRole") ? $("mo-backupTimeoutFromRole").checked : settings.backupTimeoutFromRole,
-            backupTemperature: readValue("mo-backupTemperature", settings.backupTemperature),
-            backupTemperatureFromRole: $("mo-backupTemperatureFromRole") ? $("mo-backupTemperatureFromRole").checked : settings.backupTemperatureFromRole,
-            backupReasoningPreset: readValue("mo-backupReasoningPreset", settings.backupReasoningPreset, true),
-            backupReasoningEffort: readValue("mo-backupReasoningEffort", settings.backupReasoningEffort, true),
-            backupReasoningBudgetTokens: readValue("mo-backupReasoningBudgetTokens", settings.backupReasoningBudgetTokens),
-            backupMaxCompletionTokens: readValue("mo-backupMaxCompletionTokens", settings.backupMaxCompletionTokens),
-            backupLlmRoles: readBackupLlmRoleChecks(settings.backupLlmRoles),
-            sourceSearchPlannerProvider: readValue("mo-sourceSearchPlannerProvider", settings.sourceSearchPlannerProvider, true),
-            sourceSearchPlannerApiKey: readValue("mo-sourceSearchPlannerApiKey", settings.sourceSearchPlannerApiKey),
-            sourceSearchPlannerEndpoint: readValue("mo-sourceSearchPlannerEndpoint", settings.sourceSearchPlannerEndpoint, true),
-            sourceSearchPlannerModel: readValue("mo-sourceSearchPlannerModel", settings.sourceSearchPlannerModel, true),
-            sourceSearchPlannerTimeoutMs: readValue("mo-sourceSearchPlannerTimeoutMs", settings.sourceSearchPlannerTimeoutMs),
-            sourceSearchPlannerTemperature: readValue("mo-sourceSearchPlannerTemperature", settings.sourceSearchPlannerTemperature),
-            sourceSearchPlannerReasoningPreset: readValue("mo-sourceSearchPlannerReasoningPreset", settings.sourceSearchPlannerReasoningPreset, true),
-            sourceSearchPlannerReasoningEffort: readValue("mo-sourceSearchPlannerReasoningEffort", settings.sourceSearchPlannerReasoningEffort, true),
-            sourceSearchPlannerReasoningBudgetTokens: readValue("mo-sourceSearchPlannerReasoningBudgetTokens", settings.sourceSearchPlannerReasoningBudgetTokens),
-            sourceSearchPlannerMaxCompletionTokens: readValue("mo-sourceSearchPlannerMaxCompletionTokens", settings.sourceSearchPlannerMaxCompletionTokens),
-            // Phase 4-D-2: 고급 설정
-            episodeIntervalTurns: $("mo-episodeIntervalTurns").value,
-            chapterIntervalEpisodes: $("mo-chapterIntervalEpisodes").value,
-            arcIntervalChapters: $("mo-arcIntervalChapters").value,
-            sagaIntervalArcs: $("mo-sagaIntervalArcs").value,
-            maxInjectionChars: $("mo-maxInjectionChars").value,
-            memoryOverflowMinRelevance: $("mo-memoryOverflowMinRelevance") ? $("mo-memoryOverflowMinRelevance").value : settings.memoryOverflowMinRelevance,
-            maxInputContextChars: $("mo-maxInputContextChars").value,
-            failedQueueMaxSize: $("mo-failedQueueMaxSize").value,
-            failedQueueMaxAgeDays: $("mo-failedQueueMaxAgeDays").value,
-            failedQueueMaxAttempts: $("mo-failedQueueMaxAttempts").value,
-            criticReprocessingIntervalSec: $("mo-criticReprocessingIntervalSec").value,
-            narrativeGuideMode: $("mo-narrativeGuideMode").value,
-            narrativeGuideStrength: $("mo-narrativeGuideStrength").value,
-            publisherGuidanceFormat: $("mo-publisherGuidanceFormat").value,
-            narrativeSupportMaxChars: $("mo-narrativeSupportMaxChars").value,
-            // J-3a: Plugin Main Apply Mode
-            pluginMainApplyMode: $("mo-pluginMainApplyMode").value,
-            // F-1: UI Language
-            uiLanguage: $("mo-uiLanguage").value,
-            uiDetailMode: $("mo-uiDetailMode").value,
-            turnWorkflowHUDEnabled: readChecked("mo-turnWorkflowHUDEnabled", true),
-            turnWorkflowHUDMode: readValue("mo-turnWorkflowHUDMode", "normal"),
-          };
-          // sanitizeSettings가 숫자/URL 검증을 처리
-          const updated = await updateSettings(patch);
-          if (!updated) throw new Error("save failed");
-          if (prevTurnWorkflowHUDEnabled && settings.turnWorkflowHUDEnabled === false) {
-            await dismissTurnWorkflowHUD();
-          } else if (prevTurnWorkflowHUDMode !== settings.turnWorkflowHUDMode) {
-            if (_turnWorkflowHUDLastView) await renderTurnWorkflowHUD(_turnWorkflowHUDLastView);
-            else if (_turnWorkflowHUDPreviousLastView) await renderTurnWorkflowHUDPrevious(_turnWorkflowHUDPreviousLastView);
-          }
-          if (prevDebug !== settings.debug) {
-            await closeSettingsPanel();
-            await renderSettingsPanel();
-            return;
-          }
-          // UI 필드를 정규화된 값으로 갱신
-          $("mo-bridgeUrl").value = settings.bridgeUrl;
-          $("mo-webDirectBridgeEnabled").checked = settings.webDirectBridgeEnabled === true;
-          $("mo-requestTimeoutMs").value = settings.requestTimeoutMs;
-          $("mo-embeddingTimeout").value = settings.embeddingTimeout;
-          $("mo-embeddingRetryCount").value = settings.embeddingRetryCount;
-          if ($("mo-embeddingConcurrency")) $("mo-embeddingConcurrency").value = settings.embeddingConcurrency;
-          if ($("mo-embeddingBatchSize")) $("mo-embeddingBatchSize").value = settings.embeddingBatchSize;
-          $("mo-embeddingProvider").value = settings.embeddingProvider || "openai";
-          $("mo-pluginMainTimeoutMs").value = settings.pluginMainTimeoutMs;
-          $("mo-pluginMainTemperature").value = settings.pluginMainTemperature;
-          $("mo-pluginMainMaxCompletionTokens").value = settings.pluginMainMaxCompletionTokens;
-          $("mo-pluginMainProvider").value = settings.pluginMainProvider || "openai";
-          $("mo-pluginMainReasoningPreset").value = settings.pluginMainReasoningPreset || "auto";
-          $("mo-pluginMainReasoningEffort").value = settings.pluginMainReasoningEffort || "none";
-          $("mo-pluginMainReasoningBudgetTokens").value = settings.pluginMainReasoningBudgetTokens || 0;
-          $("mo-subLlmProvider").value = settings.subLlmProvider || "openai";
-          $("mo-subLlmTimeoutMs").value = settings.subLlmTimeoutMs || DEFAULT_SETTINGS.subLlmTimeoutMs;
-          $("mo-subLlmTemperature").value = settings.subLlmTemperature;
-          $("mo-subLlmMaxCompletionTokens").value = settings.subLlmMaxCompletionTokens;
-          $("mo-criticReferenceMaxChars").value = settings.criticReferenceMaxChars;
-          $("mo-subLlmReasoningPreset").value = settings.subLlmReasoningPreset || "auto";
-          $("mo-subLlmReasoningEffort").value = settings.subLlmReasoningEffort || "none";
-          $("mo-subLlmReasoningBudgetTokens").value = settings.subLlmReasoningBudgetTokens || 0;
-          const setValueIfPresent = (id, value) => {
-            const el = $(id);
-            if (el) el.value = value;
-          };
-          const setCheckedIfPresent = (id, value) => {
-            const el = $(id);
-            if (el) el.checked = !!value;
-          };
-          setValueIfPresent("mo-pluginMainVertexFlexMode", settings.pluginMainVertexFlexMode || "off");
-          setValueIfPresent("mo-pluginMainLlmGatewayServiceTier", settings.pluginMainLlmGatewayServiceTier || "standard");
-          setValueIfPresent("mo-pluginMainClaudePromptCacheMode", settings.pluginMainClaudePromptCacheMode || "off");
-          setValueIfPresent("mo-pluginMainExtraHeadersJson", settings.pluginMainExtraHeadersJson || "");
-          setValueIfPresent("mo-pluginMainExtraBodyJson", settings.pluginMainExtraBodyJson || "");
-          setValueIfPresent("mo-pluginMainOpenRouterProviderRoute", settings.pluginMainOpenRouterProviderRoute || "");
-          setValueIfPresent("mo-subLlmVertexFlexMode", settings.subLlmVertexFlexMode || "off");
-          setValueIfPresent("mo-subLlmLlmGatewayServiceTier", settings.subLlmLlmGatewayServiceTier || "standard");
-          setValueIfPresent("mo-subLlmClaudePromptCacheMode", settings.subLlmClaudePromptCacheMode || "off");
-          setValueIfPresent("mo-subLlmExtraHeadersJson", settings.subLlmExtraHeadersJson || "");
-          setValueIfPresent("mo-subLlmExtraBodyJson", settings.subLlmExtraBodyJson || "");
-          setValueIfPresent("mo-subLlmOpenRouterProviderRoute", settings.subLlmOpenRouterProviderRoute || "");
-          for (let i = 0; i < reasoningSyncRunners.length; i++) reasoningSyncRunners[i]();
-          $("mo-coreObjectiveMemoryMaxItems").value = settings.coreObjectiveMemoryMaxItems;
-          $("mo-recentConversationReferenceCount").value = settings.recentConversationReferenceCount;
-          $("mo-llmRetryCount").value = settings.llmRetryCount;
-          $("mo-injectionBudgetExtraChars").value = settings.injectionBudgetExtraChars ?? DEFAULT_SETTINGS.injectionBudgetExtraChars;
-          setValueIfPresent("mo-protectedSecretBudgetChars", settings.protectedSecretBudgetChars ?? DEFAULT_SETTINGS.protectedSecretBudgetChars);
-          setValueIfPresent("mo-memoryDeliveryBudgetMode", settings.memoryDeliveryBudgetMode || "auto");
-          setValueIfPresent("mo-memoryTransportMode", settings.memoryTransportMode || "text");
-          setValueIfPresent("mo-turnFinalizationMode", settings.turnFinalizationMode || "immediate_after_response");
-          setValueIfPresent("mo-memoryOverflowMinRelevance", sanitizeMemoryOverflowMinRelevance(settings.memoryOverflowMinRelevance));
-          const refreshedMemoryBudgets = settings.memoryDeliveryBudgets || DEFAULT_SETTINGS.memoryDeliveryBudgets;
-          setValueIfPresent("mo-memoryBudgetEventRecent", refreshedMemoryBudgets.event_recent);
-          setValueIfPresent("mo-memoryBudgetCharacterObjective", refreshedMemoryBudgets.character_objective);
-          setValueIfPresent("mo-memoryBudgetSubjectiveRelationship", refreshedMemoryBudgets.subjective_relationship);
-          setValueIfPresent("mo-memoryBudgetWorldState", refreshedMemoryBudgets.world_state);
-          setValueIfPresent("mo-memoryBudgetUnresolvedGoal", refreshedMemoryBudgets.unresolved_goal);
-          setValueIfPresent("mo-memoryBudgetDirectEvidence", refreshedMemoryBudgets.direct_evidence);
-          syncMemoryDeliveryBudgetControls();
-          syncLorebookRefreshButton();
-          setValueIfPresent("mo-auxiliaryInjectionPlacement", settings.auxiliaryInjectionPlacement || "auto");
-          setValueIfPresent("mo-auxiliaryInjectionAnchorMarker", settings.auxiliaryInjectionAnchorMarker || "");
-          setValueIfPresent("mo-narrativeGuideMode", settings.narrativeGuideMode || "auto");
-          $("mo-narrativeGuideStrength").value = settings.narrativeGuideStrength || "weak";
-          setValueIfPresent("mo-publisherGuidanceFormat", settings.publisherGuidanceFormat || "standard");
-          $("mo-uiDetailMode").value = settings.uiDetailMode || "full";
-          setCheckedIfPresent("mo-turnWorkflowHUDEnabled", settings.turnWorkflowHUDEnabled !== false);
-          setValueIfPresent("mo-turnWorkflowHUDMode", settings.turnWorkflowHUDMode || "normal");
-          syncNarrativeGuideControls();
-          syncAllRangesFromInputs();
-
-          const statusEl = $("mo-save-status");
-          if (statusEl) {
-            statusEl.textContent = t('settings.status.saved');
-            statusEl.style.color = "#5dbb5d";
-          }
-          debugLog("Settings saved from UI:", safeSettingsForLog(getSettings()));
-          // Plugin Main 설정 확인 로그
-          const _pmCfg = pluginMainHasConfig();
-          debugLog("[PluginMain config check] hasConfig:", _pmCfg,
-            "endpoint:", settings.pluginMainEndpoint || "(empty)",
-            "model:", settings.pluginMainModel || "(empty)",
-            "apiKey:", settings.pluginMainApiKey ? maskApiKey(settings.pluginMainApiKey) : "(empty)"
-          );
-        } catch (err) {
-          warnLog("Save from UI failed:", err.message);
-          const statusEl = $("mo-save-status");
-          if (statusEl) {
-            statusEl.textContent = t('settings.status.saveFailed');
-            statusEl.style.color = "#e74c3c";
-          }
-        }
-      });
-
-      $("mo-save-backend-address")?.addEventListener("click", async () => {
-        const button = $("mo-save-backend-address");
-        const show = function(key, isError) {
-          // Looked up each time: a restore redraws the panel.
-          const statusEl = $("mo-save-backend-address-status");
-          if (!statusEl) return;
-          statusEl.textContent = t(key);
-          statusEl.style.color = isError ? "#e74c3c" : "";
-        };
-        if (button) button.disabled = true;
-        try {
-          const result = await saveBackendAddressOnly(
-            (($("mo-bridgeUrl") || {}).value || "").trim(),
-            !!(($("mo-webDirectBridgeEnabled") || {}).checked)
-          );
-          if (!result.ok) {
-            show("settings.status.backendAddressInvalid", true);
-            return;
-          }
-          if (result.restored) {
-            await renderSettingsPanel({ recompose: true });
-            show("settings.status.backendAddressRestored", false);
-            return;
-          }
-          show("settings.status.backendAddressSaved", false);
-        } catch (err) {
-          warnLog("Backend address save failed:", err && err.message);
-          show("settings.status.saveFailed", true);
-        } finally {
-          const current = $("mo-save-backend-address");
-          if (current) current.disabled = false;
-        }
-      });
-
-      // 기본값 복원
-      $("mo-reset-btn")?.addEventListener("click", async () => {
-        if (typeof confirm !== "function" || !confirm(t("settings.confirm.resetDefaults"))) {
-          return;
-        }
-        try {
-          settings = { ...DEFAULT_SETTINGS };
-          await saveSettings();
-          await closeSettingsPanel();
-          await renderSettingsPanel();
-        } catch (err) {
-          warnLog("Reset failed:", err.message);
-        }
-      });
-
-      // /health 테스트
-      $("mo-test-health")?.addEventListener("click", async () => {
-        const resultEl = $("mo-test-result");
-        if (!resultEl) return;
-        resultEl.innerHTML = '<div class="mo-status mo-status-wait">' + t('test.health.loading') + '</div>';
-        try {
-          const result = await withUiBridgeSettings(bridgeSettings => testBridgeHealth(bridgeSettings));
-          if (result) {
-            resultEl.innerHTML = renderBridgeHealthSummary(result);
-          } else {
-            resultEl.innerHTML = '<div class="mo-status mo-status-fail">' + t('test.health.fail') + '</div>';
-          }
-        } catch (err) {
-          resultEl.innerHTML = '<div class="mo-status mo-status-fail">' + t('test.error') + ': ' + escapeAttr(err.message) + '</div>';
-        }
-      });
-
-      // 출판사 LLM 호출 테스트 (출판사 입력값만 사용)
-      $("mo-test-call-publisher")?.addEventListener("click", async () => {
-        const resultEl = $("mo-test-result");
-        if (!resultEl) return;
-        const testApiKey = (($("mo-pluginMainApiKey") || {}).value || "").trim();
-        const testEndpoint = (($("mo-pluginMainEndpoint") || {}).value || "").trim();
-        const testModel = (($("mo-pluginMainModel") || {}).value || "").trim();
-        const testProvider = normalizeLlmProvider((($("mo-pluginMainProvider") || {}).value) || "openai", "openai");
-        if ((!testApiKey && testProvider !== "ollama" && testProvider !== "risu") || !testModel) {
-          resultEl.innerHTML = testProvider === "risu"
-            ? '<div class="mo-status mo-status-fail">❌ 출판사 LLM으로 쓸 RisuAI 플러그인 모델을 선택해 주세요.</div>'
-            : '<div class="mo-status mo-status-fail">❌ 출판사 LLM API Key / Model이 비어 있습니다. Endpoint는 비워두면 자동 설정됩니다.</div>';
-          return;
-        }
-
-        resultEl.innerHTML = '<div class="mo-status mo-status-wait">⏳ 출판사 LLM 호출 테스트 중 ('
-          + (testProvider === "risu" ? 'RisuAI 플러그인 모델 · 이 탭의 RisuAI에서 실행' : '백엔드 프록시') + ')...</div>';
-        try {
-          const savedPublisherConfigMatches = testProvider === getPluginMainProviderSetting(settings.pluginMainProvider)
-            && testApiKey === String(settings.pluginMainApiKey || "").trim()
-            && testEndpoint === String(settings.pluginMainEndpoint || "").trim()
-            && testModel === String(settings.pluginMainModel || "").trim();
-          if (!savedPublisherConfigMatches) {
-            resultEl.textContent = "출판사 LLM 설정을 먼저 저장한 뒤 호출 테스트를 실행해 주세요.";
-            return;
-          }
-          const runtimeSync = await syncConfigToBackend(settings);
-          if (!runtimeConfigSyncRoleReady(runtimeSync, "supervisor")) {
-            resultEl.textContent = "출판사 LLM 런타임 설정 동기화 실패: " + runtimeSync.code;
-            return;
-          }
-          const testTimeoutMs = getPluginMainTimeoutSettingMs((($("mo-pluginMainTimeoutMs") || {}).value));
-          const testReasoningPreset = (($("mo-pluginMainReasoningPreset") || {}).value || "auto").trim();
-          const testReasoningEffort = (( $("mo-pluginMainReasoningEffort") || {}).value || "none").trim();
-          const testReasoningBudgetTokens = normalizeReasoningBudgetTokens((($("mo-pluginMainReasoningBudgetTokens") || {}).value), 0);
-          const testMaxCompletionTokens = getPluginMainMaxCompletionTokensSetting((($("mo-pluginMainMaxCompletionTokens") || {}).value));
-          const testVertexFlexMode = normalizeVertexFlexModeSetting((($("mo-pluginMainVertexFlexMode") || {}).value || "off").trim());
-          const testLlmGatewayServiceTier = normalizeLlmGatewayServiceTierSetting((($("mo-pluginMainLlmGatewayServiceTier") || {}).value || "standard").trim());
-          const testClaudePromptCacheMode = normalizeClaudePromptCacheModeSetting((($("mo-pluginMainClaudePromptCacheMode") || {}).value || "off").trim());
-          const testExtraHeadersJson = sanitizeProviderOverrideJsonSetting((($("mo-pluginMainExtraHeadersJson") || {}).value || ""));
-          const testExtraBodyJson = forkExtraBodyWithProviderRoute(sanitizeProviderOverrideJsonSetting((($("mo-pluginMainExtraBodyJson") || {}).value || "")), (($("mo-pluginMainOpenRouterProviderRoute") || {}).value || ""), testProvider);
-          const testBody = {
-            model: testModel,
-            messages: [{ role: "user", content: "Reply with exactly: ARCHIVE_CENTER_PUBLISHER_OK" }],
-            temperature: 0,
-            max_tokens: 1024,
-            endpoint: testEndpoint,
-            api_key: testApiKey,
-            provider: testProvider,
-            timeout_ms: testTimeoutMs,
-            max_completion_tokens: testMaxCompletionTokens,
-          };
-          applyReasoningFieldsToPayload(testBody, testReasoningPreset, testReasoningEffort, testReasoningBudgetTokens);
-          if (testProvider === "vertex") {
-            if (testVertexFlexMode && testVertexFlexMode !== "off") testBody.vertex_flex_mode = testVertexFlexMode;
-          }
-          if (testExtraHeadersJson) testBody.extra_headers_json = testExtraHeadersJson;
-          if (testExtraBodyJson) testBody.extra_body_json = testExtraBodyJson;
-          if (testLlmGatewayServiceTier !== "standard") {
-            testBody.llm_gateway_service_tier = testLlmGatewayServiceTier;
-          }
-          if (testProvider === "claude") {
-            testBody.claude_prompt_cache_mode = testClaudePromptCacheMode;
-          }
-          const data = await withUiBridgeSettings(bridgeSettings => bridgeFetch("/proxy/plugin-main", {
-            bridgeSettings,
-            method: "POST",
-            timeoutMs: testTimeoutMs,
-            body: testBody,
-          }));
-          if (!data) {
-            resultEl.innerHTML = '<div class="mo-status mo-status-fail">❌ 연결 실패: ' + escapeAttr(formatBridgeFailureForDisplay("/proxy/plugin-main", "백엔드가 오류를 반환했습니다.")) + '</div>';
-          } else if (data.error) {
-            resultEl.innerHTML = '<div class="mo-status mo-status-fail">❌ ' + (testProvider === "risu" ? 'RisuAI 플러그인 모델 호출 오류' : '프록시 오류') + ': ' + escapeAttr(data.error) + '</div>';
-          } else {
-            const reply = String((data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content) || "").trim();
-            if (!reply) {
-              resultEl.innerHTML = '<div class="mo-status mo-status-fail">❌ 출판사 호출 실패 — 모델이 확인 응답을 반환하지 않았습니다.</div>';
-            } else {
-              resultEl.innerHTML = '<div class="mo-status mo-status-ok">✅ 출판사 호출 성공 — 모델: ' + escapeAttr(testModel) + ' / 응답: ' + escapeAttr(truncPreview(reply, 60)) + '</div>';
-            }
-          }
-        } catch (err) {
-          const reason = (err && err.message) ? err.message : "unknown";
-          resultEl.innerHTML = '<div class="mo-status mo-status-fail">❌ 연결 실패: ' + escapeAttr(reason) + '</div>';
-        }
-      });
-
-      // 평론가 LLM 호출 테스트 (평론가 입력값만 사용, 출판사 자동 대체 금지)
-      $("mo-test-call-critic")?.addEventListener("click", async () => {
-        const resultEl = $("mo-test-result");
-        if (!resultEl) return;
-        const testApiKey = (($("mo-subLlmApiKey") || {}).value || "").trim();
-        const testEndpoint = (($("mo-subLlmEndpoint") || {}).value || "").trim();
-        const testModel = (($("mo-subLlmModel") || {}).value || "").trim();
-        const testProvider = normalizeLlmProvider((($("mo-subLlmProvider") || {}).value) || "openai", "openai");
-        if ((!testApiKey && testProvider !== "ollama" && testProvider !== "risu") || !testModel) {
-          resultEl.innerHTML = testProvider === "risu"
-            ? '<div class="mo-status mo-status-fail">❌ 평론가 LLM으로 쓸 RisuAI 플러그인 모델을 선택해 주세요.</div>'
-            : '<div class="mo-status mo-status-fail">❌ 평론가 LLM API Key / Model이 비어 있습니다. Endpoint는 비워두면 자동 설정됩니다.</div>';
-          return;
-        }
-
-        resultEl.innerHTML = '<div class="mo-status mo-status-wait">⏳ 평론가 LLM 호출 테스트 중 ('
-          + (testProvider === "risu" ? 'RisuAI 플러그인 모델 · 이 탭의 RisuAI에서 실행' : '백엔드 프록시') + ')...</div>';
-        try {
-          const savedCriticConfig = resolveEffectiveCriticConfig(settings);
-          const savedCriticConfigMatches = testProvider === getSubLlmProviderSetting(settings.subLlmProvider)
-            && testApiKey === String(savedCriticConfig.apiKey || "").trim()
-            && testEndpoint === String(savedCriticConfig.endpoint || "").trim()
-            && testModel === String(savedCriticConfig.model || "").trim();
-          if (!savedCriticConfigMatches) {
-            resultEl.textContent = "평론가 설정을 먼저 저장한 뒤 호출 테스트를 실행해 주세요.";
-            return;
-          }
-          const runtimeSync = await syncConfigToBackend(settings);
-          if (!runtimeConfigSyncRoleReady(runtimeSync, "critic")) {
-            resultEl.textContent = "평론가 런타임 설정 동기화 실패: " + runtimeSync.code;
-            return;
-          }
-          const testTimeoutMs = getSubLlmTimeoutSettingMs((($("mo-subLlmTimeoutMs") || {}).value));
-          const testReasoningPreset = (($("mo-subLlmReasoningPreset") || {}).value || "auto").trim();
-          const testReasoningEffort = (( $("mo-subLlmReasoningEffort") || {}).value || "none").trim();
-          const testReasoningBudgetTokens = normalizeReasoningBudgetTokens((($("mo-subLlmReasoningBudgetTokens") || {}).value), 0);
-          const testVertexFlexMode = normalizeVertexFlexModeSetting((($("mo-subLlmVertexFlexMode") || {}).value || "off").trim());
-          const testLlmGatewayServiceTier = normalizeLlmGatewayServiceTierSetting((($("mo-subLlmLlmGatewayServiceTier") || {}).value || "standard").trim());
-          const testClaudePromptCacheMode = normalizeClaudePromptCacheModeSetting((($("mo-subLlmClaudePromptCacheMode") || {}).value || "off").trim());
-          const testExtraHeadersJson = sanitizeProviderOverrideJsonSetting((($("mo-subLlmExtraHeadersJson") || {}).value || ""));
-          const testExtraBodyJson = forkExtraBodyWithProviderRoute(sanitizeProviderOverrideJsonSetting((($("mo-subLlmExtraBodyJson") || {}).value || "")), (($("mo-subLlmOpenRouterProviderRoute") || {}).value || ""), testProvider);
-          const testBody = {
-            model: testModel,
-            messages: [{ role: "user", content: "Reply with exactly: OK" }],
-            endpoint: testEndpoint,
-            api_key: testApiKey,
-            provider: testProvider,
-            timeout_ms: testTimeoutMs,
-          };
-          applyReasoningFieldsToPayload(testBody, testReasoningPreset, testReasoningEffort, testReasoningBudgetTokens);
-          if (testProvider === "vertex") {
-            if (testVertexFlexMode && testVertexFlexMode !== "off") testBody.vertex_flex_mode = testVertexFlexMode;
-          }
-          if (testExtraHeadersJson) testBody.extra_headers_json = testExtraHeadersJson;
-          if (testExtraBodyJson) testBody.extra_body_json = testExtraBodyJson;
-          if (testLlmGatewayServiceTier !== "standard") {
-            testBody.llm_gateway_service_tier = testLlmGatewayServiceTier;
-          }
-          if (testProvider === "claude") {
-            testBody.claude_prompt_cache_mode = testClaudePromptCacheMode;
-          }
-          const testPath = "/proxy/plugin-main?connection_test=critic";
-          const data = await withUiBridgeSettings(bridgeSettings => bridgeFetch(testPath, {
-            bridgeSettings,
-            method: "POST",
-            timeoutMs: testTimeoutMs,
-            body: testBody,
-          }));
-          if (!data) {
-            resultEl.innerHTML = '<div class="mo-status mo-status-fail">❌ 연결 실패: ' + escapeAttr(formatBridgeFailureForDisplay(testPath, "백엔드가 오류를 반환했습니다.")) + '</div>';
-          } else {
-            const meta = data.provider_response && typeof data.provider_response === "object" ? data.provider_response : {};
-            const finishReason = String(meta.native_finish_reason || "").trim();
-            const tokenParts = [];
-            if (Number(meta.input_tokens || 0) > 0) tokenParts.push("입력 " + Number(meta.input_tokens));
-            if (Number(meta.output_tokens || 0) > 0) tokenParts.push("출력 " + Number(meta.output_tokens));
-            if (Number(meta.reasoning_tokens || 0) > 0) tokenParts.push("추론 " + Number(meta.reasoning_tokens));
-            const diagnostic = [finishReason ? "종료 " + finishReason : "", tokenParts.join(" · ")].filter(Boolean).join(" / ");
-            const diagnosticSuffix = diagnostic ? " — " + escapeAttr(diagnostic) : "";
-            if (data.status === "incomplete" && data.code === "final_output_token_exhausted") {
-              resultEl.innerHTML = '<div class="mo-status mo-status-fail">⚠️ 제공자 연결 성공 · 최종 출력 전 토큰 소진' + diagnosticSuffix + '</div>';
-            } else if (data.status !== "ok" || data.final_output_ok !== true) {
-              resultEl.innerHTML = '<div class="mo-status mo-status-fail">❌ 평론가 호출 실패 — ' + escapeAttr(data.error || data.code || "최종 텍스트 없음") + diagnosticSuffix + '</div>';
-            } else {
-              const reply = String(data.final_text || "").trim();
-              resultEl.innerHTML = '<div class="mo-status mo-status-ok">✅ 평론가 호출 성공 — 모델: ' + escapeAttr(testModel) + ' / 응답: ' + escapeAttr(truncPreview(reply, 60)) + diagnosticSuffix + '</div>';
-            }
-          }
-        } catch (err) {
-          const reason = (err && err.message) ? err.message : "unknown";
-          resultEl.innerHTML = '<div class="mo-status mo-status-fail">❌ 연결 실패: ' + escapeAttr(reason) + '</div>';
-        }
-      });
-
-      $("mo-test-call-embedding")?.addEventListener("click", () => forkTestEmbeddingCall(withUiBridgeSettings));
-
-      // /wakeup 테스트
-      $("mo-test-wakeup")?.addEventListener("click", async () => {
-        const resultEl = $("mo-test-result");
-        if (!resultEl) return;
-        resultEl.innerHTML = '<div class="mo-status mo-status-wait">' + t('test.wakeup.loading') + '</div>';
-        try {
-          const result = await withUiBridgeSettings(bridgeSettings => testSupervisorWakeup(bridgeSettings));
-          if (result) {
-            resultEl.innerHTML = '<div class="mo-status mo-status-ok">' + t('test.wakeup.ok') + ' — ' + escapeAttr(JSON.stringify(result)) + '</div>';
-          } else {
-            resultEl.innerHTML = '<div class="mo-status mo-status-fail">' + t('test.wakeup.fail') + '</div>';
-          }
-        } catch (err) {
-          resultEl.innerHTML = '<div class="mo-status mo-status-fail">' + t('test.error') + ': ' + escapeAttr(err.message) + '</div>';
-        }
-      });
-
-      // DB Stats 테스트
-      $("mo-test-stats")?.addEventListener("click", async () => {
-        const resultEl = $("mo-test-result");
-        if (!resultEl) return;
-        resultEl.innerHTML = '<div class="mo-status mo-status-wait">' + t('test.stats.loading') + '</div>';
-        try {
-          const result = await withUiBridgeSettings(bridgeSettings => safeCall(() => bridgeFetch("/stats", { bridgeSettings }), null, "testDbStats"));
-          if (result && result.status === "ok") {
-            resultEl.innerHTML = '<div class="mo-status mo-status-ok">✅ DB Stats — chat_logs: ' + result.chat_logs + ', memories: ' + result.memories + ', kg_triples: ' + result.kg_triples + '</div>';
-          } else {
-            resultEl.innerHTML = '<div class="mo-status mo-status-fail">' + t('test.stats.fail') + '</div>';
-          }
-        } catch (err) {
-          resultEl.innerHTML = '<div class="mo-status mo-status-fail">' + t('test.error') + ': ' + escapeAttr(err.message) + '</div>';
-        }
-      });
-
-      const updateCheckBtn = $("mo-update-check");
-      if (updateCheckBtn) {
-        updateCheckBtn.addEventListener("click", async () => {
-          const resultEl = $("mo-test-result");
-          if (!resultEl) return;
-          updateCheckBtn.disabled = true;
-          resultEl.innerHTML = '<div class="mo-status mo-status-wait">Checking GitHub release...</div>';
-          try {
-            const data = await withUiBridgeSettings(bridgeSettings => checkArchiveCenterUpdate(bridgeSettings));
-            resultEl.innerHTML = formatArchiveUpdateResult(data, "check");
-          } catch (err) {
-            resultEl.innerHTML = '<div class="mo-status mo-status-fail">Update check failed: ' + escapeAttr(err && err.message ? err.message : "unknown") + '</div>';
-          } finally {
-            updateCheckBtn.disabled = false;
-            void refreshArchiveCenterUpdateStatus();
-          }
-        });
-      }
-
-      const updateDownloadBtn = $("mo-update-download");
-      if (updateDownloadBtn) {
-        updateDownloadBtn.addEventListener("click", async () => {
-          const resultEl = $("mo-test-result");
-          if (!resultEl) return;
-          updateDownloadBtn.disabled = true;
-          resultEl.innerHTML = '<div class="mo-status mo-status-wait">Preparing verified update and restarting Archive Center...</div>';
-          try {
-            const data = await withUiBridgeSettings(bridgeSettings => applyArchiveCenterUpdate(bridgeSettings));
-            resultEl.innerHTML = formatArchiveUpdateResult(data, "apply");
-          } catch (err) {
-            resultEl.innerHTML = '<div class="mo-status mo-status-fail">Immediate update failed: ' + escapeAttr(err && err.message ? err.message : "unknown") + '</div>';
-            updateDownloadBtn.disabled = false;
-          }
-        });
-      }
-
-      void refreshArchiveCenterUpdateStatus();
-
-      document.querySelectorAll("[data-critic-ledger-probe]").forEach((btn) => {
-        btn.addEventListener("click", async (event) => {
-          event.stopPropagation();
-          const resultEl = $("mo-test-result");
-          const previousText = btn.textContent;
-          btn.disabled = true;
-          btn.textContent = "Probing...";
-          if (resultEl) {
-            resultEl.innerHTML = '<div class="mo-status mo-status-wait">Critic Ledger probe running...</div>';
-          }
-          try {
-            const data = await withUiBridgeSettings(bridgeSettings => runCriticLedgerDebugProbe({ bridgeSettings }));
-            if (resultEl) {
-              if (data) {
-                const detail = criticLedgerProbeDetailFromResponse(data, data.session_id || "");
-                resultEl.innerHTML = '<div class="mo-status mo-status-ok">Critic Ledger: ' + escapeAttr(detail) + '</div>';
-              } else {
-                const st = runtimeState.lastCriticLedgerProbe || {};
-                resultEl.innerHTML = '<div class="mo-status mo-status-fail">Critic Ledger failed: ' + escapeAttr(st.detail || "no response") + '</div>';
-              }
-            }
-          } catch (err) {
-            updateRuntimeState("lastCriticLedgerProbe", "fail", {
-              detail: err && err.message ? err.message : "critic ledger probe failed",
-            });
-            if (resultEl) {
-              resultEl.innerHTML = '<div class="mo-status mo-status-fail">Critic Ledger failed: ' + escapeAttr(err && err.message ? err.message : "unknown") + '</div>';
-            }
-          } finally {
-            btn.disabled = false;
-            btn.textContent = previousText || "Probe current session";
-            await closeSettingsPanel();
-            await renderSettingsPanel();
-          }
-        });
-      });
-
-      const debugForceIdleBtn = $("mo-debug-force-idle-once");
-      const debugForceIdleStatus = $("mo-debug-force-idle-status");
-      function syncDebugForceIdleUi() {
-        if (debugForceIdleBtn) {
-          debugForceIdleBtn.textContent = isDebugIdleReentryArmed()
-            ? t('settings.debug.forceIdleCancelBtn')
-            : t('settings.debug.forceIdleBtn');
-        }
-        if (debugForceIdleStatus) {
-          debugForceIdleStatus.textContent = isDebugIdleReentryArmed()
-            ? t('settings.debug.forceIdleArmed')
-            : t('settings.debug.forceIdleOff');
-        }
-      }
-      if (debugForceIdleBtn) {
-        syncDebugForceIdleUi();
-        debugForceIdleBtn.addEventListener("click", () => {
-          if (isDebugIdleReentryArmed()) clearDebugContinuityOverride("cancelled");
-          else armDebugIdleReentryOnce();
-          syncDebugForceIdleUi();
-          const resultEl = $("mo-test-result");
-          if (resultEl) {
-            resultEl.innerHTML = '<div class="mo-status mo-status-ok">'
-              + escapeAttr(isDebugIdleReentryArmed() ? t('settings.debug.forceIdleArmed') : t('settings.debug.forceIdleOff'))
-              + '</div>';
-          }
-        });
-      }
+      attachProviderFieldEvents($);
+      attachSettingsSaveEvent($, reasoningSyncRunners, syncMemoryDeliveryBudgetControls, syncLorebookRefreshButton, syncNarrativeGuideControls, syncAllRangesFromInputs);
+      attachConnectionTestEvents($, withUiBridgeSettings);
+      attachUpdateCheckEvents($, withUiBridgeSettings);
+      attachCriticLedgerEvents($, withUiBridgeSettings);
 
       // ── API Key 표시/숨기기 토글 (Sprint 2-B) ──
       bindPasswordToggleEvents(document);
-
-      // ── Sprint 3-C-1: 큐 비우기 버튼 ──
-      const dashboard = $("mo-dashboard");
-      if (dashboard) {
-        dashboard.addEventListener("click", async (event) => {
-          const normalizeBtn = event.target.closest('#mo-summary-failure-normalize-btn');
-          if (normalizeBtn) {
-            const sid = String(normalizeBtn.getAttribute("data-session-id") || "");
-            if (!sid) return;
-            normalizeBtn.disabled = true;
-            await normalizeSession(sid, 0);
-            normalizeBtn.disabled = !!_sessionNormalizeState.loading;
-            return;
-          }
-          if (!event.target.closest('#mo-queue-clear-btn')) return;
-          if (!confirm(t('settings.queue.clearConfirm'))) return;
-          await clearFailedQueue();
-          await closeSettingsPanel();
-          await renderSettingsPanel();
-        });
-      }
-
-      // ── Sprint 3-C-1: 파손 테스트 버튼 (debug only) ──
-      const corruptBtn = $("mo-queue-corrupt-test-btn");
-      if (corruptBtn) {
-        corruptBtn.addEventListener("click", async () => {
-          if (!confirm(t('settings.queue.corruptConfirm'))) return;
-          await corruptQueueStorageForTest();
-          corruptBtn.textContent = t('settings.queue.corruptDone');
-          corruptBtn.disabled = true;
-        });
-      }
+      attachQueueMaintenanceEvents($);
       // Settings-family panels stay mounted to preserve unsaved form state.
       attachPersonaCapsuleEvents();
       attachPromptEditorEvents();

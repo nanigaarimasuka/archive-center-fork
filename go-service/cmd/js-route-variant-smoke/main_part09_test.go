@@ -808,7 +808,7 @@ assert(editor.includes('data-save-type="mem" data-save-id="7"') && editor.includ
 		t.Fatalf("node Memory workspace/edit runtime smoke failed: %v\n%s", err, out)
 	}
 
-	events := extractJSFunctionBlockForTest(t, src, "function attachExplorerEvents()")
+	events := extractJSFunctionBlockForTest(t, src, "function attachExplorerEditFormEvents()")
 	for _, marker := range []string{
 		`.mo-ed-save-btn`, `explorerCancelEdit()`, `.mo-ed-input, .mo-ed-textarea, .mo-ed-select`,
 		`await explorerPatchMemory(saveId)`, `await explorerPatchKgTriple(saveId)`, `await explorerPatchDirectEvidence(saveId)`,
