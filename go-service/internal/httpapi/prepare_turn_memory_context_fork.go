@@ -23,7 +23,7 @@ import (
 // bytes are replaced one by one as JSON does, and nil and empty slices stay
 // distinct (null versus []). This avoids marshalling readings that carry
 // thousands of linked parts, and lets a request reuse the digest of a part
-// shared by many readings. A new exported field on either struct must be
+// shared by many readings; a run of linked parts is hashed as one. A new exported field on either struct must be
 // added here.
 func (c *prepareTurnMemoryContext) encodedFingerprint(partDigest func(*prepareTurnMemoryPart) [32]byte) [32]byte {
 	h := sha256.New()
@@ -31,8 +31,14 @@ func (c *prepareTurnMemoryContext) encodedFingerprint(partDigest func(*prepareTu
 	prepareTurnFingerprintString(h, c.Label)
 	prepareTurnFingerprintString(h, c.DisplayPath)
 	prepareTurnFingerprintSliceHeader(h, c.Parts == nil, len(c.Parts))
-	for _, part := range c.Parts {
-		digest := partDigest(part)
+	run, runAt := c.linkedRun()
+	for i := 0; i < len(c.Parts); i++ {
+		if run != nil && i == runAt {
+			h.Write(run.fingerprint())
+			i += len(run.parts) - 1
+			continue
+		}
+		digest := partDigest(c.Parts[i])
 		h.Write(digest[:])
 	}
 	var out [32]byte
@@ -94,76 +100,29 @@ func prepareTurnFingerprintSliceHeader(h hash.Hash, isNil bool, n int) {
 	prepareTurnFingerprintLen(h, n)
 }
 
-// prepareTurnKeptForm holds what is derived from a kept form: its delivery
-// parts, prepareTurnMemoryDeliveryParts(parts), and whether those are
-// distinct, for the parts it was made for (a copy of a form shares it; a
-// copy whose parts changed no longer matches them); and its meaning's
-// lexical analysis.
-type prepareTurnKeptForm struct {
-	once     sync.Once
-	source   []*prepareTurnMemoryFormPart
-	parts    []*prepareTurnMemoryFormPart
-	distinct bool
-	lexical  prepareTurnKeptLexical
-}
-
-// keptLexical is nil-safe; it is nil for forms that are not kept.
-func (f *prepareTurnMemoryForm) keptLexical() *prepareTurnKeptLexical {
-	if f == nil || f.kept == nil {
-		return nil
-	}
-	return &f.kept.lexical
-}
-
-// keptDelivery returns the form's delivery parts and whether they are
-// distinct when the form keeps them; ok is false otherwise.
-func (f *prepareTurnMemoryForm) keptDelivery() (parts []*prepareTurnMemoryFormPart, distinct, ok bool) {
-	d := f.kept
-	if d == nil || len(d.source) != len(f.Parts) || (len(f.Parts) > 0 && &d.source[0] != &f.Parts[0]) {
-		return nil, false, false
-	}
-	d.once.Do(func() {
-		d.parts = prepareTurnMemoryDeliveryParts(d.source)
-		d.distinct = prepareTurnMemoryPartsDistinct(d.parts)
-	})
-	return d.parts, d.distinct, true
-}
-
-// prepareTurnMemoryFormChars is utf8.RuneCountInString(text) for a form text,
-// strings.TrimSpace(heading + "\n" + "  "-indented part texts joined by "\n"),
-// computed from its pieces' counts: a trimmed, non-empty heading leaves only
+// prepareTurnMemoryFormChars is utf8.RuneCountInString(form.text()), computed
+// from the counts of its pieces: a trimmed, non-empty heading leaves only
 // trailing spaces to trim. Invalid UTF-8, where joined bytes could decode
-// differently, or an empty heading counts text itself.
-func prepareTurnMemoryFormChars(heading string, parts []*prepareTurnMemoryFormPart, text func() string, measure func(string) prepareTurnTextRunes) int {
-	first := measurePrepareTurnText(heading)
-	if !first.valid || first.runes == 0 {
-		return utf8.RuneCountInString(text())
+// differently, or an empty heading counts the text itself.
+func prepareTurnMemoryFormChars(form *prepareTurnMemoryForm) int {
+	cost := prepareTurnRowCost{valid: true}
+	heading := measurePrepareTurnText(form.Heading)
+	if !cost.add(heading) || heading.runes == 0 {
+		return utf8.RuneCountInString(form.text())
 	}
-	total, trailing, valid := 0, 0, true
-	add := func(m prepareTurnTextRunes) {
-		valid = valid && m.valid
-		total += m.runes
-		if m.trailingSpaces == m.runes {
-			trailing += m.runes
-		} else {
-			trailing = m.trailingSpaces
+	run, runAt := form.linkedRun()
+	for i := 0; i < len(form.Parts) && cost.valid; i++ {
+		if run != nil && i == runAt {
+			cost.add(run.forms().runes)
+			i += len(run.forms().form) - 1
+			continue
 		}
+		cost.addFormPart(measurePrepareTurnText(form.Parts[i].Text))
 	}
-	newline := prepareTurnTextRunes{runes: 1, trailingSpaces: 1, valid: true}
-	indent := prepareTurnTextRunes{runes: 2, trailingSpaces: 2, valid: true}
-	add(first)
-	add(newline)
-	for i, part := range parts {
-		if i > 0 {
-			add(newline)
-		}
-		add(indent)
-		add(measure(part.Text))
+	if !cost.valid {
+		return utf8.RuneCountInString(form.text())
 	}
-	if !valid {
-		return utf8.RuneCountInString(text())
-	}
-	return total - trailing
+	return cost.total - cost.trailing
 }
 
 // prepareTurnRenderMemoryFormText is a form's text: strings.TrimSpace of the
@@ -221,6 +180,8 @@ type prepareTurnCurrentStatePlan struct {
 	sourceMu   sync.Mutex
 	sources    map[string]prepareTurnStateSource
 	entityKeys map[string]string
+	// runs shares the parts of facts attached to the same states.
+	runs prepareTurnLinkedRuns
 }
 
 // prepareTurnStateSource is a fact source text's recall terms and its
@@ -397,6 +358,15 @@ func (c *prepareTurnRowCost) add(m prepareTurnTextRunes) bool {
 		c.trailing = m.trailingSpaces
 	}
 	return true
+}
+
+// addFormPart adds a part's text as a form shows it, on its own indented line.
+func (c *prepareTurnRowCost) addFormPart(m prepareTurnTextRunes) bool {
+	return c.add(prepareTurnRowNewline) && c.add(prepareTurnRowIndent) && c.add(m)
+}
+
+func (c prepareTurnRowCost) runes() prepareTurnTextRunes {
+	return prepareTurnTextRunes{runes: c.total, trailingSpaces: c.trailing, valid: c.valid}
 }
 
 // Rows with more parts than this find repeated parts through an index.

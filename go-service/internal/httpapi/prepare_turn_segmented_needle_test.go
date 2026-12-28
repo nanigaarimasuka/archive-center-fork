@@ -23,17 +23,13 @@ func TestSegmentedNeedleScoreEqualsJoinedText(t *testing.T) {
 	for c := 0; c < 3000; c++ {
 		p := &prepareTurnRequestPreparation{
 			lexicalTexts: map[string]prepareTurnPriorityLexicalText{},
-			lexParts:     map[string]*prepareTurnLexicalPart{},
-			lexFields:    map[string]*prepareTurnLexicalField{},
-			lexIDs:       map[string]int32{},
-			partNeedles:  map[string]prepareTurnNeedleSegment{},
 		}
 		parts := make([]string, 2+r.Intn(6))
 		for i := range parts {
 			parts[i] = word(r.Intn(12))
 		}
 		joined := strings.Join(parts, "\n")
-		p.primeJoinedLexicalTexts([]prepareTurnJoinedLexicalText{{joined: joined, parts: parts}})
+		p.primeJoinedLexicalTexts([]prepareTurnJoinedLexicalText{{joined: joined, values: prepareTurnReadingValues{own: parts}}})
 		queries := []string{word(1 + r.Intn(8))}
 		if len(joined) > 4 {
 			start := r.Intn(len(joined) - 2)
@@ -69,10 +65,6 @@ func TestSegmentedNeedleScoreAcrossSharedReadings(t *testing.T) {
 	for c := 0; c < 300; c++ {
 		p := &prepareTurnRequestPreparation{
 			lexicalTexts: map[string]prepareTurnPriorityLexicalText{},
-			lexParts:     map[string]*prepareTurnLexicalPart{},
-			lexFields:    map[string]*prepareTurnLexicalField{},
-			lexIDs:       map[string]int32{},
-			partNeedles:  map[string]prepareTurnNeedleSegment{},
 		}
 		pool := make([]string, 6)
 		for i := range pool {
@@ -85,7 +77,7 @@ func TestSegmentedNeedleScoreAcrossSharedReadings(t *testing.T) {
 				parts = append(parts, pool[r.Intn(len(pool))])
 			}
 			parts = append(parts, word(r.Intn(6)))
-			readings = append(readings, prepareTurnJoinedLexicalText{joined: strings.Join(parts, "\n"), parts: parts})
+			readings = append(readings, prepareTurnJoinedLexicalText{joined: strings.Join(parts, "\n"), values: prepareTurnReadingValues{own: parts}})
 		}
 		p.primeJoinedLexicalTexts(readings)
 		query := word(1 + r.Intn(9))
@@ -100,7 +92,7 @@ func TestSegmentedNeedleScoreAcrossSharedReadings(t *testing.T) {
 		for _, reading := range readings {
 			whole := prepareTurnPriorityRelevanceScorer([]string{query}, "")
 			if got, want := segmented(reading.joined), whole(reading.joined); got != want {
-				t.Fatalf("case %d query %q parts %q: segmented %v, joined %v", c, query, reading.parts, got, want)
+				t.Fatalf("case %d query %q parts %q: segmented %v, joined %v", c, query, reading.values.own, got, want)
 			}
 		}
 	}
@@ -121,10 +113,6 @@ func TestSegmentedNeedleScoreForLongNeedles(t *testing.T) {
 	for c := 0; c < 500; c++ {
 		p := &prepareTurnRequestPreparation{
 			lexicalTexts: map[string]prepareTurnPriorityLexicalText{},
-			lexParts:     map[string]*prepareTurnLexicalPart{},
-			lexFields:    map[string]*prepareTurnLexicalField{},
-			lexIDs:       map[string]int32{},
-			partNeedles:  map[string]prepareTurnNeedleSegment{},
 		}
 		pool := make([]string, 5)
 		for i := range pool {
@@ -137,7 +125,7 @@ func TestSegmentedNeedleScoreForLongNeedles(t *testing.T) {
 				parts = append(parts, pool[r.Intn(len(pool))])
 			}
 			parts = append(parts, word(r.Intn(10)))
-			readings = append(readings, prepareTurnJoinedLexicalText{joined: strings.Join(parts, " "), parts: parts})
+			readings = append(readings, prepareTurnJoinedLexicalText{joined: strings.Join(parts, " "), values: prepareTurnReadingValues{own: parts}})
 		}
 		p.primeJoinedLexicalTexts(readings)
 		source := readings[r.Intn(len(readings))].joined
@@ -153,7 +141,7 @@ func TestSegmentedNeedleScoreForLongNeedles(t *testing.T) {
 		for _, reading := range readings {
 			whole := prepareTurnPriorityRelevanceScorer([]string{query}, "")
 			if got, want := segmented(reading.joined), whole(reading.joined); got != want {
-				t.Fatalf("case %d query %q parts %q: segmented %v, joined %v", c, query, reading.parts, got, want)
+				t.Fatalf("case %d query %q parts %q: segmented %v, joined %v", c, query, reading.values.own, got, want)
 			}
 		}
 	}
@@ -174,10 +162,6 @@ func TestComposedLexicalTermsEqualJoinedAnalysis(t *testing.T) {
 	for c := 0; c < 200; c++ {
 		p := &prepareTurnRequestPreparation{
 			lexicalTexts: map[string]prepareTurnPriorityLexicalText{},
-			lexParts:     map[string]*prepareTurnLexicalPart{},
-			lexFields:    map[string]*prepareTurnLexicalField{},
-			lexIDs:       map[string]int32{},
-			partNeedles:  map[string]prepareTurnNeedleSegment{},
 		}
 		pool := make([]string, 8)
 		for i := range pool {
@@ -190,7 +174,7 @@ func TestComposedLexicalTermsEqualJoinedAnalysis(t *testing.T) {
 				for j := 0; j < r.Intn(6); j++ {
 					parts = append(parts, pool[r.Intn(len(pool))])
 				}
-				readings = append(readings, prepareTurnJoinedLexicalText{joined: strings.Join(parts, "\n"), parts: parts})
+				readings = append(readings, prepareTurnJoinedLexicalText{joined: strings.Join(parts, "\n"), values: prepareTurnReadingValues{own: parts}})
 			}
 			p.primeJoinedLexicalTexts(readings)
 			for _, reading := range readings {
@@ -200,7 +184,7 @@ func TestComposedLexicalTermsEqualJoinedAnalysis(t *testing.T) {
 					continue
 				}
 				if !reflect.DeepEqual(got, want) {
-					t.Fatalf("case %d batch %d parts %q:\n got %v\nwant %v", c, batch, reading.parts, got, want)
+					t.Fatalf("case %d batch %d parts %q:\n got %v\nwant %v", c, batch, reading.values.own, got, want)
 				}
 			}
 		}

@@ -1688,12 +1688,7 @@ func prepareTurnCarryKnowledgeBoundaries(out *prepareTurnInjectionAssembly, inpu
 		}
 		// Multiple linked facts retain separately attributed scope records. They do
 		// not change this representation's owner or union its allowed_viewers.
-		reading := prepareTurnMemoryContext{Path: fact.SourcePath, Parts: []*prepareTurnMemoryPart{{Key: fact.SourcePath, Value: fact.Text, FactTexts: []string{fact.Text}}}}
-		if fact.Reading != nil {
-			reading = *fact.Reading
-			reading.Parts = append([]*prepareTurnMemoryPart{}, fact.Reading.Parts...)
-			reading.fingerprint = [32]byte{}
-		}
+		reading := fact.attachReadingParts()
 		seen := map[string]bool{}
 		for _, part := range reading.Parts {
 			seen[part.Key] = true
@@ -1720,7 +1715,6 @@ func prepareTurnCarryKnowledgeBoundaries(out *prepareTurnInjectionAssembly, inpu
 			}
 		}
 		fact.KnowledgeBoundaries = unique
-		fact.Reading = &reading
 	}
 }
 

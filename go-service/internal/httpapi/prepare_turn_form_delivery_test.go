@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-func TestKeptFormDeliveryMatchesDirect(t *testing.T) {
+func TestFormDeliverySharesPartCopies(t *testing.T) {
 	r := rand.New(rand.NewSource(83))
 	empty, other := "", "delivered"
 	for c := 0; c < 3000; c++ {
@@ -20,8 +20,6 @@ func TestKeptFormDeliveryMatchesDirect(t *testing.T) {
 				parts[i].DeliveryText = &other
 			}
 		}
-		form := &prepareTurnMemoryForm{Parts: parts}
-		form.kept = &prepareTurnKeptForm{source: form.Parts}
 		before := make([]prepareTurnMemoryFormPart, len(parts))
 		for i, part := range parts {
 			before[i] = *part
@@ -44,18 +42,5 @@ func TestKeptFormDeliveryMatchesDirect(t *testing.T) {
 				t.Fatalf("case %d: delivery changed form part %d", c, i)
 			}
 		}
-		got, distinct, ok := form.keptDelivery()
-		if !ok || !reflect.DeepEqual(got, want) || distinct != prepareTurnMemoryPartsDistinct(want) {
-			t.Fatalf("case %d: %v %v %v, want %v %v", c, got, distinct, ok, want, prepareTurnMemoryPartsDistinct(want))
-		}
-		// A copy whose parts were replaced does not use the kept parts.
-		copied := *form
-		copied.Parts = append(append([]*prepareTurnMemoryFormPart(nil), form.Parts...), &prepareTurnMemoryFormPart{Key: "/extra", Text: "extra"})
-		if _, _, ok := copied.keptDelivery(); ok {
-			t.Fatalf("case %d: a copy with other parts used the kept delivery parts", c)
-		}
-	}
-	if _, _, ok := (&prepareTurnMemoryForm{}).keptDelivery(); ok {
-		t.Fatal("a form without kept delivery parts reported them")
 	}
 }

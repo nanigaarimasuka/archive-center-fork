@@ -1267,7 +1267,7 @@ func (s *Server) handlePrepareTurn(w http.ResponseWriter, r *http.Request) {
 				OverflowMinRelevance:       s.runtimeConfigSnapshot().MemoryOverflowMinRelevance,
 			}
 			assemblyInput.Measurement = measurement
-			assemblyInput.ReuseReadingForms = queryEmbeddingCacheAllowed(r.Context())
+			assemblyInput.LeanItems = queryEmbeddingCacheAllowed(r.Context())
 			assemblyInput.Common = prepareTurnCommonAssemblySources(assemblyInput)
 			assemblyTiming.addElapsed("source_preparation", assemblyStageStarted)
 			assemblyStageStarted = time.Now()

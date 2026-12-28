@@ -32,7 +32,7 @@ func TestFactCardsBoundStateAndUnchangedReadingScores(t *testing.T) {
 	if len(card) != 1 || len(full) != 1 {
 		t.Fatalf("fixture candidates: %d / %d", len(card), len(full))
 	}
-	if card[0].CanonicalFactID != full[0].CanonicalFactID || card[0].FinalScore != full[0].FinalScore || card[0].Minimum.Meaning != full[0].Minimum.Meaning || prepareTurnMemoryReadingText(card[0]) != prepareTurnMemoryReadingText(full[0]) {
+	if card[0].CanonicalFactID != full[0].CanonicalFactID || card[0].FinalScore != full[0].FinalScore || prepareTurnMeaningText(card[0].Minimum.Meaning) != prepareTurnMeaningText(full[0].Minimum.Meaning) || prepareTurnMemoryReadingText(card[0]) != prepareTurnMemoryReadingText(full[0]) {
 		t.Fatal("delivery formatting changed fact identity, ranking or preprocessing reading")
 	}
 	render := func(c prepareTurnPriorityMemoryCandidate) string {

@@ -85,8 +85,8 @@ type prepareTurnAssemblyInput struct {
 	RawTurnsInRequestFrom        int
 	ResolvedThreads              []store.PendingThread
 	OverflowMinRelevance         *float64
-	// ReuseReadingForms keeps reading forms across requests (not in debug mode).
-	ReuseReadingForms bool
+	// LeanItems leaves out what only debug mode shows.
+	LeanItems bool
 }
 
 // Immutable source projections shared only by the initial assembly and searches
@@ -201,10 +201,7 @@ func buildPrepareTurnAssembly(input prepareTurnAssemblyInput, assembleDelivery b
 	preparationSpan := input.Measurement.start("assembly.request_preparation")
 	preparation := newPrepareTurnRequestPreparation(common)
 	preparation.metrics = input.Measurement
-	if input.ReuseReadingForms {
-		preparation.sharedReadingForms = keptReadingFormCache()
-		preparation.leanItems = true
-	}
+	preparation.leanItems = input.LeanItems
 	preparationSpan.end()
 	generalMemories, publicProjectionTrace := common.GeneralMemories, common.PublicTrace
 	recallLimit := len(memories) + len(kgTriples) + len(evidence) + len(chatLogs) + len(storylines) + len(worldRules) + len(charStates) + len(pendingThreads) + len(canonicalLayers) + len(episodeSums) + len(personaEntries) + len(characterPrivateMemories)
@@ -518,13 +515,10 @@ func buildPrepareTurnAssembly(input prepareTurnAssemblyInput, assembleDelivery b
 		}
 		for i := seedStart; i < len(out.PriorityFactSeeds); i++ {
 			fact := &out.PriorityFactSeeds[i].Fact
-			reading := *fact.Reading
-			reading.fingerprint = [32]byte{}
-			reading.Parts = append(append([]*prepareTurnMemoryPart(nil), reading.Parts...), &prepareTurnMemoryPart{
+			fact.attachReadingParts(&prepareTurnMemoryPart{
 				Key: "@relation_validity", Label: "relation validity",
 				Value: periodStart + " to " + periodEnd + "; historical support, not current-state authority; an unrecorded end does not establish ongoing validity",
 			})
-			fact.Reading = &reading
 		}
 	}
 	out.KGText = makePrepareTurnSection("[Knowledge Graph Support History; context only, not current-state authority; end_unrecorded means no closing turn recorded]", kgLines)

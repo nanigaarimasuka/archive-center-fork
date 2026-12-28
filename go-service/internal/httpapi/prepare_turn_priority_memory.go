@@ -1268,36 +1268,30 @@ type prepareTurnPriorityLexicalTerm struct {
 }
 
 type prepareTurnPriorityLexicalText struct {
-	terms []prepareTurnPriorityLexicalTerm
-	// termIDs, when set, holds each term's request lexical id (one per term
-	// value), so scorers can remember a term's lookups by id. The terms are
-	// then lexicon.terms[id] and terms is nil: thousands of readings repeat
-	// the same terms, and a copy of each term per reading took gigabytes.
-	termIDs []int32
+	terms  []prepareTurnPriorityLexicalTerm
+	needle string
+	// A reading lists its analyzed parts instead: its terms are the distinct
+	// terms of the parts, by lexicon id, and its needle is theirs in order.
+	parts   []*prepareTurnLexicalPart
 	lexicon *prepareTurnLexicon
-	needle  string
-	// A composed reading keeps its needle as ordered segments instead of one
-	// joined copy; needle is then empty and the needle is their concatenation.
-	needleSegments []prepareTurnNeedleSegment
 }
 
-// termList is the terms in order, whether held or named by id.
+// termList is the terms in order, whether held or named by parts.
 func (t prepareTurnPriorityLexicalText) termList() []prepareTurnPriorityLexicalTerm {
-	if t.termIDs == nil {
+	if t.parts == nil {
 		return t.terms
 	}
-	out := make([]prepareTurnPriorityLexicalTerm, len(t.termIDs))
-	for k, id := range t.termIDs {
-		out[k] = t.lexicon.terms[id]
+	out := []prepareTurnPriorityLexicalTerm{}
+	seen := map[int32]bool{}
+	for _, part := range t.parts {
+		for _, id := range part.termIDs {
+			if !seen[id] {
+				seen[id] = true
+				out = append(out, t.lexicon.terms[id])
+			}
+		}
 	}
 	return out
-}
-
-// id >= 0 marks a segment shared through the request cache (the same id is the
-// same text), so its containment result can be reused across readings.
-type prepareTurnNeedleSegment struct {
-	text string
-	id   int32
 }
 
 // Source text analysis is independent of the question. Request preparation can
@@ -1327,21 +1321,28 @@ func prepareTurnPriorityRelevanceScorer(queries []string, fallbackQuery string, 
 	}
 	// Distinct query terms are numbered; overlap counts distinct numbers,
 	// which is the same count as the distinct matched query-term strings.
-	// A term's lookups in one query index depend only on the term value; for
-	// terms with a request lexical id they are remembered by that id.
 	type termHit struct {
 		known          bool
 		exact, shorter int
 		longer         []int
 	}
+	// What a reading part hits: the query terms it matches at all, and those
+	// it matches by inflection alone. Most parts match none.
+	type partHits struct {
+		known              bool
+		matched, inflected []int
+	}
+	// Lookups of a request's term or part in one query index are remembered
+	// by its id.
 	type termIndex struct {
 		ids    map[string]int
 		longer map[string][]int
 		count  int
 		hits   *[]termHit
+		parts  *[]partHits
 	}
 	indexTerms := func(terms []string) termIndex {
-		out := termIndex{ids: map[string]int{}, longer: map[string][]int{}, count: len(terms), hits: &[]termHit{}}
+		out := termIndex{ids: map[string]int{}, longer: map[string][]int{}, count: len(terms), hits: &[]termHit{}, parts: &[]partHits{}}
 		for _, term := range terms {
 			id, ok := out.ids[term]
 			if !ok {
@@ -1389,7 +1390,7 @@ func prepareTurnPriorityRelevanceScorer(queries []string, fallbackQuery string, 
 	var carryBuf, probe []byte
 	var containsNeedle func(analyzed prepareTurnPriorityLexicalText, query *queryTerms) bool
 	containsNeedle = func(analyzed prepareTurnPriorityLexicalText, query *queryTerms) bool {
-		if analyzed.needleSegments == nil {
+		if analyzed.parts == nil {
 			return strings.Contains(analyzed.needle, query.needle)
 		}
 		if query.needle == "" {
@@ -1400,16 +1401,16 @@ func prepareTurnPriorityRelevanceScorer(queries []string, fallbackQuery string, 
 		}
 		keep := len(query.needle) - 1
 		// carry is the last keep bytes of the text so far: carryTail when it
-		// is one part's own tail (prevID is that part's shared id, or -1),
-		// otherwise carryBuf.
+		// is one part's own tail (prevID is that part's id), otherwise carryBuf
+		// (prevID is -1).
 		carryTail, inBuf, prevID := "", false, int32(-1)
 		carryBuf = carryBuf[:0]
-		for _, segment := range analyzed.needleSegments {
-			part := segment.text
+		for _, segment := range analyzed.parts {
+			part := segment.needle
 			if keep > 0 && (len(carryTail) > 0 || (inBuf && len(carryBuf) > 0)) {
 				pair := [2]int32{prevID, segment.id}
 				hit, known := false, false
-				if prevID >= 0 && segment.id >= 0 {
+				if prevID >= 0 {
 					hit, known = query.pairHit[pair]
 				}
 				if !known {
@@ -1423,7 +1424,7 @@ func prepareTurnPriorityRelevanceScorer(queries []string, fallbackQuery string, 
 						probe = append(append(probe[:0], carryTail...), head...)
 					}
 					hit = bytes.Contains(probe, query.needleText)
-					if prevID >= 0 && segment.id >= 0 {
+					if prevID >= 0 {
 						query.pairHit[pair] = hit
 					}
 				}
@@ -1431,15 +1432,10 @@ func prepareTurnPriorityRelevanceScorer(queries []string, fallbackQuery string, 
 					return true
 				}
 			}
-			hit, known := false, false
-			if segment.id >= 0 {
-				hit, known = query.segmentHit[segment.id]
-			}
+			hit, known := query.segmentHit[segment.id]
 			if !known {
 				hit = strings.Contains(part, query.needle)
-				if segment.id >= 0 {
-					query.segmentHit[segment.id] = hit
-				}
+				query.segmentHit[segment.id] = hit
 			}
 			if hit {
 				return true
@@ -1462,6 +1458,51 @@ func prepareTurnPriorityRelevanceScorer(queries []string, fallbackQuery string, 
 		}
 		return false
 	}
+	lookup := func(index termIndex, term prepareTurnPriorityLexicalTerm) termHit {
+		hit := termHit{known: true, exact: -1, shorter: -1}
+		if id, ok := index.ids[term.value]; ok {
+			hit.exact = id
+		}
+		if term.nonASCII {
+			if term.shorter != "" {
+				if id, ok := index.ids[term.shorter]; ok {
+					hit.shorter = id
+				}
+			}
+			hit.longer = index.longer[term.value]
+		}
+		return hit
+	}
+	hitsOfPart := func(index termIndex, part *prepareTurnLexicalPart, lexicon *prepareTurnLexicon) partHits {
+		if int(part.id) >= len(*index.parts) {
+			*index.parts = append(*index.parts, make([]partHits, int(part.id)+1-len(*index.parts))...)
+		}
+		known := &(*index.parts)[part.id]
+		if known.known {
+			return *known
+		}
+		// Room for every term known so far: growing term by term copied the
+		// table many times over.
+		if grow := len(lexicon.terms) - len(*index.hits); grow > 0 {
+			*index.hits = append(*index.hits, make([]termHit, grow)...)
+		}
+		known.known = true
+		for _, id := range part.termIDs {
+			hit := &(*index.hits)[id]
+			if !hit.known {
+				*hit = lookup(index, lexicon.terms[id])
+			}
+			if hit.exact >= 0 {
+				known.matched = append(known.matched, hit.exact)
+			}
+			if hit.shorter >= 0 {
+				known.inflected = append(known.inflected, hit.shorter)
+			}
+			known.inflected = append(known.inflected, hit.longer...)
+		}
+		known.matched = append(known.matched, known.inflected...)
+		return *known
+	}
 	return func(text string) float64 {
 		analyzed := readText(text)
 		overlap := func(index termIndex, exactAllowed bool) int {
@@ -1472,65 +1513,29 @@ func prepareTurnPriorityRelevanceScorer(queries []string, fallbackQuery string, 
 			} else {
 				seen = make([]bool, len(index.ids))
 			}
-			lookup := func(term prepareTurnPriorityLexicalTerm) termHit {
-				hit := termHit{known: true, exact: -1, shorter: -1}
-				if id, ok := index.ids[term.value]; ok {
-					hit.exact = id
-				}
-				if term.nonASCII {
-					if term.shorter != "" {
-						if id, ok := index.ids[term.shorter]; ok {
-							hit.shorter = id
-						}
-					}
-					hit.longer = index.longer[term.value]
-				}
-				return hit
-			}
 			n := 0
-			count := len(analyzed.terms)
-			if analyzed.termIDs != nil {
-				count = len(analyzed.termIDs)
-			}
-			for k := 0; k < count; k++ {
-				var term prepareTurnPriorityLexicalTerm
-				var hit termHit
-				if analyzed.termIDs != nil {
-					id := int(analyzed.termIDs[k])
-					term = analyzed.lexicon.terms[id]
-					hits := *index.hits
-					if id >= len(hits) {
-						// Room for every term known so far: growing term by term
-						// copied the table many times over.
-						grown := make([]termHit, max(id+1, len(analyzed.lexicon.terms)))
-						copy(grown, hits)
-						hits = grown
-						*index.hits = hits
-					}
-					if !hits[id].known {
-						hits[id] = lookup(term)
-					}
-					hit = hits[id]
-				} else {
-					term = analyzed.terms[k]
-					hit = lookup(term)
-				}
-				if exactAllowed && hit.exact >= 0 && !seen[hit.exact] {
-					seen[hit.exact] = true
-					n++
-				}
-				if term.nonASCII {
-					if hit.shorter >= 0 && !seen[hit.shorter] {
-						seen[hit.shorter] = true
+			mark := func(ids ...int) {
+				for _, id := range ids {
+					if id >= 0 && !seen[id] {
+						seen[id] = true
 						n++
 					}
-					for _, id := range hit.longer {
-						if !seen[id] {
-							seen[id] = true
-							n++
-						}
-					}
 				}
+			}
+			for _, part := range analyzed.parts {
+				if hits := hitsOfPart(index, part, analyzed.lexicon); exactAllowed {
+					mark(hits.matched...)
+				} else {
+					mark(hits.inflected...)
+				}
+			}
+			for _, term := range analyzed.terms {
+				hit := lookup(index, term)
+				if exactAllowed {
+					mark(hit.exact)
+				}
+				mark(hit.shorter)
+				mark(hit.longer...)
 			}
 			return n
 		}
@@ -2052,8 +2057,15 @@ func prepareTurnBuildPriorityTurnSummaries(resolved []prepareTurnPriorityMemoryC
 		// promise. Preserve the same current/evidence reading in that route too.
 		var form *prepareTurnMemoryForm
 		seen := map[string]bool{}
+		seenRuns := map[*prepareTurnLinkedRun]bool{}
 		for _, candidate := range linkedBySource[key] {
-			for _, part := range candidate.Minimum.Parts {
+			run, runAt := candidate.Minimum.linkedRun()
+			for i := 0; i < len(candidate.Minimum.Parts); i++ {
+				if run != nil && i == runAt && seenRuns[run] {
+					i += len(run.parts) - 1
+					continue
+				}
+				part := candidate.Minimum.Parts[i]
 				if !strings.HasPrefix(part.Key, "@lifecycle/") && !strings.HasPrefix(part.Key, "@temporal/") && !strings.HasPrefix(part.Key, "@current/") && !strings.HasPrefix(part.Key, "@knowledge/") {
 					continue
 				}
@@ -2074,6 +2086,9 @@ func prepareTurnBuildPriorityTurnSummaries(resolved []prepareTurnPriorityMemoryC
 					form.Parts = append(form.Parts, part)
 					seen[part.Key] = true
 				}
+			}
+			if run != nil {
+				seenRuns[run] = true
 			}
 		}
 		if form != nil {
@@ -2722,34 +2737,30 @@ func renderPrepareTurnPriorityMemoryDeliveryPlan(out *prepareTurnInjectionAssemb
 	deliveryParts := func(form *prepareTurnMemoryForm) []*prepareTurnMemoryFormPart {
 		parts, ok := deliveryPartsByForm[form]
 		if !ok {
-			var distinct, kept bool
-			if parts, distinct, kept = form.keptDelivery(); !kept {
-				parts = prepareTurnMemoryDeliveryPartsWith(form.Parts, deliveredParts)
-				distinct = prepareTurnMemoryPartsDistinct(parts)
-			}
+			var distinct func() bool
+			parts, distinct = form.delivery(deliveredParts)
 			deliveryPartsByForm[form] = parts
-			distinctDeliveryParts[form] = distinct
+			distinctDeliveryParts[form] = distinct()
 		}
 		return parts
 	}
 	// Nearly every candidate's row is previewed; comparing the parts of their
 	// forms is most of that work and independent of the others.
 	primeDeliveryParts := func() {
-		forms := []*prepareTurnMemoryForm{}
+		forms, checks := []*prepareTurnMemoryForm{}, []func() bool{}
 		for index := range resolved {
 			form := resolved[index].Minimum
-			if form == nil || form.kept != nil {
+			if form == nil {
 				continue
 			}
 			if _, ok := deliveryPartsByForm[form]; !ok {
-				deliveryPartsByForm[form] = prepareTurnMemoryDeliveryPartsWith(form.Parts, deliveredParts)
-				forms = append(forms, form)
+				var check func() bool
+				deliveryPartsByForm[form], check = form.delivery(deliveredParts)
+				forms, checks = append(forms, form), append(checks, check)
 			}
 		}
 		distinct := make([]bool, len(forms))
-		prepareTurnParallelFor(len(forms), func(i int) {
-			distinct[i] = prepareTurnMemoryPartsDistinct(deliveryPartsByForm[forms[i]])
-		})
+		prepareTurnParallelFor(len(forms), func(i int) { distinct[i] = checks[i]() })
 		for i, form := range forms {
 			distinctDeliveryParts[form] = distinct[i]
 		}

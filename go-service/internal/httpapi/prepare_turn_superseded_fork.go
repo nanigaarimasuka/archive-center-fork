@@ -58,24 +58,19 @@ func prepareTurnAttachSupersededMemoryContext(out *prepareTurnInjectionAssembly,
 			continue
 		}
 		fact := &seed.Fact
-		reading := prepareTurnMemoryContext{Path: fact.SourcePath, Parts: []*prepareTurnMemoryPart{{Key: fact.SourcePath, Value: fact.Text, FactTexts: []string{fact.Text}}}}
-		if fact.Reading != nil {
-			reading = *fact.Reading
-			reading.Parts = append([]*prepareTurnMemoryPart(nil), fact.Reading.Parts...)
-		}
-		reading.fingerprint = [32]byte{}
+		parts := make([]*prepareTurnMemoryPart, 0, len(later))
 		for _, s := range later {
 			reason := s.reason
 			if reason == "" {
 				reason = "a later turn changed what this memory describes"
 			}
-			reading.Parts = append(reading.Parts, &prepareTurnMemoryPart{
+			parts = append(parts, &prepareTurnMemoryPart{
 				Key:           fmt.Sprintf("@lifecycle/superseded/%d/%d", id, s.byID),
 				Label:         fmt.Sprintf("later change [memories:%d; turn %d]", s.byID, s.turn),
 				DeliveryLabel: fmt.Sprintf("later change [turn %d; this memory is out of date]", s.turn),
 				Value:         reason,
 			})
 		}
-		fact.Reading = &reading
+		fact.attachReadingParts(parts...)
 	}
 }

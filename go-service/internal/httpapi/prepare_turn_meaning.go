@@ -16,10 +16,11 @@ import (
 // token to the joined text, so scores and analyses are those of the text.
 //
 // The token is derived from the joined text (a 128-bit hash, computed without
-// joining), so equal meanings get one token and share one meaning.
+// joining), so equal meanings share one token. Only a meaning with a linked run
+// has another token than the same text without it.
 type prepareTurnMeaning struct {
-	parts []string
-	token string
+	values prepareTurnReadingValues
+	token  string
 }
 
 // prepareTurnMeaningTokenPrefix starts every token. A real reading text never
@@ -59,13 +60,27 @@ func prepareTurnMeaningToken(parts []string) string {
 // with any live meaning of the same text. The caller keeps it alive for as
 // long as its token may be read (a form holds it).
 func newPrepareTurnMeaning(parts []string) *prepareTurnMeaning {
-	token := prepareTurnMeaningToken(parts)
+	return newPrepareTurnReadingMeaning(prepareTurnReadingValues{own: parts})
+}
+
+// newPrepareTurnReadingMeaning is newPrepareTurnMeaning for a reading's values.
+// A linked run is hashed as its digest: the same text without the run would
+// get another token, which only repeats its analysis.
+func newPrepareTurnReadingMeaning(values prepareTurnReadingValues) *prepareTurnMeaning {
+	hashed := values.own
+	if values.linked != nil {
+		hashed = make([]string, 0, len(values.own)+1)
+		hashed = append(hashed, values.own[:values.at]...)
+		hashed = append(hashed, "\x00"+string(values.linked.digest[:]))
+		hashed = append(hashed, values.own[values.at:]...)
+	}
+	token := prepareTurnMeaningToken(hashed)
 	prepareTurnMeanings.mu.Lock()
 	defer prepareTurnMeanings.mu.Unlock()
 	if live := prepareTurnMeanings.byKey[token].Value(); live != nil {
 		return live
 	}
-	m := &prepareTurnMeaning{parts: parts, token: token}
+	m := &prepareTurnMeaning{values: values, token: token}
 	pointer := weak.Make(m)
 	prepareTurnMeanings.byKey[token] = pointer
 	runtime.AddCleanup(m, func(token string) {
@@ -92,7 +107,7 @@ func prepareTurnMeaningOf(text string) (*prepareTurnMeaning, bool) {
 // prepareTurnMeaningText is text, or the joined meaning a token stands for.
 func prepareTurnMeaningText(text string) string {
 	if m, ok := prepareTurnMeaningOf(text); ok {
-		return strings.Join(m.parts, "\n")
+		return m.values.text()
 	}
 	return text
 }

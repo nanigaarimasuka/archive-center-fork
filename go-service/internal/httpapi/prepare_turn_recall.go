@@ -1702,16 +1702,20 @@ func prepareTurnRecallTermForms(term string) []string {
 }
 
 func prepareTurnRecallTerms(text string) []string {
-	seen := map[string]bool{}
+	// Every distinct word adds its forms, also when an earlier word's form
+	// already equals it: the terms must not depend on the order of the words.
+	const seenWord, seenForm = 1, 2
+	seen := map[string]int{}
 	out := []string{}
 	for _, term := range strings.FieldsFunc(strings.ToLower(text), prepareTurnRecallTermBreak) {
 		term = strings.TrimSpace(term)
-		if term == "" || seen[term] {
+		if term == "" || seen[term]&seenWord != 0 {
 			continue
 		}
+		seen[term] |= seenWord
 		for _, form := range prepareTurnRecallTermForms(term) {
-			if !seen[form] {
-				seen[form] = true
+			if seen[form]&seenForm == 0 {
+				seen[form] |= seenForm
 				out = append(out, form)
 			}
 		}

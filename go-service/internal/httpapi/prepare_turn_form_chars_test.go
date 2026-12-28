@@ -29,7 +29,8 @@ func TestMemoryFormCharsMatchesRuneCount(t *testing.T) {
 		if rendered := prepareTurnRenderMemoryFormText(heading, parts); rendered != text {
 			t.Fatalf("heading %q parts %q: rendered %q, want %q", heading, lines, rendered, text)
 		}
-		if got, want := prepareTurnMemoryFormChars(heading, parts, func() string { return text }, measurePrepareTurnText), utf8.RuneCountInString(text); got != want {
+		form := &prepareTurnMemoryForm{Heading: heading, Parts: parts, partsText: true}
+		if got, want := prepareTurnMemoryFormChars(form), utf8.RuneCountInString(text); got != want {
 			t.Fatalf("heading %q parts %q: %d, want %d", heading, lines, got, want)
 		}
 	}

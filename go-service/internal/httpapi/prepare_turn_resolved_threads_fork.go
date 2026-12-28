@@ -119,13 +119,6 @@ func prepareTurnAttachResolvedThreadContext(out *prepareTurnInjectionAssembly, c
 		if len(parts) == 0 {
 			continue
 		}
-		reading := prepareTurnMemoryContext{Path: fact.SourcePath, Parts: []*prepareTurnMemoryPart{{Key: fact.SourcePath, Value: fact.Text, FactTexts: []string{fact.Text}}}}
-		if fact.Reading != nil {
-			reading = *fact.Reading
-			reading.Parts = append([]*prepareTurnMemoryPart(nil), fact.Reading.Parts...)
-		}
-		reading.fingerprint = [32]byte{}
-		reading.Parts = append(reading.Parts, parts...)
-		fact.Reading = &reading
+		fact.attachReadingParts(parts...)
 	}
 }

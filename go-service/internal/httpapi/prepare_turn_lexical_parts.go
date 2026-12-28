@@ -1,0 +1,257 @@
+package httpapi
+
+import (
+	"strings"
+	"time"
+	"unicode/utf8"
+	"unsafe"
+)
+
+// Readings are their part values joined by "\n", and many readings share the
+// same long parts. No word crosses that separator, so a reading's words are
+// its parts' words, and its needle (the letters and digits a query is searched
+// in) is its parts' needles one after the other. Each part is analyzed once
+// per request and a reading only lists its parts; scoring a reading equals
+// scoring prepareTurnPriorityAnalyzeText of its joined text.
+
+// prepareTurnLexicalPart is the analysis of one part value, or of a whole run
+// of linked state parts.
+type prepareTurnLexicalPart struct {
+	id int32
+	// termIDs are the distinct recall terms, in first-seen order.
+	termIDs []int32
+	needle  string
+	// Outer spaces beyond ASCII would stay in the needle where trimming the
+	// joined text removes them; blank parts have both.
+	blank, oddLead, oddTrail bool
+}
+
+// prepareTurnLexicon holds the request's recall terms by id.
+type prepareTurnLexicon struct {
+	ids   map[string]int32
+	terms []prepareTurnPriorityLexicalTerm
+}
+
+func (l *prepareTurnLexicon) id(value string) int32 {
+	id, ok := l.ids[value]
+	if !ok {
+		id = int32(len(l.terms))
+		l.ids[value] = id
+		l.terms = append(l.terms, prepareTurnPriorityLexicalTermOf(value))
+	}
+	return id
+}
+
+// prepareTurnLexicalParts are the parts a request has analyzed. Parts are
+// mostly shared strings, found by storage without hashing their contents.
+type prepareTurnLexicalParts struct {
+	lexicon   prepareTurnLexicon
+	byText    map[string]*prepareTurnLexicalPart
+	byStorage map[prepareTurnTextStorage]*prepareTurnLexicalPart
+	byRun     map[*prepareTurnLinkedRun]*prepareTurnLexicalPart
+	count     int32
+}
+
+func newPrepareTurnLexicalParts() *prepareTurnLexicalParts {
+	return &prepareTurnLexicalParts{
+		lexicon:   prepareTurnLexicon{ids: map[string]int32{}},
+		byText:    map[string]*prepareTurnLexicalPart{},
+		byStorage: map[prepareTurnTextStorage]*prepareTurnLexicalPart{},
+		byRun:     map[*prepareTurnLinkedRun]*prepareTurnLexicalPart{},
+	}
+}
+
+func (l *prepareTurnLexicalParts) nextID() int32 {
+	l.count++
+	return l.count - 1
+}
+
+// prepareTurnReadPart is a part's analysis before its terms have ids.
+type prepareTurnReadPart struct {
+	part  prepareTurnLexicalPart
+	terms []string
+}
+
+func prepareTurnReadLexicalPart(text string) prepareTurnReadPart {
+	trimmed := strings.TrimSpace(text)
+	read := prepareTurnReadPart{terms: prepareTurnRecallTerms(text)}
+	read.part.needle = prepareTurnEntityNeedleChars(text)
+	if trimmed == "" {
+		odd := read.part.needle != ""
+		read.part.blank, read.part.oddLead, read.part.oddTrail = true, odd, odd
+		return read
+	}
+	start := strings.Index(text, trimmed)
+	read.part.oddLead = !prepareTurnASCII(text[:start])
+	read.part.oddTrail = !prepareTurnASCII(text[start+len(trimmed):])
+	return read
+}
+
+func prepareTurnASCII(text string) bool {
+	for i := 0; i < len(text); i++ {
+		if text[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
+}
+
+// prime analyzes the texts that are new, on several CPUs, and gives them ids
+// in the order given.
+func (l *prepareTurnLexicalParts) prime(texts []string) {
+	missing := []string{}
+	queued := map[string]bool{}
+	for _, text := range texts {
+		storage := prepareTurnStorageOf(text)
+		if _, ok := l.byStorage[storage]; ok {
+			continue
+		}
+		if part, ok := l.byText[text]; ok {
+			l.byStorage[storage] = part
+			continue
+		}
+		if !queued[text] {
+			queued[text] = true
+			missing = append(missing, text)
+		}
+	}
+	read := make([]prepareTurnReadPart, len(missing))
+	prepareTurnParallelFor(len(missing), func(i int) { read[i] = prepareTurnReadLexicalPart(missing[i]) })
+	for i, text := range missing {
+		part := &read[i].part
+		part.id = l.nextID()
+		part.termIDs = make([]int32, len(read[i].terms))
+		for k, term := range read[i].terms {
+			part.termIDs[k] = l.lexicon.id(term)
+		}
+		l.byText[text] = part
+		l.byStorage[prepareTurnStorageOf(text)] = part
+	}
+}
+
+// part is a primed text's analysis.
+func (l *prepareTurnLexicalParts) part(text string) *prepareTurnLexicalPart {
+	if part, ok := l.byStorage[prepareTurnStorageOf(text)]; ok {
+		return part
+	}
+	return l.byText[text]
+}
+
+// run is the analysis of a linked run, whose values are primed.
+func (l *prepareTurnLexicalParts) run(run *prepareTurnLinkedRun) *prepareTurnLexicalPart {
+	if part, ok := l.byRun[run]; ok {
+		return part
+	}
+	part := &prepareTurnLexicalPart{id: l.nextID()}
+	seen := map[int32]bool{}
+	var needle strings.Builder
+	for _, value := range run.parts {
+		one := l.part(value.Value)
+		needle.WriteString(one.needle)
+		for _, id := range one.termIDs {
+			if !seen[id] {
+				seen[id] = true
+				part.termIDs = append(part.termIDs, id)
+			}
+		}
+	}
+	part.needle = needle.String()
+	l.byRun[run] = part
+	return part
+}
+
+// reading is the analysis of values joined by "\n"; their parts and run are
+// primed, so it only reads and may run concurrently.
+func (l *prepareTurnLexicalParts) reading(values prepareTurnReadingValues) prepareTurnPriorityLexicalText {
+	parts := make([]*prepareTurnLexicalPart, 0, len(values.own)+1)
+	for i := 0; i <= len(values.own); i++ {
+		if i == values.at && values.linked != nil {
+			parts = append(parts, l.byRun[values.linked])
+		}
+		if i < len(values.own) {
+			parts = append(parts, l.part(values.own[i]))
+		}
+	}
+	if prepareTurnOddEdges(parts) {
+		return prepareTurnPriorityAnalyzeText(values.text())
+	}
+	return prepareTurnPriorityLexicalText{parts: parts, lexicon: &l.lexicon}
+}
+
+// prepareTurnOddEdges reports whether trimming the joined text removes
+// something the parts' needles keep.
+func prepareTurnOddEdges(parts []*prepareTurnLexicalPart) bool {
+	for _, part := range parts {
+		if part.oddLead {
+			return true
+		}
+		if !part.blank {
+			break
+		}
+	}
+	for i := len(parts) - 1; i >= 0; i-- {
+		if parts[i].oddTrail {
+			return true
+		}
+		if !parts[i].blank {
+			break
+		}
+	}
+	return false
+}
+
+// prepareTurnJoinedLexicalText is a reading's meaning and the values it joins.
+type prepareTurnJoinedLexicalText struct {
+	joined string
+	values prepareTurnReadingValues
+}
+
+// primeJoinedLexicalTexts analyzes the readings' meanings; one that is already
+// analyzed, or repeats an earlier item, keeps its first analysis.
+func (p *prepareTurnRequestPreparation) primeJoinedLexicalTexts(items []prepareTurnJoinedLexicalText) {
+	if p == nil {
+		return
+	}
+	pending := make([]prepareTurnJoinedLexicalText, 0, len(items))
+	queued := map[string]bool{}
+	for _, item := range items {
+		if _, ok := p.lexicalTexts[item.joined]; !ok && !queued[item.joined] {
+			queued[item.joined] = true
+			pending = append(pending, item)
+		}
+	}
+	if len(pending) == 0 {
+		return
+	}
+	started := time.Now()
+	if p.lexParts == nil {
+		p.lexParts = newPrepareTurnLexicalParts()
+	}
+	texts, runs := []string{}, []*prepareTurnLinkedRun{}
+	for _, item := range pending {
+		texts = append(texts, item.values.own...)
+		if run := item.values.linked; run != nil && p.lexParts.byRun[run] == nil && (len(runs) == 0 || runs[len(runs)-1] != run) {
+			runs = append(runs, run)
+			for _, part := range run.parts {
+				if _, ok := p.lexParts.byStorage[prepareTurnStorageOf(part.Value)]; !ok {
+					texts = append(texts, part.Value)
+				}
+			}
+		}
+	}
+	p.lexParts.prime(texts)
+	for _, run := range runs {
+		p.lexParts.run(run)
+	}
+	analyzed := make([]prepareTurnPriorityLexicalText, len(pending))
+	prepareTurnParallelFor(len(pending), func(i int) { analyzed[i] = p.lexParts.reading(pending[i].values) })
+	for i, item := range pending {
+		p.lexicalTexts[item.joined] = analyzed[i]
+	}
+	// One tokenize call per analyzed meaning, as when each was primed alone.
+	p.measurement().record("assembly.tokenize", len(pending), time.Since(started))
+}
+
+func prepareTurnStorageOf(text string) prepareTurnTextStorage {
+	return prepareTurnTextStorage{unsafe.StringData(text), len(text)}
+}
