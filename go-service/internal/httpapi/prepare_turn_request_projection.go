@@ -16,7 +16,7 @@ type prepareTurnRequestPreparation struct {
 	metrics       *prepareTurnMeasurement
 	baseQueries   []string
 	baseLexical   *prepareTurnRelevanceMemo
-	seedTemplates map[prepareTurnSourceTemplateKey]prepareTurnSourceTemplate
+	seedTemplates map[prepareTurnSourceTemplateKey]*prepareTurnSourceTemplate
 	payloads      map[string]any
 	surfaces      map[string]string
 	facts         map[string][]prepareTurnPriorityMemoryFact
@@ -49,7 +49,7 @@ func newPrepareTurnRequestPreparation(common *prepareTurnAssemblyCommon) *prepar
 		recall[item] = value
 	}
 	return &prepareTurnRequestPreparation{
-		seedTemplates: map[prepareTurnSourceTemplateKey]prepareTurnSourceTemplate{},
+		seedTemplates: map[prepareTurnSourceTemplateKey]*prepareTurnSourceTemplate{},
 		payloads:      map[string]any{}, surfaces: map[string]string{}, facts: map[string][]prepareTurnPriorityMemoryFact{},
 		recall: recall, summaries: map[store.Memory]string{},
 		memorySeeds: map[store.Memory][]prepareTurnPriorityFactSeed{},

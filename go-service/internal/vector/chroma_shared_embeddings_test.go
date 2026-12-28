@@ -26,6 +26,7 @@ type sharedEmbeddingChroma struct {
 	getDrop   bool
 	getNull   bool
 	gets      int
+	listed    int // documents read with their text
 }
 
 type sharedEmbeddingChromaDoc struct {
@@ -161,6 +162,10 @@ func (c *sharedEmbeddingChroma) get(w http.ResponseWriter, body map[string]any) 
 	}
 	if body["ids"] == nil {
 		c.list(w, body)
+		return
+	}
+	if include, _ := body["include"].([]any); len(include) == 2 {
+		c.listByID(w, body)
 		return
 	}
 	var ids, embeddings []string

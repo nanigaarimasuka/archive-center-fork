@@ -5,7 +5,6 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"fmt"
-	"github.com/risulongmemory/archive-center-go/internal/store"
 	"hash"
 	"io"
 	"sort"
@@ -163,148 +162,48 @@ func prepareTurnMemoryPartKeyIsIdentity(key string) bool {
 	return strings.HasPrefix(key, "@current/") || strings.HasPrefix(key, "@lifecycle/") || strings.HasPrefix(key, "@field_current/")
 }
 
-// prepareTurnCurrentStatePlan is what attaching current states needs from the
-// states alone: the public current views with their subject keys and names,
-// and the parts each attaches (built when first attached). It depends only on
-// the values, the entity aliases and the clock, so a request that attaches
-// the same states to many seed sets builds it once.
-type prepareTurnCurrentStatePlan struct {
-	mu      sync.Mutex // guards the lazily built parts
-	aliases map[string]any
-	clock   map[string]any
-	states  []prepareTurnPlannedState
-	// A request attaches the plan to the first candidates and again to each
-	// supplemental search's, which are mostly the same facts. What attaching
-	// derives from a fact's own text and entity surface is kept here for
-	// the plan's request, so each search does not derive it again.
-	sourceMu   sync.Mutex
-	sources    map[string]prepareTurnStateSource
-	entityKeys map[string]string
-	// runs shares the parts of facts attached to the same states.
-	runs prepareTurnLinkedRuns
-}
-
-// prepareTurnStateSource is a fact source text's recall terms and its
-// lowercased words joined by single spaces, padded with one on each side.
-type prepareTurnStateSource struct {
-	terms  []string
-	phrase string
-}
-
-type prepareTurnPlannedState struct {
-	view          narrativeCurrentStateView
-	subjectKey    string
-	subjectWords  []string
-	subjectPhrase string
-	subjectKeys   prepareTurnSubjectKeys
-	sourceFields  []string
-	parts         []*prepareTurnMemoryPart
-	partsBuilt    bool
-	// referenceParts are parts with ReferenceOnly set, built on first use.
-	referenceParts []*prepareTurnMemoryPart
-}
-
-func newPrepareTurnCurrentStatePlan(values []store.StatusCurrentValue, aliases, clock map[string]any) *prepareTurnCurrentStatePlan {
-	wordBreak := func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsNumber(r) && r != '_' && r != '-' }
-	plan := &prepareTurnCurrentStatePlan{aliases: aliases, clock: clock}
-	for _, view := range narrativeCurrentStateViews(values) {
-		switch view.Scope {
-		case "belief", "rumor", "secret":
-			continue // Same public-current projection boundary as lifecycle readings.
-		}
-		if view.Slot == "goal_status" {
-			continue // Commitments retain their explicit lifecycle-key owner.
-		}
-		subjectWords := strings.FieldsFunc(strings.ToLower(view.Subject), wordBreak)
-		plan.states = append(plan.states, prepareTurnPlannedState{
-			view:          view,
-			subjectKey:    prepareTurnPriorityEntityKey(view.Subject, aliases),
-			subjectWords:  subjectWords,
-			subjectPhrase: " " + strings.Join(subjectWords, " ") + " ",
-			subjectKeys:   newPrepareTurnSubjectKeys(view.Subject),
-			sourceFields:  stringsFromAny(view.Payload["source_fields"]),
-		})
-	}
-	return plan
-}
-
-// statePartsOf builds a planned state's attached parts on first use.
-func (plan *prepareTurnCurrentStatePlan) statePartsOf(state *prepareTurnPlannedState) []*prepareTurnMemoryPart {
-	plan.mu.Lock()
-	defer plan.mu.Unlock()
-	if state.partsBuilt {
-		return state.parts
-	}
-	view, clock := state.view, plan.clock
-	origin, evidence := prepareTurnCurrentStateReadingOrigin(view.Value)
-	prefix := fmt.Sprintf("@current/%s/%s/%s", view.Value.OwnerScope, view.Value.OwnerID, view.Slot)
-	observation := "source turn unknown"
-	if origin.SourceTurn > 0 {
-		observation = fmt.Sprintf("source turn %d", origin.SourceTurn)
-	}
-	parts := []*prepareTurnMemoryPart{{Key: prefix, Label: fmt.Sprintf("linked stored state [%s; status_current_values:%d]", observation, view.Value.ID), DeliveryLabel: fmt.Sprintf("linked stored state [%s]", observation), Value: view.Subject + " · " + view.Slot + ": " + view.Current}}
-	if excerpt := stringFromMap(evidence, "evidence_excerpt"); excerpt != "" {
-		parts = append(parts, &prepareTurnMemoryPart{Key: prefix + "/evidence", Label: "state evidence", Value: excerpt})
-	}
-	for _, field := range []string{"observed_at", "occurrence_time", "effective_time", "validity"} {
-		if value, exists := view.Payload[field]; exists {
-			evidence[field] = value
-		}
-	}
-	for _, field := range []string{"source_revision", "direct_evidence_ids", "observed_at", "occurrence_time", "effective_time", "validity", "repair_source_revision", "repair_recorded_turn"} {
-		if value := evidence[field]; value != nil {
-			parts = append(parts, &prepareTurnMemoryPart{Key: prefix + "/" + field, Label: "state " + field, Value: prepareTurnPriorityScalarText(value)})
-		}
-	}
-	if temporal := prepareTurnSourceTemporalContext(evidence, view.Payload); len(temporal) > 0 {
-		parts = append(parts, &prepareTurnMemoryPart{Key: prefix + "/time", Label: "state time (read only)", Value: mustCompactJSON(buildStoryTimeReading(temporal, clock))})
-	}
-	state.parts, state.partsBuilt = parts, true
-	return parts
-}
-
-// statePartsAs is the state's parts as attached to a fact: linked parts are
-// not reference-only, others are. Parts are shared by every fact they are
-// attached to, so each variant is built once.
-func (plan *prepareTurnCurrentStatePlan) statePartsAs(state *prepareTurnPlannedState, linked bool) []*prepareTurnMemoryPart {
-	parts := plan.statePartsOf(state)
-	plan.mu.Lock()
-	defer plan.mu.Unlock()
-	want := !linked
-	same := true
-	for _, part := range parts {
-		same = same && part.ReferenceOnly == want
-	}
-	if same {
-		return parts
-	}
-	if linked {
-		// Built parts are never reference-only; keep the general case exact.
-		variant := make([]*prepareTurnMemoryPart, len(parts))
-		for i, part := range parts {
-			copied := *part
-			copied.ReferenceOnly = false
-			variant[i] = &copied
-		}
-		return variant
-	}
-	if state.referenceParts == nil {
-		state.referenceParts = make([]*prepareTurnMemoryPart, len(parts))
-		for i, part := range parts {
-			copied := *part
-			copied.ReferenceOnly = true
-			state.referenceParts[i] = &copied
-		}
-	}
-	return state.referenceParts
-}
-
 // prepareTurnTemporalParts keeps the temporal part built for each temporal
 // context, for one clock. The part depends only on the context's contents
 // (keyed with their Go types) and the clock.
 type prepareTurnTemporalParts struct {
 	mu    sync.Mutex
 	parts map[string]*prepareTurnMemoryPart
+}
+
+// of returns the time readings of n contexts, nil for an empty context.
+func (t *prepareTurnTemporalParts) of(n int, context func(int) map[string]any, clock map[string]any) []*prepareTurnMemoryPart {
+	keys := make([]string, n)
+	prepareTurnParallelFor(n, func(i int) {
+		if len(context(i)) > 0 {
+			var key strings.Builder
+			prepareTurnWriteTypedKey(&key, context(i))
+			keys[i] = key.String()
+		}
+	})
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.parts == nil {
+		t.parts = map[string]*prepareTurnMemoryPart{}
+	}
+	missing := []int{}
+	for i, key := range keys {
+		if key != "" && t.parts[key] == nil {
+			t.parts[key] = &prepareTurnMemoryPart{}
+			missing = append(missing, i)
+		}
+	}
+	prepareTurnParallelFor(len(missing), func(m int) {
+		i := missing[m]
+		value := mustCompactJSON(buildStoryTimeReading(context(i), clock))
+		*t.parts[keys[i]] = prepareTurnMemoryPart{Key: fmt.Sprintf("@temporal/%x", sha256.Sum256([]byte(value))), Label: "source-relative time (last confirmed clock; read only)", Value: value}
+	})
+	parts := make([]*prepareTurnMemoryPart, n)
+	for i, key := range keys {
+		if key != "" {
+			parts[i] = t.parts[key]
+		}
+	}
+	return parts
 }
 
 // prepareTurnWriteTypedKey writes a key that two values share only when they
@@ -584,121 +483,6 @@ func prepareTurnMemoryPartsDistinct(parts []*prepareTurnMemoryFormPart) bool {
 		}
 	}
 	return true
-}
-
-// prepareTurnStateMentionIndex finds the source tokens that name a subject the
-// way the per-token check did: strings.EqualFold, or a non-ASCII inflection
-// one rune longer or shorter (prepareTurnPriorityInflectedNonASCIIMatch).
-type prepareTurnStateMentionIndex struct {
-	tokens       []string
-	factsByToken [][]int          // ascending fact indexes per token id
-	byFold       map[string][]int // case-fold key -> token ids
-	byTrimmed    map[string][]int // trimmed token -> token ids
-	byDropLast   map[string][]int // trimmed token minus its last rune -> token ids
-}
-
-func newPrepareTurnStateMentionIndex(sourceTerms [][]string) *prepareTurnStateMentionIndex {
-	index := &prepareTurnStateMentionIndex{byFold: map[string][]int{}, byTrimmed: map[string][]int{}, byDropLast: map[string][]int{}}
-	ids := map[string]int{}
-	for fact, terms := range sourceTerms {
-		for _, token := range terms {
-			id, ok := ids[token]
-			if !ok {
-				id = len(index.tokens)
-				ids[token] = id
-				index.tokens = append(index.tokens, token)
-				index.factsByToken = append(index.factsByToken, nil)
-				index.byFold[prepareTurnCaseFoldKey(token)] = append(index.byFold[prepareTurnCaseFoldKey(token)], id)
-				trimmed := prepareTurnRuneKey(strings.TrimSpace(token))
-				index.byTrimmed[trimmed] = append(index.byTrimmed[trimmed], id)
-				if dropped, ok := prepareTurnDropLastRune(trimmed); ok {
-					index.byDropLast[dropped] = append(index.byDropLast[dropped], id)
-				}
-			}
-			if postings := index.factsByToken[id]; len(postings) == 0 || postings[len(postings)-1] != fact {
-				index.factsByToken[id] = append(postings, fact)
-			}
-		}
-	}
-	return index
-}
-
-// matchingTokens returns the ids of tokens that name subject. Candidates come
-// from the indexes; each is confirmed with the original predicate.
-func (index *prepareTurnStateMentionIndex) matchingTokens(subject string) []int {
-	return index.matchingTokensFor(subject, newPrepareTurnSubjectKeys(subject))
-}
-
-// prepareTurnSubjectKeys are the index keys matchingTokens derives from a
-// subject; a subject matched against many indexes derives them once.
-type prepareTurnSubjectKeys struct {
-	fold, trimmed, dropped string
-	hasDropped             bool
-}
-
-func newPrepareTurnSubjectKeys(subject string) prepareTurnSubjectKeys {
-	keys := prepareTurnSubjectKeys{fold: prepareTurnCaseFoldKey(subject), trimmed: prepareTurnRuneKey(strings.TrimSpace(subject))}
-	keys.dropped, keys.hasDropped = prepareTurnDropLastRune(keys.trimmed)
-	return keys
-}
-
-func (index *prepareTurnStateMentionIndex) matchingTokensFor(subject string, keys prepareTurnSubjectKeys) []int {
-	candidates := append([]int(nil), index.byFold[keys.fold]...)
-	candidates = append(candidates, index.byDropLast[keys.trimmed]...)
-	if keys.hasDropped {
-		candidates = append(candidates, index.byTrimmed[keys.dropped]...)
-	}
-	if len(candidates) == 0 {
-		return nil
-	}
-	var matched []int
-	seen := map[int]bool{}
-	for _, id := range candidates {
-		if seen[id] {
-			continue
-		}
-		seen[id] = true
-		token := index.tokens[id]
-		if strings.EqualFold(token, subject) || prepareTurnPriorityInflectedNonASCIIMatch(token, subject) {
-			matched = append(matched, id)
-		}
-	}
-	return matched
-}
-
-// prepareTurnCaseFoldKey maps each rune to the smallest rune of its simple
-// case-folding orbit, so strings.EqualFold(a, b) holds exactly when the keys
-// are equal (invalid UTF-8 reads as U+FFFD in both).
-func prepareTurnCaseFoldKey(s string) string {
-	var b strings.Builder
-	b.Grow(len(s))
-	for _, r := range s {
-		smallest := r
-		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
-			if f < smallest {
-				smallest = f
-			}
-		}
-		b.WriteRune(smallest)
-	}
-	return b.String()
-}
-
-// prepareTurnRuneKey is string([]rune(s)): the inflection check compares
-// rune slices, which read each invalid UTF-8 byte as U+FFFD.
-func prepareTurnRuneKey(s string) string {
-	if utf8.ValidString(s) {
-		return s
-	}
-	return string([]rune(s))
-}
-
-func prepareTurnDropLastRune(s string) (string, bool) {
-	if s == "" {
-		return "", false
-	}
-	_, size := utf8.DecodeLastRuneInString(s)
-	return s[:len(s)-size], true
 }
 
 // prepareTurnLazyFormText is a plan item's minimum context text, rendered when

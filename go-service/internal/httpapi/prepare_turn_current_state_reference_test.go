@@ -80,7 +80,7 @@ func refAttachCurrentStateContext(out *prepareTurnInjectionAssembly, values []st
 			}
 		}
 		for _, id := range index.matchingTokens(view.Subject) {
-			for _, i := range index.factsByToken[id] {
+			for _, i := range index.sourcesByToken[id] {
 				mark(i)
 			}
 		}

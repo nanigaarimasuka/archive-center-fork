@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/risulongmemory/archive-center-go/internal/store"
 )
@@ -46,20 +47,24 @@ type prepareTurnClosedThread struct {
 	part           *prepareTurnMemoryPart
 }
 
-// prepareTurnClosedThreads prepares the threads once per request: vector-only
-// facts are attached one at a time and would otherwise prepare all of them
-// again for each fact. The matchers share a cache, so one goroutine uses them.
-func prepareTurnClosedThreads(threads []store.PendingThread) []prepareTurnClosedThread {
-	analyzed := map[string]prepareTurnPriorityLexicalText{}
-	readText := func(text string) prepareTurnPriorityLexicalText {
-		if cached, ok := analyzed[text]; ok {
-			return cached
-		}
-		value := prepareTurnPriorityAnalyzeText(text)
-		analyzed[text] = value
-		return value
-	}
-	closed := make([]prepareTurnClosedThread, 0, len(threads))
+// openAt reports whether the thread was still open at a turn.
+func (thread *prepareTurnClosedThread) openAt(turn int) bool {
+	return turn < thread.resolved && (thread.from <= 0 || turn >= thread.from)
+}
+
+// prepareTurnClosedThreadSet is a request's closed threads with the memory
+// texts analyzed for them so far. Vector-only facts are attached one at a time
+// and would otherwise prepare all of it again for each fact.
+type prepareTurnClosedThreadSet struct {
+	mu       sync.Mutex
+	threads  []prepareTurnClosedThread
+	analyzed map[string]*prepareTurnPriorityLexicalText
+}
+
+func prepareTurnClosedThreads(threads []store.PendingThread) *prepareTurnClosedThreadSet {
+	set := &prepareTurnClosedThreadSet{analyzed: map[string]*prepareTurnPriorityLexicalText{}}
+	// While threads are matched, analyzed has every text and is only read.
+	readText := func(text string) prepareTurnPriorityLexicalText { return *set.analyzed[text] }
 	for _, thread := range threads {
 		description := strings.TrimSpace(thread.Description)
 		if description == "" {
@@ -76,7 +81,7 @@ func prepareTurnClosedThreads(threads []store.PendingThread) []prepareTurnClosed
 		if outcome == "" {
 			outcome = description
 		}
-		closed = append(closed, prepareTurnClosedThread{
+		set.threads = append(set.threads, prepareTurnClosedThread{
 			from: from, resolved: thread.ResolvedTurn,
 			key:   normalizeNarrativeLifecycleKey(stringFromMap(parseJSONMap(thread.HookMetadataJSON), "lifecycle_key")),
 			match: prepareTurnPriorityRelevanceScorer(nil, description, readText),
@@ -88,37 +93,68 @@ func prepareTurnClosedThreads(threads []store.PendingThread) []prepareTurnClosed
 			},
 		})
 	}
-	return closed
+	return set
+}
+
+// analyze prepares the texts that have not been matched before.
+func (set *prepareTurnClosedThreadSet) analyze(texts []string) {
+	missing := []string{}
+	for _, text := range texts {
+		if set.analyzed[text] == nil {
+			set.analyzed[text] = &prepareTurnPriorityLexicalText{}
+			missing = append(missing, text)
+		}
+	}
+	prepareTurnParallelFor(len(missing), func(i int) { *set.analyzed[missing[i]] = prepareTurnPriorityAnalyzeText(missing[i]) })
 }
 
 // prepareTurnAttachResolvedThreadContext adds the later outcome to each event
 // memory written while a closed thread was still open and about that thread.
-func prepareTurnAttachResolvedThreadContext(out *prepareTurnInjectionAssembly, closed []prepareTurnClosedThread) {
-	if len(closed) == 0 {
+func prepareTurnAttachResolvedThreadContext(out *prepareTurnInjectionAssembly, closed *prepareTurnClosedThreadSet) {
+	if len(closed.threads) == 0 {
 		return
 	}
-	for i := range out.PriorityFactSeeds {
-		seed := &out.PriorityFactSeeds[i]
-		turn := seed.SourceTurn
-		if !prepareTurnOverflowFloorSources[seed.SourceTable] || turn <= 0 {
+	closed.mu.Lock()
+	defer closed.mu.Unlock()
+	seeds := out.PriorityFactSeeds
+	type event struct {
+		seed         int
+		lifecycleKey string
+	}
+	events, texts := []event{}, []string{}
+	for i := range seeds {
+		seed := &seeds[i]
+		if !prepareTurnOverflowFloorSources[seed.SourceTable] || seed.SourceTurn <= 0 {
 			continue
 		}
-		fact := &seed.Fact
+		for t := range closed.threads {
+			if closed.threads[t].openAt(seed.SourceTurn) {
+				events = append(events, event{i, normalizeNarrativeLifecycleKey(seed.Fact.LifecycleKey)})
+				texts = append(texts, seed.Fact.Text)
+				break
+			}
+		}
+	}
+	closed.analyze(texts)
+	// Each thread has its own matcher, which one goroutine may use at a time.
+	about := make([][]bool, len(closed.threads))
+	prepareTurnParallelFor(len(closed.threads), func(t int) {
+		thread := &closed.threads[t]
+		about[t] = make([]bool, len(events))
+		for e, event := range events {
+			about[t][e] = thread.openAt(seeds[event.seed].SourceTurn) &&
+				(thread.key != "" && event.lifecycleKey == thread.key || thread.match(texts[e]) >= prepareTurnResolvedThreadMinMatch)
+		}
+	})
+	for e, event := range events {
 		parts := []*prepareTurnMemoryPart{}
-		for _, thread := range closed {
-			if turn >= thread.resolved || (thread.from > 0 && turn < thread.from) {
-				continue
+		for t := range closed.threads {
+			if about[t][e] {
+				parts = append(parts, closed.threads[t].part)
 			}
-			if thread.key == "" || normalizeNarrativeLifecycleKey(fact.LifecycleKey) != thread.key {
-				if thread.match(fact.Text) < prepareTurnResolvedThreadMinMatch {
-					continue
-				}
-			}
-			parts = append(parts, thread.part)
 		}
-		if len(parts) == 0 {
-			continue
+		if len(parts) > 0 {
+			seeds[event.seed].Fact.attachReadingParts(parts...)
 		}
-		fact.attachReadingParts(parts...)
 	}
 }

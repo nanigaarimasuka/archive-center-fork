@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"math"
-	"net/http"
 	"sort"
 	"sync"
 )
@@ -64,7 +63,7 @@ func (s *chromaStore) exhaustiveSearch(ctx context.Context, ref string, query []
 		return nil, false
 	}
 	listing := shared.listing(generation, string(key))
-	listing.once.Do(func() { s.fillExhaustiveListing(ctx, ref, shared, generation, where, listing) })
+	listing.once.Do(func() { s.fillExhaustiveListing(ctx, ref, shared, generation, string(key), where, listing) })
 	if !listing.ok {
 		return nil, false
 	}
@@ -97,46 +96,14 @@ func (s *chromaStore) exhaustiveSearch(ctx context.Context, ref string, query []
 	return docs, true
 }
 
-func (s *chromaStore) fillExhaustiveListing(ctx context.Context, ref string, shared *SharedEmbeddings, generation uint64, where map[string]any, listing *exhaustiveListing) {
-	docs, ids := []VectorDocument{}, []string{}
-	seen := map[string]bool{}
-	for offset := 0; ; offset += exhaustiveListPageSize {
-		body := map[string]any{
-			"include": []string{"metadatas", "documents"},
-			"limit":   exhaustiveListPageSize,
-			"offset":  offset,
-		}
-		if len(where) > 0 {
-			body["where"] = where
-		}
-		var out struct {
-			IDs       []string         `json:"ids"`
-			Documents []string         `json:"documents"`
-			Metadatas []map[string]any `json:"metadatas"`
-		}
-		if _, err := s.doJSON(ctx, http.MethodPost, s.collectionOperationPath(ref, "get"), body, &out, http.StatusOK); err != nil {
-			return
-		}
-		for i, id := range out.IDs {
-			if seen[id] {
-				continue
-			}
-			seen[id] = true
-			meta, text := map[string]any{}, ""
-			if i < len(out.Metadatas) && out.Metadatas[i] != nil {
-				meta = out.Metadatas[i]
-			}
-			if i < len(out.Documents) {
-				text = out.Documents[i]
-			}
-			docs, ids = append(docs, vectorDocumentFromChroma(id, text, meta)), append(ids, id)
-		}
-		if len(out.IDs) < exhaustiveListPageSize {
-			break
-		}
-	}
-	if len(docs) == 0 {
+func (s *chromaStore) fillExhaustiveListing(ctx context.Context, ref string, shared *SharedEmbeddings, generation uint64, key string, where map[string]any, listing *exhaustiveListing) {
+	docs, ok := s.listedDocuments(ctx, ref, key, where)
+	if !ok || len(docs) == 0 {
 		return
+	}
+	ids := make([]string, len(docs))
+	for i := range docs {
+		ids[i] = docs[i].ID
 	}
 	// Embeddings are the bulk of the data, so those not kept from earlier
 	// requests are read in bounded responses.

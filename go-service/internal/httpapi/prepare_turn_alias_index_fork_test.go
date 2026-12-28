@@ -33,7 +33,8 @@ func TestPrepareTurnPrimeSurfaceMatchesMatchesOneByOne(t *testing.T) {
 	for _, name := range []string{"Ann", "Carol", "", "harbor", "Ann"} {
 		seeds = append(seeds, prepareTurnPriorityFactSeed{Fact: prepareTurnPriorityMemoryFact{EntitySurface: name, LocationSurface: name + " pier", StorylineSurface: "old " + name}})
 	}
-	matches := prepareTurnPrimeSurfaceMatches(seeds, prepareTurnPrioritySurfaceMatcher(query))
+	matches := map[string]bool{}
+	prepareTurnPrimeSurfaceMatches(seeds, matches, prepareTurnPrioritySurfaceMatcher(query))
 	if len(matches) != 12 {
 		t.Fatalf("surfaces = %d, want 12", len(matches))
 	}
@@ -100,6 +101,28 @@ func TestPrepareTurnPrimeRecallEvidenceMatchesOneByOne(t *testing.T) {
 		for _, memory := range memories {
 			if want := prepareTurnMemoryRecallEvidence(query, memory); mustCompactJSON(got[memory]) != mustCompactJSON(want) {
 				t.Errorf("%q: evidence = %+v, want %+v", query, got[memory], want)
+			}
+		}
+	}
+}
+
+func TestInflectedTermsMatchLikeComparingEach(t *testing.T) {
+	letters := []string{"가", "나", "a", " ", "b"}
+	words := []string{""}
+	for from, length := 0, 0; length < 4; length++ {
+		to := len(words)
+		for _, word := range words[from:to] {
+			for _, letter := range letters {
+				words = append(words, word+letter)
+			}
+		}
+		from = to
+	}
+	for _, own := range words[:160] {
+		terms := newPrepareTurnInflectedTerms([]string{own})
+		for _, term := range words {
+			if want := term == own || prepareTurnPriorityInflectedNonASCIIMatch(term, own); terms.match(term) != want {
+				t.Fatalf("%q with %q: want %v", term, own, want)
 			}
 		}
 	}

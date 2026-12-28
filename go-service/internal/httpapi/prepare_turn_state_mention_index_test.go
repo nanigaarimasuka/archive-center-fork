@@ -46,7 +46,7 @@ func TestStateMentionIndexMatchesPerTokenCheck(t *testing.T) {
 			}
 		}
 		// Postings list each fact once, in fact order.
-		for id, facts := range index.factsByToken {
+		for id, facts := range index.sourcesByToken {
 			for k := 1; k < len(facts); k++ {
 				if facts[k] <= facts[k-1] {
 					t.Fatalf("token %q postings not ascending: %v", index.tokens[id], facts)

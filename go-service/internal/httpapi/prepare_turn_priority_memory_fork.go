@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -36,7 +37,7 @@ func prepareTurnPriorityLexicalTermOf(term string) prepareTurnPriorityLexicalTer
 func prepareTurnPrioritySurfaceMatcher(query string) func(surface string) bool {
 	query = strings.TrimSpace(query)
 	var queryNeedle string
-	var queryTerms []string
+	var queryTerms prepareTurnInflectedTerms
 	var prepare sync.Once
 	return func(surface string) bool {
 		surface = strings.TrimSpace(surface)
@@ -44,7 +45,7 @@ func prepareTurnPrioritySurfaceMatcher(query string) func(surface string) bool {
 			return false
 		}
 		prepare.Do(func() {
-			queryNeedle, queryTerms = normalizePrepareTurnEntityNeedle(query), prepareTurnRecallTerms(query)
+			queryNeedle, queryTerms = normalizePrepareTurnEntityNeedle(query), newPrepareTurnInflectedTerms(prepareTurnRecallTerms(query))
 		})
 		surfaceNeedle := normalizePrepareTurnEntityNeedle(surface)
 		if strings.Contains(queryNeedle, surfaceNeedle) || strings.Contains(surfaceNeedle, queryNeedle) {
@@ -54,21 +55,46 @@ func prepareTurnPrioritySurfaceMatcher(query string) func(surface string) bool {
 		if len(terms) == 0 {
 			terms = prepareTurnRecallTerms(surface)
 		}
-		for _, term := range terms {
-			for _, queryTerm := range queryTerms {
-				if term == queryTerm || prepareTurnPriorityInflectedNonASCIIMatch(term, queryTerm) {
-					return true
-				}
-			}
-		}
-		return false
+		return slices.ContainsFunc(terms, queryTerms.match)
 	}
 }
 
-// prepareTurnPrimeSurfaceMatches matches the distinct surfaces that the
-// structured bias of these seeds asks for, concurrently.
-func prepareTurnPrimeSurfaceMatches(seeds []prepareTurnPriorityFactSeed, match func(string) bool) map[string]bool {
-	matches := map[string]bool{}
+// prepareTurnInflectedTerms answers whether a term equals one of a set, or
+// matches one by prepareTurnPriorityInflectedNonASCIIMatch, without comparing
+// it with each.
+type prepareTurnInflectedTerms struct {
+	terms map[string]bool
+	// inflected are the non-ASCII terms that can match a longer term, stems
+	// those terms without their last letter, which a shorter term can match.
+	inflected, stems map[string]bool
+}
+
+func newPrepareTurnInflectedTerms(terms []string) prepareTurnInflectedTerms {
+	out := prepareTurnInflectedTerms{map[string]bool{}, map[string]bool{}, map[string]bool{}}
+	for _, term := range terms {
+		out.terms[term] = true
+		if run := []rune(strings.TrimSpace(term)); len(run) >= 2 && prepareTurnContainsNonASCII(run) {
+			out.inflected[string(run)] = true
+			out.stems[string(run[:len(run)-1])] = true
+		}
+	}
+	return out
+}
+
+func (t prepareTurnInflectedTerms) match(term string) bool {
+	if t.terms[term] {
+		return true
+	}
+	run := []rune(strings.TrimSpace(term))
+	if len(run) < 2 || !prepareTurnContainsNonASCII(run) {
+		return false
+	}
+	return t.stems[string(run)] || t.inflected[string(run[:len(run)-1])]
+}
+
+// prepareTurnPrimeSurfaceMatches matches concurrently, into matches, the
+// surfaces that the structured bias of these seeds asks for.
+func prepareTurnPrimeSurfaceMatches(seeds []prepareTurnPriorityFactSeed, matches map[string]bool, match func(string) bool) {
 	surfaces := []string{}
 	add := func(surface string) {
 		if _, ok := matches[surface]; !ok {
@@ -87,7 +113,6 @@ func prepareTurnPrimeSurfaceMatches(seeds []prepareTurnPriorityFactSeed, match f
 	for i, surface := range surfaces {
 		matches[surface] = matched[i]
 	}
-	return matches
 }
 
 // prepareTurnEntityAliasIndex answers prepareTurnPriorityEntityKey and

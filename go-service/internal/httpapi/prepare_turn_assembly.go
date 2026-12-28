@@ -1380,7 +1380,7 @@ func buildPrepareTurnAssembly(input prepareTurnAssemblyInput, assembleDelivery b
 	// So do the closed threads and the superseded memories: vector-only facts
 	// attach one at a time.
 	var closedThreadsOnce sync.Once
-	var closedThreads []prepareTurnClosedThread
+	var closedThreads *prepareTurnClosedThreadSet
 	var supersessionsOnce sync.Once
 	var supersessions map[int64][]prepareTurnSupersession
 	out.attachSourceContext = func(target *prepareTurnInjectionAssembly) {

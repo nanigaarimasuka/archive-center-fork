@@ -270,7 +270,6 @@ func prepareTurnBuildReadingForms(candidates []prepareTurnPriorityMemoryCandidat
 		}
 		primeScores[0](texts)
 	}
-	groupScores := map[string]float64{}
 	for i := range candidates {
 		form := knownForm[i]
 		if form == nil {
@@ -280,18 +279,9 @@ func prepareTurnBuildReadingForms(candidates []prepareTurnPriorityMemoryCandidat
 		c.Minimum = form
 		c.ContextRelevance = relevance(form.Meaning)
 		c.Relevance = math.Max(c.OriginalRelevance, c.ContextRelevance)
-		c.FinalScore = prepareTurnPriorityScore(c.Relevance, c.Importance, c.Recency, c.ContinuityBonus, c.StructuredBias)
+		c.FinalScore = c.weightedScore()
 	}
-	for i := range candidates {
-		if c := &candidates[i]; c.Minimum != nil {
-			groupScores[c.Minimum.Group] = math.Max(groupScores[c.Minimum.Group], c.FinalScore)
-		}
-	}
-	for i := range candidates {
-		if candidates[i].Minimum != nil {
-			candidates[i].ContextGroupScore = groupScores[candidates[i].Minimum.Group]
-		}
-	}
+	prepareTurnScoreReadingGroups(candidates)
 }
 
 // references is the reading's part of its form's key that its contents do not

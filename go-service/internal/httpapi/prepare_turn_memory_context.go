@@ -1,12 +1,10 @@
 package httpapi
 
 import (
-	"crypto/sha256"
 	"fmt"
 	"sort"
 	"strconv"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 
 	"github.com/risulongmemory/archive-center-go/internal/store"
@@ -388,162 +386,6 @@ func prepareTurnAttachCurrentStateContext(out *prepareTurnInjectionAssembly, val
 	prepareTurnAttachCurrentStatePlan(out, newPrepareTurnCurrentStatePlan(values, out.PriorityEntityAliases, clock))
 }
 
-func prepareTurnAttachCurrentStatePlan(out *prepareTurnInjectionAssembly, plan *prepareTurnCurrentStatePlan) {
-	// Compile only original source text once. Attached readings cannot recursively
-	// introduce another subject, and large state registries do not re-tokenize it.
-	plan.sourceMu.Lock()
-	defer plan.sourceMu.Unlock()
-	if plan.sources == nil {
-		plan.sources, plan.entityKeys = map[string]prepareTurnStateSource{}, map[string]string{}
-	}
-	sourceTerms := make([][]string, len(out.PriorityFactSeeds))
-	sourcePhrases := make([]string, len(out.PriorityFactSeeds))
-	texts, missing := make([]string, len(out.PriorityFactSeeds)), []string{}
-	wordBreak := func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsNumber(r) && r != '_' && r != '-' }
-	for i, seed := range out.PriorityFactSeeds {
-		text := seed.Fact.Text
-		if seed.Fact.Reading != nil {
-			for _, part := range seed.Fact.Reading.Parts {
-				if !strings.HasPrefix(part.Key, "@") {
-					text += "\n" + part.Value
-				}
-			}
-		}
-		texts[i] = text
-		if _, known := plan.sources[text]; !known {
-			plan.sources[text] = prepareTurnStateSource{}
-			missing = append(missing, text)
-		}
-	}
-	sources := make([]prepareTurnStateSource, len(missing))
-	prepareTurnParallelFor(len(missing), func(i int) {
-		sources[i] = prepareTurnStateSource{
-			terms:  prepareTurnRecallTerms(missing[i]),
-			phrase: " " + strings.Join(strings.FieldsFunc(strings.ToLower(missing[i]), wordBreak), " ") + " ",
-		}
-	})
-	for i, text := range missing {
-		plan.sources[text] = sources[i]
-	}
-	for i, text := range texts {
-		sourceTerms[i], sourcePhrases[i] = plan.sources[text].terms, plan.sources[text].phrase
-	}
-	// Index the sources once: which facts contain each distinct token, and
-	// which tokens could match a subject name. Each state then finds the
-	// facts that mention it directly instead of scanning every fact's tokens.
-	index := newPrepareTurnStateMentionIndex(sourceTerms)
-	// The states each fact is attached to, in order.
-	attached := make([][]int32, len(out.PriorityFactSeeds))
-	// Facts whose source phrase has a word, for multi-word subject names: a
-	// phrase containing " a b " has the whole word a.
-	var factsByWord map[string][]int
-	// A fact's entity key does not depend on the state; group facts by it once.
-	var factsByEntityKey map[string][]int
-	factStamp := make([]int, len(out.PriorityFactSeeds))
-	// A fact's normalized state slot, computed when the fact is first matched.
-	factSlots := make([]string, len(out.PriorityFactSeeds))
-	factSlotKnown := make([]bool, len(out.PriorityFactSeeds))
-	viewIndex := 0
-	for stateIndex := range plan.states {
-		state := &plan.states[stateIndex]
-		view, subjectKey, subjectWords, subjectPhrase := state.view, state.subjectKey, state.subjectWords, state.subjectPhrase
-		viewIndex++
-		// Facts that mention the subject, in fact order: the same entity key,
-		// a whole source token naming it (Latin name boundaries and Korean
-		// inflection as before), or a multi-word name phrase.
-		if subjectKey != "" && factsByEntityKey == nil {
-			factsByEntityKey = map[string][]int{}
-			for i := range out.PriorityFactSeeds {
-				if out.PriorityFactSeeds[i].SourceTable == "character_states" {
-					continue
-				}
-				surface := out.PriorityFactSeeds[i].Fact.EntitySurface
-				key, known := plan.entityKeys[surface]
-				if !known {
-					key = prepareTurnPriorityEntityKey(surface, out.PriorityEntityAliases)
-					plan.entityKeys[surface] = key
-				}
-				factsByEntityKey[key] = append(factsByEntityKey[key], i)
-			}
-		}
-		var mentioning []int
-		mark := func(i int) {
-			if factStamp[i] != viewIndex {
-				factStamp[i] = viewIndex
-				mentioning = append(mentioning, i)
-			}
-		}
-		if subjectKey != "" {
-			for _, i := range factsByEntityKey[subjectKey] {
-				mark(i)
-			}
-		}
-		for _, id := range index.matchingTokensFor(view.Subject, state.subjectKeys) {
-			for _, i := range index.factsByToken[id] {
-				mark(i)
-			}
-		}
-		if len(subjectWords) > 1 {
-			if factsByWord == nil {
-				factsByWord = map[string][]int{}
-				for i, phrase := range sourcePhrases {
-					for _, word := range strings.Fields(phrase) {
-						if facts := factsByWord[word]; len(facts) == 0 || facts[len(facts)-1] != i {
-							factsByWord[word] = append(facts, i)
-						}
-					}
-				}
-			}
-			for _, i := range factsByWord[subjectWords[0]] {
-				if strings.Contains(sourcePhrases[i], subjectPhrase) {
-					mark(i)
-				}
-			}
-		}
-		if len(mentioning) == 0 {
-			continue
-		}
-		sort.Ints(mentioning)
-		// Ids of the state's linked and reference-only parts, once needed.
-		variants := [2]int32{-1, -1}
-		for _, i := range mentioning {
-			if out.PriorityFactSeeds[i].SourceTable == "character_states" {
-				continue // Field-linked current readings already own these projections.
-			}
-			fact := &out.PriorityFactSeeds[i].Fact
-			// A matching name remains discovery/scoring context. It does not make
-			// every stored slot part of an explicitly typed assertion. Unknown
-			// bindings retain the established reading (including indirect clues);
-			// missing optional metadata never removes useful current context.
-			if !factSlotKnown[i] && fact.StateSlot != "" {
-				factSlots[i], factSlotKnown[i] = normalizeNarrativeStateSlot(fact.StateSlot), true
-			}
-			linked := fact.StateSlot == "" || factSlots[i] == view.Slot
-			for _, field := range state.sourceFields {
-				if fact.SourceFieldPath != "" && (fact.SourceFieldPath == field || strings.HasPrefix(fact.SourceFieldPath, strings.TrimRight(field, "/")+"/")) {
-					linked = true
-				}
-			}
-			way := 0
-			if !linked {
-				way = 1
-			}
-			if variants[way] < 0 {
-				variants[way] = plan.runs.variantID(plan.statePartsAs(state, linked))
-			}
-			attached[i] = append(attached[i], variants[way])
-		}
-	}
-	for i, variants := range attached {
-		if len(variants) == 0 {
-			continue
-		}
-		run := plan.runs.run(variants)
-		reading := out.PriorityFactSeeds[i].Fact.attachReadingParts(run.parts...)
-		reading.linked, reading.linkedAt = run, len(reading.Parts)-len(run.parts)
-	}
-}
-
 func prepareTurnSourceTemporalContext(base, item map[string]any) map[string]any {
 	var out map[string]any
 	for _, source := range []map[string]any{base, mapFromAny(item["temporal_context"]), item} {
@@ -610,37 +452,16 @@ func prepareTurnAttachTemporalContext(out *prepareTurnInjectionAssembly, clock m
 }
 
 func prepareTurnAttachTemporalContextWith(out *prepareTurnInjectionAssembly, clock map[string]any, kept *prepareTurnTemporalParts) {
-	temporalPart := func(context map[string]any) *prepareTurnMemoryPart {
-		build := func() *prepareTurnMemoryPart {
-			value := mustCompactJSON(buildStoryTimeReading(context, clock))
-			return &prepareTurnMemoryPart{Key: fmt.Sprintf("@temporal/%x", sha256.Sum256([]byte(value))), Label: "source-relative time (last confirmed clock; read only)", Value: value}
-		}
-		if kept == nil {
-			return build()
-		}
-		var key strings.Builder
-		prepareTurnWriteTypedKey(&key, context)
-		kept.mu.Lock()
-		part, ok := kept.parts[key.String()]
-		kept.mu.Unlock()
-		if !ok {
-			part = build()
-			kept.mu.Lock()
-			if kept.parts == nil {
-				kept.parts = map[string]*prepareTurnMemoryPart{}
-			}
-			kept.parts[key.String()] = part
-			kept.mu.Unlock()
-		}
-		return part
+	if kept == nil {
+		kept = &prepareTurnTemporalParts{}
 	}
-	for i := range out.PriorityFactSeeds {
-		fact := &out.PriorityFactSeeds[i].Fact
-		if len(fact.TemporalContext) == 0 {
-			continue
+	seeds := out.PriorityFactSeeds
+	parts := kept.of(len(seeds), func(i int) map[string]any { return seeds[i].Fact.TemporalContext }, clock)
+	prepareTurnParallelFor(len(seeds), func(i int) {
+		if parts[i] != nil {
+			seeds[i].Fact.attachReadingParts(parts[i])
 		}
-		fact.attachReadingParts(temporalPart(fact.TemporalContext))
-	}
+	})
 }
 
 func prepareTurnAttachLastConfirmedClock(out *prepareTurnInjectionAssembly, clock map[string]any) {

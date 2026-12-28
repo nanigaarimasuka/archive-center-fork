@@ -150,7 +150,8 @@ func (s *chromaStore) sharedSearchEmbeddings(ctx context.Context, ref string, sh
 // embeddings only while they hold the fence for reading, so no search keeps
 // one while a write runs.
 type storedEmbeddings struct {
-	byID *otter.Cache[string, []float32]
+	byID     *otter.Cache[string, []float32]
+	listings storedListings
 }
 
 // About 512 MB of float32 values; past it the least useful ones are dropped.
@@ -159,7 +160,7 @@ type storedEmbeddings struct {
 const storedEmbeddingsMaxBytes = 512 << 20
 
 func newStoredEmbeddings() *storedEmbeddings {
-	return &storedEmbeddings{otter.Must(&otter.Options[string, []float32]{
+	return &storedEmbeddings{byID: otter.Must(&otter.Options[string, []float32]{
 		MaximumWeight: storedEmbeddingsMaxBytes,
 		Weigher: func(id string, embedding []float32) uint32 {
 			return uint32(min(4*len(embedding)+len(id), math.MaxUint32))
@@ -197,6 +198,7 @@ func (c *storedEmbeddings) clear() {
 		return
 	}
 	c.byID.InvalidateAll()
+	c.listings.clear()
 }
 
 // forget drops the written documents' ids, or everything when an id is not
@@ -211,6 +213,7 @@ func (c *storedEmbeddings) forget(docs []VectorDocument) {
 			return
 		}
 	}
+	c.listings.forget(docs)
 	for _, doc := range docs {
 		c.byID.Invalidate(strings.TrimSpace(doc.ID))
 	}

@@ -3,6 +3,7 @@ package vector
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"math"
 	"math/rand"
 	"net/http"
@@ -82,7 +83,7 @@ func TestExhaustiveSearchMatchesFullQueries(t *testing.T) {
 	}
 	check("after a write", store, false)
 	fake.getStatus = 500
-	check("listing fails", store, true)
+	check("listing fails", open(), true)
 	fake.getStatus, fake.getDrop = 0, true
 	check("embedding missing", open(), true)
 }
@@ -107,6 +108,69 @@ func TestExhaustiveSearchKeepsLimit(t *testing.T) {
 	}
 }
 
+// A kept listing answers like a new store after documents were added, moved
+// out of the filter, removed or changed, and reads only those again.
+func TestExhaustiveSearchFollowsWrites(t *testing.T) {
+	r := rand.New(rand.NewSource(11))
+	fake := newSharedEmbeddingChroma(r, 60, 4)
+	server := httptest.NewServer(http.HandlerFunc(fake.serve))
+	defer server.Close()
+	open := func() VectorStore {
+		chroma, err := NewChromaStore(server.URL, "archive_center_vectors", "/api/v2")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return NewMutationFencedStore(chroma)
+	}
+	for _, doc := range fake.docs {
+		doc.literals, doc.values = []string{"1", "0.5", "0", "2"}, []float64{1, 0.5, 0, 2}
+	}
+	store := open()
+	search := func(store VectorStore) []VectorDocument {
+		docs, err := store.Search(WithExhaustiveSearch(WithSharedEmbeddings(context.Background())), "s0", []float32{1, 0, 0, 0}, 100, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		sort.Slice(docs, func(i, j int) bool { return docs[i].ID < docs[j].ID })
+		return docs
+	}
+	for round := 0; round < 30; round++ {
+		want := search(open())
+		fake.listed = 0
+		if got := search(store); !reflect.DeepEqual(got, want) || len(got) == 0 {
+			t.Fatalf("round %d: %d documents, want %d", round, len(got), len(want))
+		}
+		if round > 0 && fake.listed > 2 {
+			t.Fatalf("round %d: %d documents were read again", round, fake.listed)
+		}
+		id := fmt.Sprintf("doc-%d", r.Intn(70))
+		fenced := store.(*mutationFencedStore)
+		fenced.lockMutationOf([]VectorDocument{{ID: id}})
+		doc := fake.docs[id]
+		switch {
+		case doc == nil:
+			fake.docs[id] = &sharedEmbeddingChromaDoc{id: id, text: "new", literals: []string{"1", "1", "0", "0"}, values: []float64{1, 1, 0, 0}, meta: map[string]any{"chat_session_id": "s0"}}
+		case r.Intn(3) == 0:
+			delete(fake.docs, id)
+		case r.Intn(2) == 0:
+			doc.meta = map[string]any{"chat_session_id": "elsewhere"}
+		default:
+			doc.text = fmt.Sprintf("changed %d", round)
+		}
+		fenced.mu.Unlock()
+	}
+}
+
+func (c *sharedEmbeddingChroma) listByID(w http.ResponseWriter, body map[string]any) {
+	ids := []string{}
+	for _, id := range body["ids"].([]any) {
+		if doc := c.docs[id.(string)]; doc != nil && (body["where"] == nil || c.matches(doc, body["where"])) {
+			ids = append(ids, doc.id)
+		}
+	}
+	c.writeListed(w, ids)
+}
+
 // list answers a paged /get by filter, in id order.
 func (c *sharedEmbeddingChroma) list(w http.ResponseWriter, body map[string]any) {
 	ids := []string{}
@@ -118,6 +182,11 @@ func (c *sharedEmbeddingChroma) list(w http.ResponseWriter, body map[string]any)
 	sort.Strings(ids)
 	offset, limit := int(body["offset"].(float64)), int(body["limit"].(float64))
 	ids = ids[min(offset, len(ids)):min(offset+limit, len(ids))]
+	c.writeListed(w, ids)
+}
+
+func (c *sharedEmbeddingChroma) writeListed(w http.ResponseWriter, ids []string) {
+	c.listed += len(ids)
 	texts, metas := []string{}, []map[string]any{}
 	for _, id := range ids {
 		texts, metas = append(texts, c.docs[id].text), append(metas, c.docs[id].meta)

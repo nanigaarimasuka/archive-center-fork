@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -27,12 +28,15 @@ var prepareTurnSupportQueries = struct {
 	sync.Mutex
 	entries map[prepareTurnSupportQueryKey]*prepareTurnSupportQuery
 	order   []prepareTurnSupportQueryKey
-	// The query analyzed last. Rules and ledger lanes bring their own anchors
-	// for one query, and only its terms depend on them.
-	analyzed *prepareTurnAnalyzedSupportQuery
+	// The queries analyzed last. Rules and ledger lanes bring their own anchors
+	// for the same two or three queries, and only the terms depend on them.
+	analyzed []*prepareTurnAnalyzedSupportQuery
 }{entries: map[prepareTurnSupportQueryKey]*prepareTurnSupportQuery{}}
 
-const prepareTurnSupportQueryCacheSize = 32
+const (
+	prepareTurnSupportQueryCacheSize  = 32
+	prepareTurnAnalyzedQueryCacheSize = 8
+)
 
 type prepareTurnAnalyzedSupportQuery struct {
 	query       string
@@ -54,18 +58,30 @@ func prepareTurnSupportQueryFor(query string, anchors []string) *prepareTurnSupp
 	}
 	cache := &prepareTurnSupportQueries
 	cache.Lock()
-	prepared, analyzed := cache.entries[key], cache.analyzed
+	prepared := cache.entries[key]
+	var analyzed *prepareTurnAnalyzedSupportQuery
+	for _, known := range cache.analyzed {
+		if known.query == query {
+			analyzed = known
+		}
+	}
 	cache.Unlock()
 	if prepared != nil {
 		return prepared
 	}
-	if analyzed == nil || analyzed.query != query {
+	isNew := analyzed == nil
+	if isNew {
 		analyzed = &prepareTurnAnalyzedSupportQuery{query: query, pairs: prepareTurnRecallPhrasePairs(query), distinctive: newPrepareTurnDistinctiveQuery(query)}
 	}
 	prepared = &prepareTurnSupportQuery{pairs: analyzed.pairs, terms: analyzed.distinctive.terms(anchors...)}
 	cache.Lock()
 	defer cache.Unlock()
-	cache.analyzed = analyzed
+	if isNew {
+		if len(cache.analyzed) >= prepareTurnAnalyzedQueryCacheSize {
+			cache.analyzed = slices.Clone(cache.analyzed[1:])
+		}
+		cache.analyzed = append(cache.analyzed, analyzed)
+	}
 	if existing := cache.entries[key]; existing != nil {
 		return existing
 	}

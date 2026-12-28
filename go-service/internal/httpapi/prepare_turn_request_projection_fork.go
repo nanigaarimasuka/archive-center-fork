@@ -297,11 +297,14 @@ func (m *prepareTurnRelevanceMemo) set(id int32, value float64) {
 	m.known[id], m.values[id] = true, value
 }
 
+const prepareTurnPrimeMinTexts = 16
+
 // primeRelevanceScores fills the memos read by relevanceScorer(queries,
 // fallback) for texts, computing missing scores concurrently. Each worker
 // scores with its own scorer; analyses are cached as lexicalText would.
 func (p *prepareTurnRequestPreparation) primeRelevanceScores(queries []string, fallback string, texts []string) {
-	if p == nil {
+	// A few texts are scored sooner by the scorer that is already prepared.
+	if p == nil || len(texts) < prepareTurnPrimeMinTexts {
 		return
 	}
 	memos := p.relevanceMemos(queries, fallback)
