@@ -1396,8 +1396,7 @@ func buildPrepareTurnAssembly(input prepareTurnAssemblyInput, assembleDelivery b
 	var temporalParts prepareTurnTemporalParts
 	var lifecycleReadingsOnce sync.Once
 	var lifecycleReadings map[string][]*prepareTurnMemoryPart
-	// So do the closed threads and the superseded memories: vector-only facts
-	// attach one at a time.
+	// So do the closed threads and the superseded memories.
 	var closedThreadsOnce sync.Once
 	var closedThreads *prepareTurnClosedThreadSet
 	var supersessionsOnce sync.Once

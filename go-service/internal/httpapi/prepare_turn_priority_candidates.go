@@ -330,6 +330,7 @@ func (b *prepareTurnCandidateBuilder) linkSemanticFacts(facts []prepareTurnPrior
 	texts := make([]string, len(facts))
 	prepareTurnParallelFor(len(facts), func(i int) { texts[i] = collapseTextKey(facts[i].Fact.Text) })
 	index := newPrepareTurnCandidateFactIndex(b.candidates)
+	seeds := b.semanticSeeds(facts, texts, index)
 	comparisons, largest := 0, 0
 	for i := range facts {
 		fact := &facts[i]
@@ -338,7 +339,7 @@ func (b *prepareTurnCandidateBuilder) linkSemanticFacts(facts []prepareTurnPrior
 		largest = max(largest, compared)
 		if match < 0 {
 			before := len(b.candidates)
-			b.add([]prepareTurnPriorityFactSeed{b.semanticSeed(fact)})
+			b.add([]prepareTurnPriorityFactSeed{seeds[i]})
 			if len(b.candidates) > before {
 				b.candidates[before].SupplementalQueryMatched = fact.SupplementalQueryMatched
 				index.add(before, &b.candidates[before], collapseTextKey(b.candidates[before].CompleteText))
@@ -358,14 +359,36 @@ func (b *prepareTurnCandidateBuilder) linkSemanticFacts(facts []prepareTurnPrior
 	m.add("candidates.semantic_bucket_max_sum", largest)
 }
 
-// semanticSeed is the seed of a fact only vector search found. It arrives after
-// ordinary assembly and gets the same request readings here.
-func (b *prepareTurnCandidateBuilder) semanticSeed(semantic *prepareTurnPrioritySemanticFact) prepareTurnPriorityFactSeed {
+// semanticSeeds returns the seeds of the facts only vector search found, by the
+// facts' indexes. They arrive after ordinary assembly and get the same request
+// readings here, all at once: reading the request for each took longer than
+// the rest of the linking. Candidates are only added while linking, so a fact
+// that matches one already needs no seed.
+func (b *prepareTurnCandidateBuilder) semanticSeeds(facts []prepareTurnPrioritySemanticFact, texts []string, index *prepareTurnCandidateFactIndex) map[int]prepareTurnPriorityFactSeed {
+	unmatched := []int{}
+	context := prepareTurnInjectionAssembly{PriorityEntityAliases: b.out.PriorityEntityAliases}
+	for i := range facts {
+		if match, _ := index.match(b.candidates, &facts[i], texts[i]); match < 0 {
+			unmatched = append(unmatched, i)
+			context.PriorityFactSeeds = append(context.PriorityFactSeeds, prepareTurnSemanticSeed(&facts[i]))
+		}
+	}
+	if b.out.attachSourceContext != nil && len(unmatched) > 0 {
+		b.out.attachSourceContext(&context)
+	}
+	seeds := make(map[int]prepareTurnPriorityFactSeed, len(unmatched))
+	for at, i := range unmatched {
+		seeds[i] = context.PriorityFactSeeds[at]
+	}
+	return seeds
+}
+
+func prepareTurnSemanticSeed(semantic *prepareTurnPrioritySemanticFact) prepareTurnPriorityFactSeed {
 	lane := strings.TrimSpace(semantic.Lane)
 	if lane == "" {
 		lane = "event_recent"
 	}
-	seed := prepareTurnPriorityFactSeed{
+	return prepareTurnPriorityFactSeed{
 		Lane: lane, SourceTable: "precise_memory_units", Tier: "required", Fact: semantic.Fact,
 		SourceRowID: semantic.UnitID, SourceOccurrence: "precise-memory-unit:" + semantic.UnitID,
 		SourceTurn: semantic.SourceTurn, Visibility: semantic.Visibility,
@@ -374,12 +397,6 @@ func (b *prepareTurnCandidateBuilder) semanticSeed(semantic *prepareTurnPriority
 		SemanticSimilarity: semantic.Similarity, SemanticSimilarityObserved: true,
 		SemanticUnitID: semantic.UnitID, SemanticSimilaritySource: semantic.SimilaritySource,
 	}
-	if b.out.attachSourceContext == nil {
-		return seed
-	}
-	context := prepareTurnInjectionAssembly{PriorityFactSeeds: []prepareTurnPriorityFactSeed{seed}, PriorityEntityAliases: b.out.PriorityEntityAliases}
-	b.out.attachSourceContext(&context)
-	return context.PriorityFactSeeds[0]
 }
 
 // prepareTurnCandidateFactIndex finds the candidates that state a fact: in the
