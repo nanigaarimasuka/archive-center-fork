@@ -195,7 +195,7 @@ func TestSessionStitch47MariaDB(t *testing.T) {
 	}
 	// Exercise the actual reindex endpoint. Only the external embedder/vector
 	// boundaries are synthetic, with payload and durable ID readback assertions.
-	embeddingCalls := 0
+	embeddedTexts := 0
 	embedder := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "POST" || r.URL.Path != "/v1/embeddings" {
 			t.Errorf("unexpected provider call %s %s", r.Method, r.URL.Path)
@@ -215,9 +215,17 @@ func TestSessionStitch47MariaDB(t *testing.T) {
 		if !strings.Contains(string(raw), "story") && !strings.Contains(string(raw), "courier") && !strings.Contains(string(raw), "gate") {
 			t.Errorf("source text missing from embedding: %s", raw)
 		}
-		embeddingCalls++
+		inputs, _ := request["input"].([]any)
+		if len(inputs) == 0 {
+			inputs = []any{request["input"]}
+		}
+		data := make([]map[string]any, len(inputs))
+		for i := range inputs {
+			data[i] = map[string]any{"index": i, "embedding": []float64{0.3, 0.4}}
+		}
+		embeddedTexts += len(inputs)
 		w.Header().Set("Content-Type", "application/json")
-		fmt.Fprint(w, `{"data":[{"index":0,"embedding":[0.3,0.4]}]}`)
+		_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
 	}))
 	defer embedder.Close()
 	server.Cfg.ChromaEndpoint = "synthetic-recording-boundary"
@@ -230,8 +238,8 @@ func TestSessionStitch47MariaDB(t *testing.T) {
 		t.Fatalf("reindex: %s %v", reindex.Body.String(), err)
 	}
 	vectors, err := server.Vector.(vector.DocumentLister).ListDocuments(ctx, result.TargetSessionID)
-	if err != nil || len(vectors) != len(vectorDocs) || embeddingCalls != len(vectorDocs) {
-		t.Fatalf("index writes=%d embeds=%d wanted=%d %v", len(vectors), embeddingCalls, len(vectorDocs), err)
+	if err != nil || len(vectors) != len(vectorDocs) || embeddedTexts != len(vectorDocs) {
+		t.Fatalf("index writes=%d embeds=%d wanted=%d %v", len(vectors), embeddedTexts, len(vectorDocs), err)
 	}
 	if _, err := db.Exec(`UPDATE character_states SET status_json='{"condition":"tampered"}' WHERE chat_session_id=? AND turn_index=?`, result.TargetSessionID, result.Segments[len(ids)-1].ThroughTurn); err != nil {
 		t.Fatal(err)

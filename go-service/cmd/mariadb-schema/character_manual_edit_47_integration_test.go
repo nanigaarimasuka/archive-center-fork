@@ -81,8 +81,9 @@ func TestCharacterManualEdit47HTTPMariaDBReprocessRollbackCopyAndDelivery(t *tes
 		t.Fatal(err)
 	}
 	prepared := call(http.MethodPost, "/prepare-turn", `{"chat_session_id":"manual-edit-47","turn_index":6,"raw_user_input":"Mira speaks.","settings":{"max_injection_chars":32000,"injection_enabled":true,"input_context_enabled":false,"narrative_guide_mode":"none"}}`)
-	packet, _ := prepared["generation_packet"].(map[string]any)
-	text, _ := packet["injection_text"].(string)
+	pack, _ := prepared["injection_pack"].(map[string]any)
+	plan, _ := pack["memory_delivery_plan"].(map[string]any)
+	text, _ := plan["final_text"].(string)
 	if !strings.Contains(text, "manual-note-47") || !strings.Contains(text, "manual_override") {
 		t.Fatalf("typed manual edit absent from generation packet: %s", text)
 	}
@@ -123,8 +124,9 @@ func TestCharacterManualEdit47HTTPMariaDBReprocessRollbackCopyAndDelivery(t *tes
 		t.Fatal("full-form principle overwritten")
 	}
 	prepared = call(http.MethodPost, "/prepare-turn", `{"chat_session_id":"manual-edit-47","turn_index":8,"raw_user_input":"Mira speaks.","settings":{"max_injection_chars":32000,"injection_enabled":true,"input_context_enabled":false,"narrative_guide_mode":"none"}}`)
-	packet, _ = prepared["generation_packet"].(map[string]any)
-	text, _ = packet["injection_text"].(string)
+	pack, _ = prepared["injection_pack"].(map[string]any)
+	plan, _ = pack["memory_delivery_plan"].(map[string]any)
+	text, _ = plan["final_text"].(string)
 	if !strings.Contains(text, "manual-principle-47") {
 		t.Fatalf("edited principle did not reach generation packet: %s", text)
 	}
