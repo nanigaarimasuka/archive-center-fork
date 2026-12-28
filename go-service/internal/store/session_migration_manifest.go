@@ -270,8 +270,12 @@ var sessionMigrationMetadataExclusionsV1 = []SessionMigrationMetadataExclusion{
 
 var sessionMigrationExecutionPlansV1 = buildSessionMigrationExecutionPlansV1()
 
-func buildSessionMigrationExecutionPlansV1() map[string]SessionMigrationExecutionPlan {
-	columns := map[string]string{
+// What a table needs beyond its own columns when a session is copied. A table
+// that is not listed copies its rows with a new "id".
+var (
+	// The columns of every table that belongs to a session.
+	sessionMigrationColumns = map[string]string{
+
 		"chat_logs":                            "id,chat_session_id,turn_index,role,content,created_at",
 		"effective_input_logs":                 "id,chat_session_id,turn_index,effective_input,created_at",
 		"memories":                             "id,chat_session_id,turn_index,summary_json,embedding,embedding_model,importance,emotional_boost,evidence,emotional_intensity,narrative_significance,place_wing,place_room,created_at",
@@ -327,7 +331,10 @@ func buildSessionMigrationExecutionPlansV1() map[string]SessionMigrationExecutio
 		"session_reference_coverage_snapshots": "binding_id,contract_version,context_hash,inventory_hash,snapshot_hash,source_message_count,field_count,covered_field_count,stats_json,revision,created_at,updated_at",
 		"session_reference_coverage_fields":    "binding_id,field_key,work_id,continuity_id,reference_kind,source_id,field_name,field_value,normalized_value,match_values_json,present_in_context,matched_locations_json,eligible,eligibility_reason,created_at,updated_at",
 	}
-	primaryKeys := map[string]string{
+
+	// Primary keys other than "id".
+	sessionMigrationPrimaryKeys = map[string]string{
+
 		"session_reference_bindings":           "binding_id",
 		"entity_identities":                    "stable_entity_id",
 		"entity_identity_surfaces":             "surface_id",
@@ -342,106 +349,73 @@ func buildSessionMigrationExecutionPlansV1() map[string]SessionMigrationExecutio
 		"lorebook_reference_snapshots":         "snapshot_id",
 		"lorebook_reference_entries":           "entry_record_id",
 	}
-	uuidPrimaryKeys := map[string]bool{
-		"session_reference_bindings":        true,
-		"entity_identities":                 true,
-		"entity_identity_surfaces":          true,
-		"entity_identity_links":             true,
-		"entity_identity_artifact_bindings": true,
-		"speaker_attributions":              true,
+
+	// How a copied row gets its key: "id" by the database, other keys as they
+	// are, and these.
+	sessionMigrationKeyModes = map[string]string{
+		"session_reference_bindings":        SessionMigrationKeyUUID,
+		"entity_identities":                 SessionMigrationKeyUUID,
+		"entity_identity_surfaces":          SessionMigrationKeyUUID,
+		"entity_identity_links":             SessionMigrationKeyUUID,
+		"entity_identity_artifact_bindings": SessionMigrationKeyUUID,
+		"speaker_attributions":              SessionMigrationKeyUUID,
+		"lorebook_reference_scopes":         SessionMigrationKeyAutoIncrement,
+		"lorebook_reference_snapshots":      SessionMigrationKeyDigest32,
+		"lorebook_reference_entries":        SessionMigrationKeyAutoIncrement,
 	}
-	plans := make(map[string]SessionMigrationExecutionPlan, len(columns))
-	for table, csv := range columns {
-		primaryKey := primaryKeys[table]
-		if primaryKey == "" {
-			primaryKey = "id"
-		}
-		keyMode := SessionMigrationKeyAutoIncrement
-		if uuidPrimaryKeys[table] {
-			keyMode = SessionMigrationKeyUUID
-		} else if primaryKey != "id" {
-			keyMode = SessionMigrationKeyPreserve
-		}
-		plans[table] = SessionMigrationExecutionPlan{
-			Table:          table,
-			Columns:        splitSessionMigrationColumns(csv),
-			PrimaryKey:     splitSessionMigrationColumns(primaryKey),
-			PrimaryKeyMode: keyMode,
-		}
+
+	// Rows that belong to a session only through the row they hang on.
+	sessionMigrationParentColumns = map[string]string{
+		"persona_memory_entries":               "capsule_id",
+		"session_reference_runtime":            "binding_id",
+		"session_reference_coverage_snapshots": "binding_id",
+		"session_reference_coverage_fields":    "binding_id",
+		"lorebook_reference_snapshots":         "scope_id",
+		"lorebook_reference_entries":           "snapshot_id",
 	}
-	setPlan := func(table string, mutate func(*SessionMigrationExecutionPlan)) {
-		plan := plans[table]
-		mutate(&plan)
-		plans[table] = plan
-	}
-	setPlan("direct_evidence_records", func(plan *SessionMigrationExecutionPlan) {
-		plan.ForeignKeys = []SessionMigrationForeignKeyPlan{{Column: "superseded_by_id", ReferenceTable: "direct_evidence_records", ReferenceColumn: "id", Deferred: true}}
-	})
-	setPlan("capture_verification_records", func(plan *SessionMigrationExecutionPlan) {
-		plan.ForeignKeys = []SessionMigrationForeignKeyPlan{
+
+	// Deferred references may point at a row that is copied later.
+	sessionMigrationForeignKeys = map[string][]SessionMigrationForeignKeyPlan{
+		"direct_evidence_records": {
+			{Column: "superseded_by_id", ReferenceTable: "direct_evidence_records", ReferenceColumn: "id", Deferred: true},
+		},
+		"capture_verification_records": {
 			{Column: "previous_record_id", ReferenceTable: "capture_verification_records", ReferenceColumn: "id", Deferred: true},
 			{Column: "repaired_by_record_id", ReferenceTable: "capture_verification_records", ReferenceColumn: "id", Deferred: true},
-		}
-	})
-	setPlan("status_schema_registry", func(plan *SessionMigrationExecutionPlan) {
-		plan.ForeignKeys = []SessionMigrationForeignKeyPlan{{Column: "source_proposal_id", ReferenceTable: "status_schema_proposals", ReferenceColumn: "id"}}
-	})
-	setPlan("status_current_values", func(plan *SessionMigrationExecutionPlan) {
-		plan.ForeignKeys = []SessionMigrationForeignKeyPlan{{Column: "registry_id", ReferenceTable: "status_schema_registry", ReferenceColumn: "id"}}
-		plan.SemanticReferences = []SessionMigrationSemanticReferencePlan{{Column: "evidence_json", Kind: SessionMigrationSemanticSourceRevisionJSON, References: map[string]SessionMigrationArtifactReference{"default": {Table: "memory_source_revisions", Column: "source_revision"}}}}
-		plan.SemanticReferences = append(plan.SemanticReferences,
-			SessionMigrationSemanticReferencePlan{Column: "owner_id", Kind: SessionMigrationSemanticBodyTrackingEntity, References: map[string]SessionMigrationArtifactReference{"default": {Table: "entity_identities", Column: "stable_entity_id"}}},
-			SessionMigrationSemanticReferencePlan{Column: "value_json", Kind: SessionMigrationSemanticBodyTrackingJSON, References: map[string]SessionMigrationArtifactReference{"default": {Table: "entity_identities", Column: "stable_entity_id"}}})
-		plan.SemanticReferences[0].References["body_tracking_entity"] = SessionMigrationArtifactReference{Table: "entity_identities", Column: "stable_entity_id"}
-	})
-	setPlan("status_change_events", func(plan *SessionMigrationExecutionPlan) {
-		plan.ForeignKeys = []SessionMigrationForeignKeyPlan{
+		},
+		"status_schema_registry": {
+			{Column: "source_proposal_id", ReferenceTable: "status_schema_proposals", ReferenceColumn: "id"},
+		},
+		"status_current_values": {
+			{Column: "registry_id", ReferenceTable: "status_schema_registry", ReferenceColumn: "id"},
+		},
+		"status_change_events": {
 			{Column: "registry_id", ReferenceTable: "status_schema_registry", ReferenceColumn: "id"},
 			{Column: "status_value_id", ReferenceTable: "status_current_values", ReferenceColumn: "id"},
-		}
-		plan.SemanticReferences = []SessionMigrationSemanticReferencePlan{{Column: "evidence_json", Kind: SessionMigrationSemanticSourceRevisionJSON, References: map[string]SessionMigrationArtifactReference{"default": {Table: "memory_source_revisions", Column: "source_revision"}}}}
-		plan.SemanticReferences = append(plan.SemanticReferences,
-			SessionMigrationSemanticReferencePlan{Column: "owner_id", Kind: SessionMigrationSemanticBodyTrackingEntity, References: map[string]SessionMigrationArtifactReference{"default": {Table: "entity_identities", Column: "stable_entity_id"}}},
-			SessionMigrationSemanticReferencePlan{Column: "previous_value_json", Kind: SessionMigrationSemanticBodyTrackingJSON, References: map[string]SessionMigrationArtifactReference{"default": {Table: "entity_identities", Column: "stable_entity_id"}}},
-			SessionMigrationSemanticReferencePlan{Column: "new_value_json", Kind: SessionMigrationSemanticBodyTrackingJSON, References: map[string]SessionMigrationArtifactReference{"default": {Table: "entity_identities", Column: "stable_entity_id"}}})
-		plan.SemanticReferences[0].References["body_tracking_entity"] = SessionMigrationArtifactReference{Table: "entity_identities", Column: "stable_entity_id"}
-	})
-	setPlan("status_effects", func(plan *SessionMigrationExecutionPlan) {
-		plan.ForeignKeys = []SessionMigrationForeignKeyPlan{{Column: "registry_id", ReferenceTable: "status_schema_registry", ReferenceColumn: "id"}}
-	})
-	setPlan("entity_identity_surfaces", func(plan *SessionMigrationExecutionPlan) {
-		plan.ForeignKeys = []SessionMigrationForeignKeyPlan{{Column: "stable_entity_id", ReferenceTable: "entity_identities", ReferenceColumn: "stable_entity_id"}}
-	})
-	setPlan("entity_identity_links", func(plan *SessionMigrationExecutionPlan) {
-		plan.ForeignKeys = []SessionMigrationForeignKeyPlan{
+		},
+		"status_effects": {
+			{Column: "registry_id", ReferenceTable: "status_schema_registry", ReferenceColumn: "id"},
+		},
+		"entity_identity_surfaces": {
+			{Column: "stable_entity_id", ReferenceTable: "entity_identities", ReferenceColumn: "stable_entity_id"},
+			{Column: "source_revision", ReferenceTable: "memory_source_revisions", ReferenceColumn: "source_revision"},
+		},
+		"entity_identity_links": {
 			{Column: "source_entity_id", ReferenceTable: "entity_identities", ReferenceColumn: "stable_entity_id"},
 			{Column: "target_entity_id", ReferenceTable: "entity_identities", ReferenceColumn: "stable_entity_id"},
-		}
-	})
-	setPlan("entity_identity_artifact_bindings", func(plan *SessionMigrationExecutionPlan) {
-		plan.ForeignKeys = []SessionMigrationForeignKeyPlan{{Column: "stable_entity_id", ReferenceTable: "entity_identities", ReferenceColumn: "stable_entity_id"}}
-	})
-	setPlan("speaker_attributions", func(plan *SessionMigrationExecutionPlan) {
-		plan.ForeignKeys = []SessionMigrationForeignKeyPlan{
+		},
+		"entity_identity_artifact_bindings": {
+			{Column: "stable_entity_id", ReferenceTable: "entity_identities", ReferenceColumn: "stable_entity_id"},
+			{Column: "source_revision", ReferenceTable: "memory_source_revisions", ReferenceColumn: "source_revision"},
+		},
+		"speaker_attributions": {
 			{Column: "speaker_entity_id", ReferenceTable: "entity_identities", ReferenceColumn: "stable_entity_id"},
 			{Column: "source_revision", ReferenceTable: "memory_source_revisions", ReferenceColumn: "source_revision"},
-		}
-	})
-	setPlan("entity_identities", func(plan *SessionMigrationExecutionPlan) {
-		plan.ForeignKeys = append(plan.ForeignKeys,
-			SessionMigrationForeignKeyPlan{Column: "source_revision", ReferenceTable: "memory_source_revisions", ReferenceColumn: "source_revision"})
-	})
-	setPlan("entity_identity_surfaces", func(plan *SessionMigrationExecutionPlan) {
-		plan.ForeignKeys = append(plan.ForeignKeys,
-			SessionMigrationForeignKeyPlan{Column: "source_revision", ReferenceTable: "memory_source_revisions", ReferenceColumn: "source_revision"})
-	})
-	setPlan("entity_identity_artifact_bindings", func(plan *SessionMigrationExecutionPlan) {
-		plan.ForeignKeys = append(plan.ForeignKeys,
-			SessionMigrationForeignKeyPlan{Column: "source_revision", ReferenceTable: "memory_source_revisions", ReferenceColumn: "source_revision"})
-	})
-	setPlan("precise_memory_units", func(plan *SessionMigrationExecutionPlan) {
-		plan.GeneratedKeys = []SessionMigrationGeneratedKeyPlan{{Column: "unit_id", Kind: SessionMigrationKeyUUID}}
-		plan.ForeignKeys = []SessionMigrationForeignKeyPlan{
+		},
+		"entity_identities": {
+			{Column: "source_revision", ReferenceTable: "memory_source_revisions", ReferenceColumn: "source_revision"},
+		},
+		"precise_memory_units": {
 			{Column: "source_revision", ReferenceTable: "memory_source_revisions", ReferenceColumn: "source_revision"},
 			{Column: "root_evidence_id", ReferenceTable: "direct_evidence_records", ReferenceColumn: "id"},
 			{Column: "actor_entity_id", ReferenceTable: "entity_identities", ReferenceColumn: "stable_entity_id"},
@@ -450,22 +424,46 @@ func buildSessionMigrationExecutionPlansV1() map[string]SessionMigrationExecutio
 			{Column: "location_entity_id", ReferenceTable: "entity_identities", ReferenceColumn: "stable_entity_id"},
 			{Column: "object_entity_id", ReferenceTable: "entity_identities", ReferenceColumn: "stable_entity_id"},
 			{Column: "knowledge_holder_entity_id", ReferenceTable: "entity_identities", ReferenceColumn: "stable_entity_id"},
-		}
-		plan.SemanticReferences = []SessionMigrationSemanticReferencePlan{{
+		},
+		"memory_source_revisions": {
+			{Column: "superseded_by_revision", ReferenceTable: "memory_source_revisions", ReferenceColumn: "source_revision", Deferred: true},
+		},
+		"memory_derivation_dependencies": {
+			{Column: "source_revision", ReferenceTable: "memory_source_revisions", ReferenceColumn: "source_revision"},
+		},
+		"lorebook_reference_snapshots": {
+			{Column: "scope_id", ReferenceTable: "lorebook_reference_scopes", ReferenceColumn: "scope_id"},
+		},
+		"lorebook_reference_entries": {
+			{Column: "scope_id", ReferenceTable: "lorebook_reference_scopes", ReferenceColumn: "scope_id"},
+			{Column: "snapshot_id", ReferenceTable: "lorebook_reference_snapshots", ReferenceColumn: "snapshot_id"},
+		},
+	}
+
+	// Columns besides the primary key that get a new UUID.
+	sessionMigrationGeneratedColumns = map[string]string{
+		"precise_memory_units":    "unit_id",
+		"memory_source_revisions": "source_revision",
+	}
+
+	// References that are written inside a text or JSON column.
+	sessionMigrationSemanticReferences = map[string][]SessionMigrationSemanticReferencePlan{
+		"status_current_values": {
+			sessionMigrationStatusEvidence,
+			{Column: "owner_id", Kind: SessionMigrationSemanticBodyTrackingEntity, References: sessionMigrationEntityReference},
+			{Column: "value_json", Kind: SessionMigrationSemanticBodyTrackingJSON, References: sessionMigrationEntityReference},
+		},
+		"status_change_events": {
+			sessionMigrationStatusEvidence,
+			{Column: "owner_id", Kind: SessionMigrationSemanticBodyTrackingEntity, References: sessionMigrationEntityReference},
+			{Column: "previous_value_json", Kind: SessionMigrationSemanticBodyTrackingJSON, References: sessionMigrationEntityReference},
+			{Column: "new_value_json", Kind: SessionMigrationSemanticBodyTrackingJSON, References: sessionMigrationEntityReference},
+		},
+		"precise_memory_units": {{
 			Column: "direct_evidence_ids_json", Kind: SessionMigrationSemanticJSONIDArray,
-			References: map[string]SessionMigrationArtifactReference{
-				"default": {Table: "direct_evidence_records", Column: "id"},
-			},
-		}}
-	})
-	setPlan("memory_source_revisions", func(plan *SessionMigrationExecutionPlan) {
-		plan.GeneratedKeys = []SessionMigrationGeneratedKeyPlan{{Column: "source_revision", Kind: SessionMigrationKeyUUID}}
-		plan.DatabaseGenerated = []string{"active_logical_turn_slot"}
-		plan.ForeignKeys = []SessionMigrationForeignKeyPlan{{Column: "superseded_by_revision", ReferenceTable: "memory_source_revisions", ReferenceColumn: "source_revision", Deferred: true}}
-	})
-	setPlan("memory_derivation_dependencies", func(plan *SessionMigrationExecutionPlan) {
-		plan.ForeignKeys = []SessionMigrationForeignKeyPlan{{Column: "source_revision", ReferenceTable: "memory_source_revisions", ReferenceColumn: "source_revision"}}
-		plan.SemanticReferences = []SessionMigrationSemanticReferencePlan{
+			References: map[string]SessionMigrationArtifactReference{"default": {Table: "direct_evidence_records", Column: "id"}},
+		}},
+		"memory_derivation_dependencies": {
 			{
 				Column: "root_source_pointer", Kind: SessionMigrationSemanticPrefixedID,
 				ReferenceType: "source_revision",
@@ -490,78 +488,51 @@ func buildSessionMigrationExecutionPlansV1() map[string]SessionMigrationExecutio
 					"status_change_event": {Table: "status_change_events", Column: "id"},
 				},
 			},
-		}
-	})
-	setPlan("persona_memory_entries", func(plan *SessionMigrationExecutionPlan) { plan.ParentColumn = "capsule_id" })
-	setPlan("session_reference_runtime", func(plan *SessionMigrationExecutionPlan) { plan.ParentColumn = "binding_id" })
-	setPlan("session_reference_coverage_snapshots", func(plan *SessionMigrationExecutionPlan) { plan.ParentColumn = "binding_id" })
-	setPlan("session_reference_coverage_fields", func(plan *SessionMigrationExecutionPlan) { plan.ParentColumn = "binding_id" })
-	setPlan("lorebook_reference_session_locks", func(plan *SessionMigrationExecutionPlan) {
-		plan.PrimaryKeyMode = SessionMigrationKeyPreserve
-	})
-	setPlan("lorebook_reference_scopes", func(plan *SessionMigrationExecutionPlan) {
-		plan.PrimaryKeyMode = SessionMigrationKeyAutoIncrement
-	})
-	setPlan("lorebook_reference_snapshots", func(plan *SessionMigrationExecutionPlan) {
-		plan.PrimaryKeyMode = SessionMigrationKeyDigest32
-		plan.ParentColumn = "scope_id"
-		plan.ForeignKeys = []SessionMigrationForeignKeyPlan{{Column: "scope_id", ReferenceTable: "lorebook_reference_scopes", ReferenceColumn: "scope_id"}}
-	})
-	setPlan("lorebook_reference_entries", func(plan *SessionMigrationExecutionPlan) {
-		plan.PrimaryKeyMode = SessionMigrationKeyAutoIncrement
-		plan.ParentColumn = "snapshot_id"
-		plan.ForeignKeys = []SessionMigrationForeignKeyPlan{
-			{Column: "scope_id", ReferenceTable: "lorebook_reference_scopes", ReferenceColumn: "scope_id"},
-			{Column: "snapshot_id", ReferenceTable: "lorebook_reference_snapshots", ReferenceColumn: "snapshot_id"},
-		}
-	})
-	setPlan("memories", func(plan *SessionMigrationExecutionPlan) {
-		plan.Vector = &SessionMigrationVectorPlan{
+		},
+	}
+	sessionMigrationEntityReference = map[string]SessionMigrationArtifactReference{
+		"default": {Table: "entity_identities", Column: "stable_entity_id"},
+	}
+	sessionMigrationStatusEvidence = SessionMigrationSemanticReferencePlan{
+		Column: "evidence_json", Kind: SessionMigrationSemanticSourceRevisionJSON,
+		References: map[string]SessionMigrationArtifactReference{
+			"default":              {Table: "memory_source_revisions", Column: "source_revision"},
+			"body_tracking_entity": {Table: "entity_identities", Column: "stable_entity_id"},
+		},
+	}
+
+	// Which rows have a vector, and the text it was made of.
+	sessionMigrationVectors = map[string]*SessionMigrationVectorPlan{
+		"memories": {
 			Tier: "memory", IDColumn: "id", EmbeddingColumn: "embedding",
 			TextColumns:          []string{"summary_json", "evidence", "place_wing", "place_room"},
 			ContextTurnColumns:   []string{"turn_index"},
 			ContextTurnZeroValid: true,
 			TextFormat:           "memory", SchemaVersion: "memory.v2",
-		}
-	})
-	setPlan("direct_evidence_records", func(plan *SessionMigrationExecutionPlan) {
-		plan.Vector = &SessionMigrationVectorPlan{
+		},
+		"direct_evidence_records": {
 			Tier: "evidence", IDColumn: "id",
 			TextColumns:        []string{"evidence_kind", "evidence_text", "source_turn_start", "source_turn_end", "turn_anchor"},
 			ContextTurnColumns: []string{"turn_anchor", "source_turn_end"},
 			TextFormat:         "direct_evidence", Eligibility: "active_direct_evidence", SchemaVersion: "direct_evidence.v1",
-		}
-	})
-	setPlan("world_rules", func(plan *SessionMigrationExecutionPlan) {
-		plan.Vector = &SessionMigrationVectorPlan{
+		},
+		"world_rules": {
 			Tier: "world_rule", IDColumn: "id",
 			TextColumns:        []string{"scope", "scope_name", "category", "key", "value_json"},
 			ContextTurnColumns: []string{"source_turn"},
 			TextFormat:         "world_rule", Eligibility: "active_world_rule", SchemaVersion: "world_rule.v1",
-		}
-	})
-	setPlan("kg_triples", func(plan *SessionMigrationExecutionPlan) {
-		plan.Vector = &SessionMigrationVectorPlan{
+		},
+		"kg_triples": {
 			Tier: "kg_triple", IDColumn: "id", Unsearched: true,
 			TextColumns:        []string{"subject", "predicate", "object"},
 			ContextTurnColumns: []string{"source_turn"},
 			TextFormat:         "kg_triple", SchemaVersion: "kg_triple.v1",
-		}
-	})
-	setPlan("episode_summaries", func(plan *SessionMigrationExecutionPlan) {
-		plan.Vector = &SessionMigrationVectorPlan{Tier: "episode", Unsearched: true, IDColumn: "id", EmbeddingColumn: "embedding_vector", TextColumns: []string{"summary_text"}, TextFormat: "plain", SchemaVersion: "episode.v1"}
-	})
-	setPlan("chapter_summaries", func(plan *SessionMigrationExecutionPlan) {
-		plan.Vector = &SessionMigrationVectorPlan{Tier: "chapter", Unsearched: true, IDColumn: "id", EmbeddingColumn: "embedding_vector", TextColumns: []string{"summary_text", "resume_text"}, TextFormat: "plain", SchemaVersion: "chapter.v1"}
-	})
-	setPlan("arc_summaries", func(plan *SessionMigrationExecutionPlan) {
-		plan.Vector = &SessionMigrationVectorPlan{Tier: "arc", Unsearched: true, IDColumn: "id", EmbeddingColumn: "embedding_vector", TextColumns: []string{"core_conflict", "arc_resume_text"}, TextFormat: "plain", SchemaVersion: "arc.v1"}
-	})
-	setPlan("saga_digests", func(plan *SessionMigrationExecutionPlan) {
-		plan.Vector = &SessionMigrationVectorPlan{Tier: "saga", Unsearched: true, IDColumn: "id", EmbeddingColumn: "embedding_vector", TextColumns: []string{"saga_summary", "resume_pack_text"}, TextFormat: "plain", SchemaVersion: "saga.v1"}
-	})
-	setPlan("precise_memory_units", func(plan *SessionMigrationExecutionPlan) {
-		plan.Vector = &SessionMigrationVectorPlan{
+		},
+		"episode_summaries": {Tier: "episode", Unsearched: true, IDColumn: "id", EmbeddingColumn: "embedding_vector", TextColumns: []string{"summary_text"}, TextFormat: "plain", SchemaVersion: "episode.v1"},
+		"chapter_summaries": {Tier: "chapter", Unsearched: true, IDColumn: "id", EmbeddingColumn: "embedding_vector", TextColumns: []string{"summary_text", "resume_text"}, TextFormat: "plain", SchemaVersion: "chapter.v1"},
+		"arc_summaries":     {Tier: "arc", Unsearched: true, IDColumn: "id", EmbeddingColumn: "embedding_vector", TextColumns: []string{"core_conflict", "arc_resume_text"}, TextFormat: "plain", SchemaVersion: "arc.v1"},
+		"saga_digests":      {Tier: "saga", Unsearched: true, IDColumn: "id", EmbeddingColumn: "embedding_vector", TextColumns: []string{"saga_summary", "resume_pack_text"}, TextFormat: "plain", SchemaVersion: "saga.v1"},
+		"precise_memory_units": {
 			Tier: "precise_memory", IDColumn: "unit_id",
 			TextColumns: []string{
 				"memory_kind", "memory_subtype", "payload_json", "evidence_excerpt",
@@ -570,8 +541,41 @@ func buildSessionMigrationExecutionPlansV1() map[string]SessionMigrationExecutio
 			},
 			ContextTurnColumns: []string{"source_turn_end"},
 			TextFormat:         "precise_memory", Eligibility: "active_precise_memory", SchemaVersion: "precise_memory_unit.v1",
+		},
+	}
+)
+
+func buildSessionMigrationExecutionPlansV1() map[string]SessionMigrationExecutionPlan {
+	plans := make(map[string]SessionMigrationExecutionPlan, len(sessionMigrationColumns))
+	for table, columns := range sessionMigrationColumns {
+		primaryKey, ownKey := sessionMigrationPrimaryKeys[table]
+		keyMode := sessionMigrationKeyModes[table]
+		if !ownKey {
+			primaryKey = "id"
 		}
-	})
+		if keyMode == "" && ownKey {
+			keyMode = SessionMigrationKeyPreserve
+		} else if keyMode == "" {
+			keyMode = SessionMigrationKeyAutoIncrement
+		}
+		plan := SessionMigrationExecutionPlan{
+			Table:              table,
+			Columns:            splitSessionMigrationColumns(columns),
+			PrimaryKey:         splitSessionMigrationColumns(primaryKey),
+			PrimaryKeyMode:     keyMode,
+			ParentColumn:       sessionMigrationParentColumns[table],
+			ForeignKeys:        sessionMigrationForeignKeys[table],
+			SemanticReferences: sessionMigrationSemanticReferences[table],
+			Vector:             sessionMigrationVectors[table],
+		}
+		if column := sessionMigrationGeneratedColumns[table]; column != "" {
+			plan.GeneratedKeys = []SessionMigrationGeneratedKeyPlan{{Column: column, Kind: SessionMigrationKeyUUID}}
+		}
+		if table == "memory_source_revisions" {
+			plan.DatabaseGenerated = []string{"active_logical_turn_slot"}
+		}
+		plans[table] = plan
+	}
 	return plans
 }
 
