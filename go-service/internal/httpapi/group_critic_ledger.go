@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -268,227 +267,21 @@ func (s *Server) buildCriticArchiveLedgerPreviewWithContext(ctx context.Context,
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	var narrativeValues []store.StatusCurrentValue
-	var narrativeErr error
-	if valueStore, ok := s.Store.(store.StatusCurrentValueStore); ok {
-		narrativeValues, narrativeErr = valueStore.ListStatusCurrentValues(ctx, req.ChatSessionID, "", "", narrativeStateStatusKey, -1)
+	run := &criticLedgerRun{
+		criticArchiveLedgerBuilder: builder, ctx: ctx, store: s.Store, sid: req.ChatSessionID,
+		fromTurn: fromTurn, toTurn: toTurn, perLane: limits.MaxItemsPerLane,
 	}
-	if narrativeErr != nil {
-		builder.warn("narrative_current_values_unavailable: " + narrativeErr.Error())
-	}
-	builder.sourceCounts["narrative_current_values"] = len(narrativeValues)
-	lifecycleReadings := prepareTurnLifecycleReadings(narrativeValues)
-	lifecycleText := func(key string) string {
-		lines := []string{}
-		for _, part := range lifecycleReadings[key] {
-			lines = append(lines, part.Label+": "+part.Value)
-		}
-		return strings.Join(lines, "\n")
-	}
+	run.readNarrative()
+	run.addDirectEvidence()
+	run.addMemories()
+	run.addLifecycles()
+	run.addActiveStates()
+	run.addCanonicalLayers()
+	run.addPendingThreads()
+	run.addResolutionAudits()
+	run.addCriticFeedback()
+	run.boundTotal(limits)
 
-	if evidence, err := s.Store.ListEvidence(ctx, req.ChatSessionID); err != nil {
-		builder.warn("direct_evidence_unavailable: " + err.Error())
-	} else {
-		builder.sourceCounts["direct_evidence_records"] = len(evidence)
-		sort.SliceStable(evidence, func(i, j int) bool {
-			if evidence[i].SourceTurnStart == evidence[j].SourceTurnStart {
-				return evidence[i].ID > evidence[j].ID
-			}
-			return evidence[i].SourceTurnStart > evidence[j].SourceTurnStart
-		})
-		for _, item := range evidence {
-			if builder.laneCount("direct_evidence") >= limits.MaxItemsPerLane || builder.full() {
-				break
-			}
-			if item.Tombstoned {
-				builder.skip("direct_evidence", item.ID, "tombstoned")
-				continue
-			}
-			text := firstNonEmptyLedgerString(item.EvidenceText, item.LineageJSON)
-			builder.add("direct_evidence", fmt.Sprintf("direct_evidence_%d", item.ID), "mariadb_canonical", firstNonEmptyLedgerString(item.CaptureVerification, item.ArchiveState, "accepted"), text, item.CreatedAt, map[string]any{
-				"type": "direct_evidence",
-				"id":   item.ID,
-			})
-		}
-	}
-
-	if memories, err := s.Store.ListMemories(store.WithoutEmbeddings(ctx), req.ChatSessionID, fromTurn, toTurn); err != nil {
-		builder.warn("memories_unavailable: " + err.Error())
-	} else {
-		builder.sourceCounts["memories"] = len(memories)
-		sort.SliceStable(memories, func(i, j int) bool {
-			if memories[i].TurnIndex == memories[j].TurnIndex {
-				if memories[i].Importance == memories[j].Importance {
-					return memories[i].ID > memories[j].ID
-				}
-				return memories[i].Importance > memories[j].Importance
-			}
-			return memories[i].TurnIndex > memories[j].TurnIndex
-		})
-		for _, item := range memories {
-			if builder.laneCount("recent_accepted_memory") >= limits.MaxItemsPerLane || builder.full() {
-				break
-			}
-			text := ledgerSummaryFromJSONOrText(item.SummaryJSON)
-			facts, _ := prepareTurnPriorityFactsFromMemory(item)
-			linked := map[string]bool{}
-			for _, fact := range facts {
-				key := normalizeNarrativeLifecycleKey(fact.LifecycleKey)
-				if !linked[key] {
-					if current := lifecycleText(key); current != "" {
-						text += "\n" + current
-						linked[key] = true
-					}
-				}
-			}
-			builder.add("recent_accepted_memory", fmt.Sprintf("memory_%d", item.ID), "mariadb_canonical", "accepted", text, item.CreatedAt, map[string]any{
-				"type":       "memory",
-				"id":         item.ID,
-				"turn_index": item.TurnIndex,
-			})
-		}
-	}
-
-	// Closed lifecycle evidence is still part of the Critic's existing resolution
-	// lane even after it has disappeared from the open pending-thread projection.
-	seenLifecycle := map[string]bool{}
-	for _, view := range narrativeCurrentStateViews(narrativeValues) {
-		if builder.laneCount("recent_resolution_event") >= limits.MaxItemsPerLane || builder.full() {
-			break
-		}
-		key := normalizeNarrativeLifecycleKey(stringFromMap(view.Payload, "lifecycle_key"))
-		text := lifecycleText(key)
-		if text == "" || seenLifecycle[key] {
-			continue
-		}
-		seenLifecycle[key] = true
-		builder.add("recent_resolution_event", fmt.Sprintf("narrative_current_%d", view.Value.ID), "mariadb_canonical", stringFromMap(view.Payload, "transition"), text, view.Value.UpdatedAt, map[string]any{
-			"type": "status_current_value", "id": view.Value.ID, "lifecycle_key": key, "source_turn": view.Value.SourceTurn,
-		})
-	}
-
-	if states, err := s.Store.ListActiveStates(ctx, req.ChatSessionID, ""); err != nil {
-		builder.warn("active_states_unavailable: " + err.Error())
-	} else {
-		builder.sourceCounts["active_states"] = len(states)
-		for _, item := range states {
-			if builder.laneCount("active_state_snapshot") >= limits.MaxItemsPerLane || builder.full() {
-				break
-			}
-			builder.add("active_state_snapshot", fmt.Sprintf("active_state_%d", item.ID), "mariadb_canonical", "active", item.StateType+": "+item.Content, item.CreatedAt, map[string]any{
-				"type":       "active_state",
-				"id":         item.ID,
-				"state_type": item.StateType,
-				"turn_index": item.TurnIndex,
-			})
-		}
-	}
-
-	if layers, err := s.Store.ListCanonicalStateLayers(ctx, req.ChatSessionID, ""); err != nil {
-		builder.warn("canonical_state_layers_unavailable: " + err.Error())
-	} else {
-		builder.sourceCounts["canonical_state_layers"] = len(layers)
-		for _, item := range layers {
-			if builder.laneCount("active_state_snapshot") >= limits.MaxItemsPerLane || builder.full() {
-				break
-			}
-			builder.add("active_state_snapshot", fmt.Sprintf("canonical_state_layer_%d", item.ID), "mariadb_canonical", "active", item.LayerType+": "+item.Content, item.CreatedAt, map[string]any{
-				"type":       "canonical_state_layer",
-				"id":         item.ID,
-				"layer_type": item.LayerType,
-				"turn_index": item.TurnIndex,
-			})
-		}
-	}
-
-	if threads, err := s.Store.ListPendingThreads(ctx, req.ChatSessionID, ""); err != nil {
-		builder.warn("pending_threads_unavailable: " + err.Error())
-	} else {
-		builder.sourceCounts["pending_threads"] = len(threads)
-		for _, item := range threads {
-			if builder.laneCount("unresolved_pending_thread") >= limits.MaxItemsPerLane || builder.full() {
-				break
-			}
-			if item.Suppressed {
-				builder.skip("unresolved_pending_thread", item.ID, "suppressed")
-				continue
-			}
-			text := firstNonEmptyLedgerString(item.Title, item.Description, item.ThreadKey, item.HookMetadataJSON)
-			if description := strings.TrimSpace(item.Description); description != "" && description != strings.TrimSpace(text) {
-				text += "\n" + description
-			}
-			sourceRef := map[string]any{
-				"type":        "pending_thread",
-				"id":          item.ID,
-				"source_turn": item.SourceTurn,
-			}
-			if lifecycleKey := normalizeNarrativeLifecycleKey(stringFromMap(parseJSONMap(item.HookMetadataJSON), "lifecycle_key")); lifecycleKey != "" {
-				sourceRef["lifecycle_key"] = lifecycleKey
-				if current := lifecycleText(lifecycleKey); current != "" {
-					text += "\n" + current
-				}
-			}
-			builder.add("unresolved_pending_thread", fmt.Sprintf("pending_thread_%d", item.ID), "mariadb_canonical", firstNonEmptyLedgerString(item.Status, "open"), text, item.UpdatedAt, sourceRef)
-		}
-	}
-
-	if audits, err := s.Store.ListAuditLogs(ctx, req.ChatSessionID, "", limits.MaxItemsPerLane*8); err != nil {
-		builder.warn("audit_logs_unavailable: " + err.Error())
-	} else {
-		builder.sourceCounts["audit_logs"] = len(audits)
-		for _, item := range audits {
-			if builder.laneCount("recent_resolution_event") >= limits.MaxItemsPerLane || builder.full() {
-				break
-			}
-			if !criticLedgerLooksLikeResolutionEvent(item.EventType, item.Summary) {
-				continue
-			}
-			text := firstNonEmptyLedgerString(item.Summary, item.EventType, item.DetailsJSON)
-			builder.add("recent_resolution_event", fmt.Sprintf("audit_%d", item.ID), "mariadb_canonical", "audit", text, item.CreatedAt, map[string]any{
-				"type":       "audit_log",
-				"id":         item.ID,
-				"event_type": item.EventType,
-			})
-		}
-	}
-
-	if feedback, err := s.Store.ListCriticFeedback(ctx, req.ChatSessionID, "", 0); err != nil {
-		builder.warn("critic_feedback_unavailable: " + err.Error())
-	} else {
-		builder.sourceCounts["critic_feedback"] = len(feedback)
-		for _, item := range feedback {
-			if builder.laneCount("recent_resolution_event") >= limits.MaxItemsPerLane || builder.full() {
-				break
-			}
-			text := firstNonEmptyLedgerString(item.FeedbackNote, item.FeedbackValue)
-			builder.add("recent_resolution_event", fmt.Sprintf("critic_feedback_%d", item.ID), "mariadb_canonical", item.FeedbackValue, text, item.CreatedAt, map[string]any{
-				"type":        "critic_feedback",
-				"id":          item.ID,
-				"target_type": item.TargetType,
-				"target_id":   item.TargetID,
-			})
-		}
-	}
-
-	lanes := map[string][]criticArchiveLedgerItem{}
-	for _, item := range builder.items {
-		lanes[item.Lane] = append(lanes[item.Lane], item)
-	}
-	bounded := &criticArchiveLedgerBuilder{limits: limits, remaining: limits.MaxCharsTotal, counts: map[string]int{}}
-	for index := 0; index < limits.MaxItemsPerLane; index++ {
-		for _, lane := range criticArchiveLedgerLaneOrder {
-			if index >= len(lanes[lane]) {
-				continue
-			}
-			item := lanes[lane][index]
-			bounded.add(item.Lane, item.ID, item.Authority, item.Status, item.Summary, time.Time{}, item.SourceRef)
-			if len(bounded.items) > 0 && bounded.items[len(bounded.items)-1].ID == item.ID {
-				bounded.items[len(bounded.items)-1].UpdatedAt = item.UpdatedAt
-			}
-		}
-	}
-	builder.items, builder.counts = bounded.items, bounded.counts
-	builder.skipped = append(builder.skipped, bounded.skipped...)
 	status := "ok"
 	degraded := len(builder.warnings) > 0
 	if degraded {
