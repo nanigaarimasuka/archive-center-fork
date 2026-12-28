@@ -117,6 +117,18 @@ SET FOREIGN_KEY_CHECKS = 1;`); err != nil {
 		if !reflect.DeepEqual(got, want) || len(got) == len(all) {
 			t.Fatalf("turn %d: %d of %d evidence rows, want %d", turn, len(got), len(all), len(want))
 		}
+		want = nil
+		for _, item := range all {
+			if item.SourceTurnStart <= 0 || (item.SourceTurnStart <= turn+2 && (item.SourceTurnEnd >= turn || item.SourceTurnEnd <= 0)) {
+				want = append(want, item)
+			}
+		}
+		if got, err = m.ListEvidenceOfTurns(ctx, "s1", turn, turn+2); err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("turns %d-%d: %d evidence rows, want %d", turn, turn+2, len(got), len(want))
+		}
 		var wantTriples []KGTriple
 		for _, item := range allTriples {
 			if item.SourceTurn == turn {

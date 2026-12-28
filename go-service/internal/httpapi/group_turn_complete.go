@@ -290,25 +290,13 @@ func (s *Server) completeTurnEpisodeCheckpoint(ctx context.Context, sid string, 
 		result["reason"] = "episode_interval_not_closed"
 		return result
 	}
-	logs, err := s.Store.ListChatLogs(ctx, sid, 0, 0)
-	if err != nil && !errors.Is(err, store.ErrNotFound) && !errors.Is(err, store.ErrNotEnabled) {
+	rows, err := s.readEpisodeRows(ctx, sid, fromTurn, toTurn)
+	if err != nil {
 		result["status"] = "partial_error"
-		result["error"] = "list_chat_logs: " + err.Error()
+		result["error"] = err.Error()
 		return result
 	}
-	memories, err := s.Store.ListMemories(store.WithoutEmbeddings(ctx), sid, 0, 0)
-	if err != nil && !errors.Is(err, store.ErrNotFound) && !errors.Is(err, store.ErrNotEnabled) {
-		result["status"] = "partial_error"
-		result["error"] = "list_memories: " + err.Error()
-		return result
-	}
-	evidence, err := s.Store.ListEvidence(ctx, sid)
-	if err != nil && !errors.Is(err, store.ErrNotFound) && !errors.Is(err, store.ErrNotEnabled) {
-		result["status"] = "partial_error"
-		result["error"] = "list_evidence: " + err.Error()
-		return result
-	}
-	checkpoint := s.backfillEpisodeSummariesFromChatLogs(ctx, sid, logs, memories, evidence, interval, false, map[int]bool{turnIndex: true}, false)
+	checkpoint := s.backfillEpisodeSummariesFromChatLogs(ctx, sid, rows.logs, rows.memories, rows.evidence, interval, false, map[int]bool{turnIndex: true}, false)
 	checkpoint["checked"] = true
 	checkpoint["triggered"] = true
 	checkpoint["range"] = []int{fromTurn, toTurn}

@@ -30,3 +30,16 @@ func (m *mariadbStore) ListEvidenceAbout(ctx context.Context, chatSessionID stri
 func (m *mariadbStore) ListTurnKGTriples(ctx context.Context, chatSessionID string, turnIndex int) ([]KGTriple, error) {
 	return m.queryKGTriples(ctx, "chat_session_id = ? AND source_turn = ?", chatSessionID, turnIndex)
 }
+
+// EvidenceSpanLister lists the evidence of a range of turns.
+type EvidenceSpanLister interface {
+	ListEvidenceOfTurns(ctx context.Context, chatSessionID string, fromTurn, toTurn int) ([]DirectEvidence, error)
+}
+
+// ListEvidenceOfTurns returns, in ListEvidence's order, every row that can
+// touch the range, replaced and deleted ones included. Rows without a positive
+// start turn are included for the caller to judge.
+func (m *mariadbStore) ListEvidenceOfTurns(ctx context.Context, chatSessionID string, fromTurn, toTurn int) ([]DirectEvidence, error) {
+	return m.queryEvidence(ctx, `chat_session_id = ? AND (source_turn_start <= 0
+		OR (source_turn_start <= ? AND (source_turn_end >= ? OR source_turn_end <= 0)))`, chatSessionID, toTurn, fromTurn)
+}
