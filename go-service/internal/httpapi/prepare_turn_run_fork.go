@@ -1144,271 +1144,295 @@ func (run *prepareTurnRun) selectState() {
 	}
 }
 
+// assembleInjectedMemory fills the memory part of the prompt.
+func (run *prepareTurnRun) assembleInjectedMemory(startedAt time.Time, assemblyTiming *backendTimingTrace) {
+	maxItems := intPtrValue(run.req.Settings.CoreObjectiveMemoryMaxItems, 5)
+	input := run.assemblyInput(run.assemblyPerspective(maxItems))
+	assemblyTiming.addElapsed("source_preparation", startedAt)
+	stageStarted := time.Now()
+	run.injectionAssembly = buildPrepareTurnInjectionAssemblyWithBudget(input)
+	assemblyTiming.addElapsed("initial_candidates", stageStarted)
+	// The detailed collector covers initial candidates only. Subsequent
+	// preprocessing/final delivery retain their separate existing clocks.
+	if run.injectionAssembly.preparation != nil {
+		run.injectionAssembly.preparation.metrics = nil
+	}
+	if run.multiConfigErr != nil {
+		run.injectionAssembly.MemoryDeliveryPlan["preprocessing_config_error"] = run.multiConfigErr.Error()
+	} else if run.multiConfig.Enabled || run.multiConfig.Jev.Enabled {
+		run.preprocessAssembledMemory(input, maxItems, assemblyTiming)
+	}
+}
+
+// assemblyPerspective is what the scene knows, and which memories fit it best.
+func (run *prepareTurnRun) assemblyPerspective(maxItems int) *prepareTurnAssemblyPerspective {
+	characterSeeds, _ := run.characterPerspectivePacket["_character_perspective_fact_seeds"].([]prepareTurnPriorityFactSeed)
+	characterProtectedUnits, _ := run.characterPerspectivePacket["_character_perspective_protected_units"].(map[string]store.PreciseMemoryUnit)
+	return &prepareTurnAssemblyPerspective{
+		Public: run.perspectiveContext, NarrativeValues: run.narrativeCurrentValues, ActiveStates: run.activeStates,
+		ReversibleValues: run.reversibleCurrentValues, StoryClock: run.currentStoryClock19,
+		BodyTracking:  &prepareTurnBodyTrackingContext{SessionID: run.sid, Config: run.bodyConfig, Values: run.bodyTrackingCurrentValues},
+		CharacterText: run.characterPerspectiveCandidateText, CharacterSeeds: characterSeeds,
+		CharacterProtectedUnits: characterProtectedUnits,
+		CharacterCount:          intFromAny(run.characterPerspectivePacket["candidate_count"], 0),
+		InteractionPublicText:   run.activeInteractionPublicCandidateText, InteractionGuardedText: run.activeInteractionGuardedCandidateText,
+		InteractionCount: intFromAny(run.activeInteractionPacket["candidate_count"], 0),
+		InteractionItems: outputFidelityLineageSlice(run.activeInteractionPacket["items"]),
+		CharacterMemory:  run.characterMemoryReadContext, EntityAliases: run.entityIdentityAliases,
+		Selection: prepareTurnMemorySelectionContext{
+			MaxItems: maxItems, CoreObjectiveLimit: run.req.Settings.CoreObjectiveMemoryMaxItems,
+			Query: run.priorityMemoryQuery, QuerySource: run.priorityMemoryQuerySource, QuerySet: run.priorityMemoryQuerySet,
+			CurrentTurn: maxInt(run.turnIndex, run.currentTurnFence), SemanticFacts: run.prioritySemanticFacts, PreciseVectorTrace: run.prioritySemanticTrace,
+		},
+	}
+}
+
+// assemblyInput gathers everything the memory of the turn is chosen from.
+func (run *prepareTurnRun) assemblyInput(perspective *prepareTurnAssemblyPerspective) prepareTurnAssemblyInput {
+	input := prepareTurnAssemblyInput{
+		Memories:                   run.memories,
+		Triples:                    run.kgTriples,
+		Evidence:                   run.evidence,
+		ChatLogs:                   run.chatLogs,
+		Storylines:                 run.selectedStorylines,
+		WorldRules:                 run.worldRules,
+		CharacterStates:            run.charStates,
+		PendingThreads:             run.pendingThreads,
+		CanonicalLayers:            run.canonicalLayers,
+		EpisodeSummaries:           run.episodeSums,
+		ResumePack:                 run.resumePack,
+		PersonaEntries:             run.personaEntries,
+		CharacterPrivateMemories:   run.characterPrivateMemories,
+		TopK:                       run.memoryTopK,
+		MaxChars:                   run.memoryInjectionBudget,
+		UserInput:                  run.rawUserInput,
+		Profile:                    run.profile,
+		Documents:                  run.retrievalDocuments,
+		VectorTrace:                run.vectorShadow,
+		LanguageContext:            run.languageContext,
+		BudgetMode:                 stringPtrValue(run.req.Settings.MemoryDeliveryBudgetMode, "auto"),
+		Budgets:                    run.req.Settings.MemoryDeliveryBudgets,
+		ProtectedSecretBudgetChars: intPtrValue(run.req.Settings.ProtectedSecretBudgetChars, 0),
+		Perspective:                perspective,
+		RawTurnsInRequestFrom:      prepareTurnRawTurnsInRequestFrom(run.chatLogs, run.req.Messages),
+		ResolvedThreads:            run.s.prepareTurnResolvedThreads(run.r.Context(), run.sid, run.currentTurnFence),
+		OverflowMinRelevance:       run.s.runtimeConfigSnapshot().MemoryOverflowMinRelevance,
+	}
+	input.Measurement = run.measurement
+	input.LeanItems = queryEmbeddingCacheAllowed(run.r.Context())
+	input.SingleSelection = run.multiConfigErr != nil || !run.multiConfig.Enabled && !run.multiConfig.Jev.Enabled
+	if run.reads.recall != nil {
+		input.RecallMemories, _, _ = run.reads.recall.wait()
+	}
+	input.Common = prepareTurnCommonAssemblySources(input)
+	return input
+}
+
+// searchForPreprocessing answers a question the preprocessing asks while it
+// chooses: the candidates of one more search. Retrieval overlaps; assembling
+// the candidates shares the request's own input, so that is one at a time.
+func (run *prepareTurnRun) searchForPreprocessing(assembling *sync.Mutex, perspective *prepareTurnAssemblyPerspective, question string) ([]prepareTurnPriorityMemoryCandidate, []prepareTurnPriorityTurnSummaryCandidate, map[string]any) {
+	searchReq := run.req
+	searchReq.RawUserInput, searchReq.ContinuityQuery, searchReq.Messages = &question, &question, nil
+	searchReq.ClientMeta = map[string]any{}
+	for key, value := range run.req.ClientMeta {
+		if key != "chroma_query_vector" {
+			searchReq.ClientMeta[key] = value
+		}
+	}
+	searchRecall := run.s.prepareTurnVectorShadowWithPreciseCandidateLimits(run.r.Context(), searchReq, run.memoryTopK, run.priorityPreciseCandidateLimits, run.historyScope)
+	shadow := searchRecall.Trace
+	shadow["candidate_policy"] = "memory_budget_comparison_windows.v1"
+	shadow["candidate_budget_chars"] = run.maxInjectionChars
+	// Hydration reads only this search's hits and the request's
+	// preloaded units, so it runs before waiting for the assembly.
+	hydrationStarted := time.Now()
+	reader, hydrate := run.s.Store.(store.GeneralVectorPreciseMemoryReader)
+	var additional []prepareTurnPrioritySemanticFact
+	var hydration map[string]any
+	if hydrate {
+		additional, hydration = prepareTurnHydratePreciseMemoryVectorFacts(run.r.Context(), reader, searchRecall, run.historyScope, run.priorityPreciseUnits)
+		for i := range additional {
+			additional[i].SupplementalQueryMatched = true
+		}
+	}
+	hydrationMS := durationMilliseconds(time.Since(hydrationStarted))
+	assemblyWaitStarted := time.Now()
+	assembling.Lock()
+	defer assembling.Unlock()
+	assemblyWaitMS := durationMilliseconds(time.Since(assemblyWaitStarted))
+	searchPerspective := *perspective
+	searchPerspective.Selection.QuerySet = append(append([]string{}, run.priorityMemoryQuerySet...), question)
+	trace := prepareTurnPreprocessingSearchTrace(shadow)
+	breakdown := trace["breakdown_ms"].(map[string]float64)
+	breakdown["assembly_wait"] = assemblyWaitMS
+	if hydrate {
+		searchPerspective.Selection.SemanticFacts = append(append([]prepareTurnPrioritySemanticFact{}, run.prioritySemanticFacts...), additional...)
+		trace["precise_hydration"] = hydration["status"]
+	}
+	breakdown["hydration"] = hydrationMS
+	assemblyStarted := time.Now()
+	projected := run.injectionAssembly.supplementProjection(shadow, searchPerspective.Selection)
+	// The projection is this search's own copy and is dropped here,
+	// so its pool is handed on without copying it again.
+	found, sums := projected.priorityCandidates, projected.priorityTurnSummaries
+	breakdown["assembly"] = durationMilliseconds(time.Since(assemblyStarted))
+	trace["candidate_count"] = len(found)
+	return found, sums, trace
+}
+
+// preprocessAssembledMemory lets the preprocessing choose among the candidates
+// and renews the delivery plan with what it chose.
+func (run *prepareTurnRun) preprocessAssembledMemory(input prepareTurnAssemblyInput, maxItems int, assemblyTiming *backendTimingTrace) {
+	stageStarted := time.Now()
+	budgetMode := stringPtrValue(run.req.Settings.MemoryDeliveryBudgetMode, "auto")
+	facts, summaries := multiAgentCandidatePool(&run.injectionAssembly)
+	laneCaps, _ := prepareTurnPriorityDeliveryCaps(run.memoryInjectionBudget, budgetMode, run.req.Settings.MemoryDeliveryBudgets)
+	var assembling sync.Mutex
+	search := func(question string) ([]prepareTurnPriorityMemoryCandidate, []prepareTurnPriorityTurnSummaryCandidate, map[string]any) {
+		return run.searchForPreprocessing(&assembling, input.Perspective, question)
+	}
+	assemblyTiming.addElapsed("preprocessing_setup", stageStarted)
+	preprocessingStarted := time.Now()
+	scene := map[string]any{
+		"perspective": run.injectionAssembly.PerspectiveContext, "protected_memory_guidance": run.injectionAssembly.ProtectedMemoryText,
+		"lorebook_candidates": prepareTurnLorebookPreprocessingCandidates(run.lorebookReference), "lorebook_budget_chars": run.lorebookReferenceMaxChars,
+		"recent_conversation_reading": multiAgentRecentReading(run.priorityMemoryRequest, run.chatLogs, input.Common.GeneralMemories),
+		"story_time_note":             storyTimePromptNote(input.Perspective.StoryClock),
+		"go_baseline_plan":            run.injectionAssembly.MemoryDeliveryPlan,
+		"lexical_text":                prepareTurnPreparationLexicalText(run.injectionAssembly.preparation),
+	}
+	ctx := context.WithValue(run.r.Context(), multiAgentHUDRequestKey{}, run.workflowRequestID)
+	selection := run.s.runMultiAgent(ctx, run.multiConfig, run.priorityMemoryRequest, facts, summaries,
+		run.memoryInjectionBudget, maxItems, laneCaps, search, scene)
+	if len(selection.Searches) > 0 {
+		run.timing.addMilliseconds("preprocessing_search", selection.SearchDurationMS)
+	}
+	assemblyTiming.addElapsed("preprocessing_wall", preprocessingStarted)
+	stageStarted = time.Now()
+	run.lorebookReference.preprocessingRefs = selection.LorebookRefs
+	run.lorebookReference.preprocessingRanked = selection.usesJev("world_state")
+	selection.CandidateSources = map[string]any{
+		"pending_threads_materialized": len(run.pendingThreads), "pending_threads_read_failed": run.pendingThreadReadErr != nil,
+		"storylines_materialized": len(run.storylines), "storylines_selected_for_assembly": len(run.selectedStorylines),
+		"pending_thread_irrelevant_dropped": run.injectionAssembly.Counts["pending_thread_irrelevant_dropped"],
+		"pending_thread_suppressed_dropped": run.injectionAssembly.Counts["pending_thread_suppressed_dropped"],
+		"storyline_irrelevant_dropped":      run.injectionAssembly.Counts["storyline_irrelevant_dropped"],
+	}
+	selection.captureBaseline(run.injectionAssembly.MemoryDeliveryPlan)
+	run.injectionAssembly.Preprocessing = selection
+	run.injectionAssembly.MemoryDeliveryPlan = finalizePrepareTurnPriorityMemoryDeliveryPlan(&run.injectionAssembly, run.memoryInjectionBudget, maxItems, budgetMode, run.req.Settings.MemoryDeliveryBudgets, input.Perspective.Selection)
+	run.injectionAssembly.MemoryDeliveryLineage = finalizePrepareTurnMemoryDeliveryLineage(run.injectionAssembly.MemoryDeliveryLineage, run.injectionAssembly.MemoryDeliveryPlan)
+	run.injectionAssembly.CharacterMemorySupport = finalizePrepareTurnCharacterMemorySupport(run.injectionAssembly.CharacterMemorySupport, run.injectionAssembly.MemoryDeliveryPlan)
+	assemblyTiming.addElapsed("final_memory_delivery", stageStarted)
+}
+
+// skippedRetrievalMethods is reported when nothing was assembled, with why.
+func (run *prepareTurnRun) skippedRetrievalMethods() map[string]any {
+	inactiveStatus := "skipped"
+	inactiveReason := "assembly_not_run"
+	switch {
+	case run.degraded:
+		inactiveStatus = "unavailable"
+		inactiveReason = "store_unavailable"
+	case !run.injectionEnabled:
+		inactiveReason = "injection_disabled"
+	case run.memoryInjectionBudget <= 0:
+		inactiveReason = "injection_budget_empty"
+	}
+	return map[string]any{
+		"exact_phrase": map[string]any{"status": inactiveStatus, "reason_code": inactiveReason, "candidate_count": 0, "selected_count": 0},
+		"lexical":      map[string]any{"status": inactiveStatus, "reason_code": inactiveReason, "candidate_count": 0, "selected_count": 0},
+		"vector":       prepareTurnVectorRetrievalMethodStatus(run.vectorShadow, 0),
+		"relationship": map[string]any{
+			"status": inactiveStatus, "reason_code": inactiveReason,
+			"source_row_count": len(run.kgTriples) + len(run.charStates) + len(run.canonicalLayers), "selected_count": 0,
+		},
+		"unresolved_thread": map[string]any{
+			"status": inactiveStatus, "reason_code": inactiveReason,
+			"candidate_count": len(run.pendingThreads), "selected_count": 0,
+		},
+	}
+}
+
+// markUnreadSource notes on a retrieval method that its source was not read.
+func markUnreadSource(methods map[string]any, name string, err error) {
+	status := mapFromAny(methods[name])
+	switch {
+	case err == nil:
+	case errors.Is(err, store.ErrNotEnabled):
+		status["status"], status["reason_code"] = "unavailable", "not_enabled"
+	default:
+		status["status"], status["reason_code"] = "failed", "source_read_failed"
+	}
+	methods[name] = status
+}
+
+// reportRetrievalMethods says how each way of finding memories went.
+func (run *prepareTurnRun) reportRetrievalMethods() {
+	methods := mapFromAny(run.injectionAssembly.Counts["retrieval_methods"])
+	if len(methods) == 0 {
+		methods = run.skippedRetrievalMethods()
+	}
+	if run.injectionAssembly.Counts == nil {
+		run.injectionAssembly.Counts = map[string]any{}
+	}
+	markUnreadSource(methods, "exact_phrase", run.memoryReadErr)
+	markUnreadSource(methods, "lexical", run.memoryReadErr)
+	markUnreadSource(methods, "unresolved_thread", run.pendingThreadReadErr)
+	relationshipStatus := mapFromAny(methods["relationship"])
+	failedSources := []string{}
+	unavailableSources := []string{}
+	for _, source := range []struct {
+		name string
+		err  error
+	}{
+		{name: "kg", err: run.kgReadErr},
+		{name: "character_state", err: run.characterStateReadErr},
+		{name: "canonical_state", err: run.canonicalStateReadErr},
+	} {
+		if source.err == nil {
+			continue
+		}
+		if errors.Is(source.err, store.ErrNotEnabled) {
+			unavailableSources = append(unavailableSources, source.name)
+			continue
+		}
+		failedSources = append(failedSources, source.name)
+	}
+	if len(failedSources) > 0 || len(unavailableSources) > 0 {
+		if intFromAny(relationshipStatus["selected_count"], 0) > 0 || intFromAny(relationshipStatus["source_row_count"], 0) > 0 {
+			relationshipStatus["status"] = "partial"
+		} else if len(failedSources) > 0 {
+			relationshipStatus["status"] = "failed"
+		} else {
+			relationshipStatus["status"] = "unavailable"
+		}
+		if len(failedSources) > 0 {
+			relationshipStatus["reason_code"] = "source_read_failed"
+			relationshipStatus["failed_sources"] = failedSources
+		}
+		if len(unavailableSources) > 0 {
+			relationshipStatus["unavailable_sources"] = unavailableSources
+		}
+	}
+	methods["relationship"] = relationshipStatus
+	run.injectionAssembly.Counts["retrieval_methods"] = methods
+}
+
 // assembleMemory writes the memory text within its budget.
 func (run *prepareTurnRun) assembleMemory() {
 	run.injectionAssembly = prepareTurnInjectionAssembly{}
 	run.retrievalDocuments = func() []map[string]any { return []map[string]any{} }
 	injectionStartedAt := time.Now()
 	assemblyTiming := newBackendTimingTrace("prepare_turn.memory_assembly_timing.v1")
-	assemblyStageStarted := time.Now()
 	if !run.degraded {
 		run.retrievalDocuments = startPrepareTurnRetrievalDocuments(run.sid, run.memories, run.evidence, run.kgTriples, run.episodeSums, run.resumePack)
 		if run.injectionEnabled && run.memoryInjectionBudget > 0 {
-			priorityMemoryMaxItems := 5
-			if run.req.Settings.CoreObjectiveMemoryMaxItems != nil {
-				priorityMemoryMaxItems = *run.req.Settings.CoreObjectiveMemoryMaxItems
-			}
-			characterSeeds, _ := run.characterPerspectivePacket["_character_perspective_fact_seeds"].([]prepareTurnPriorityFactSeed)
-			characterProtectedUnits, _ := run.characterPerspectivePacket["_character_perspective_protected_units"].(map[string]store.PreciseMemoryUnit)
-			assemblyPerspectiveContext := &prepareTurnAssemblyPerspective{
-				Public: run.perspectiveContext, NarrativeValues: run.narrativeCurrentValues, ActiveStates: run.activeStates,
-				ReversibleValues: run.reversibleCurrentValues, StoryClock: run.currentStoryClock19,
-				BodyTracking:  &prepareTurnBodyTrackingContext{SessionID: run.sid, Config: run.bodyConfig, Values: run.bodyTrackingCurrentValues},
-				CharacterText: run.characterPerspectiveCandidateText, CharacterSeeds: characterSeeds,
-				CharacterProtectedUnits: characterProtectedUnits,
-				CharacterCount:          intFromAny(run.characterPerspectivePacket["candidate_count"], 0),
-				InteractionPublicText:   run.activeInteractionPublicCandidateText, InteractionGuardedText: run.activeInteractionGuardedCandidateText,
-				InteractionCount: intFromAny(run.activeInteractionPacket["candidate_count"], 0),
-				InteractionItems: outputFidelityLineageSlice(run.activeInteractionPacket["items"]),
-				CharacterMemory:  run.characterMemoryReadContext, EntityAliases: run.entityIdentityAliases,
-				Selection: prepareTurnMemorySelectionContext{
-					MaxItems: priorityMemoryMaxItems, CoreObjectiveLimit: run.req.Settings.CoreObjectiveMemoryMaxItems,
-					Query: run.priorityMemoryQuery, QuerySource: run.priorityMemoryQuerySource, QuerySet: run.priorityMemoryQuerySet,
-					CurrentTurn: maxInt(run.turnIndex, run.currentTurnFence), SemanticFacts: run.prioritySemanticFacts, PreciseVectorTrace: run.prioritySemanticTrace,
-				},
-			}
-			assemblyInput := prepareTurnAssemblyInput{
-				Memories:                   run.memories,
-				Triples:                    run.kgTriples,
-				Evidence:                   run.evidence,
-				ChatLogs:                   run.chatLogs,
-				Storylines:                 run.selectedStorylines,
-				WorldRules:                 run.worldRules,
-				CharacterStates:            run.charStates,
-				PendingThreads:             run.pendingThreads,
-				CanonicalLayers:            run.canonicalLayers,
-				EpisodeSummaries:           run.episodeSums,
-				ResumePack:                 run.resumePack,
-				PersonaEntries:             run.personaEntries,
-				CharacterPrivateMemories:   run.characterPrivateMemories,
-				TopK:                       run.memoryTopK,
-				MaxChars:                   run.memoryInjectionBudget,
-				UserInput:                  run.rawUserInput,
-				Profile:                    run.profile,
-				Documents:                  run.retrievalDocuments,
-				VectorTrace:                run.vectorShadow,
-				LanguageContext:            run.languageContext,
-				BudgetMode:                 stringPtrValue(run.req.Settings.MemoryDeliveryBudgetMode, "auto"),
-				Budgets:                    run.req.Settings.MemoryDeliveryBudgets,
-				ProtectedSecretBudgetChars: intPtrValue(run.req.Settings.ProtectedSecretBudgetChars, 0),
-				Perspective:                assemblyPerspectiveContext,
-				RawTurnsInRequestFrom:      prepareTurnRawTurnsInRequestFrom(run.chatLogs, run.req.Messages),
-				ResolvedThreads:            run.s.prepareTurnResolvedThreads(run.r.Context(), run.sid, run.currentTurnFence),
-				OverflowMinRelevance:       run.s.runtimeConfigSnapshot().MemoryOverflowMinRelevance,
-			}
-			assemblyInput.Measurement = run.measurement
-			assemblyInput.LeanItems = queryEmbeddingCacheAllowed(run.r.Context())
-			assemblyInput.SingleSelection = run.multiConfigErr != nil || !run.multiConfig.Enabled && !run.multiConfig.Jev.Enabled
-			if run.reads.recall != nil {
-				assemblyInput.RecallMemories, _, _ = run.reads.recall.wait()
-			}
-			assemblyInput.Common = prepareTurnCommonAssemblySources(assemblyInput)
-			assemblyTiming.addElapsed("source_preparation", assemblyStageStarted)
-			assemblyStageStarted = time.Now()
-			run.injectionAssembly = buildPrepareTurnInjectionAssemblyWithBudget(assemblyInput)
-			assemblyTiming.addElapsed("initial_candidates", assemblyStageStarted)
-			// The detailed collector covers initial candidates only. Subsequent
-			// preprocessing/final delivery retain their separate existing clocks.
-			if run.injectionAssembly.preparation != nil {
-				run.injectionAssembly.preparation.metrics = nil
-			}
-			assemblyStageStarted = time.Now()
-			if run.multiConfigErr != nil {
-				run.injectionAssembly.MemoryDeliveryPlan["preprocessing_config_error"] = run.multiConfigErr.Error()
-			} else if run.multiConfig.Enabled || run.multiConfig.Jev.Enabled {
-				facts, summaries := multiAgentCandidatePool(&run.injectionAssembly)
-				laneCaps, _ := prepareTurnPriorityDeliveryCaps(run.memoryInjectionBudget, stringPtrValue(run.req.Settings.MemoryDeliveryBudgetMode, "auto"), run.req.Settings.MemoryDeliveryBudgets)
-				// Retrieval overlaps; candidate assembly retains its existing shared-input
-				// ownership inside this request, without a service-wide lock.
-				var searchAssemblyMu sync.Mutex
-				assemblyTiming.addElapsed("preprocessing_setup", assemblyStageStarted)
-				preprocessingStarted := time.Now()
-				selection := run.s.runMultiAgent(context.WithValue(run.r.Context(), multiAgentHUDRequestKey{}, run.workflowRequestID), run.multiConfig, run.priorityMemoryRequest, facts, summaries, run.memoryInjectionBudget, priorityMemoryMaxItems, laneCaps, func(question string) ([]prepareTurnPriorityMemoryCandidate, []prepareTurnPriorityTurnSummaryCandidate, map[string]any) {
-					searchReq := run.req
-					searchReq.RawUserInput, searchReq.ContinuityQuery, searchReq.Messages = &question, &question, nil
-					searchReq.ClientMeta = map[string]any{}
-					for key, value := range run.req.ClientMeta {
-						if key != "chroma_query_vector" {
-							searchReq.ClientMeta[key] = value
-						}
-					}
-					searchRecall := run.s.prepareTurnVectorShadowWithPreciseCandidateLimits(run.r.Context(), searchReq, run.memoryTopK, run.priorityPreciseCandidateLimits, run.historyScope)
-					shadow := searchRecall.Trace
-					shadow["candidate_policy"] = "memory_budget_comparison_windows.v1"
-					shadow["candidate_budget_chars"] = run.maxInjectionChars
-					// Hydration reads only this search's hits and the request's
-					// preloaded units, so it runs before waiting for the assembly.
-					hydrationStarted := time.Now()
-					reader, hydrate := run.s.Store.(store.GeneralVectorPreciseMemoryReader)
-					var additional []prepareTurnPrioritySemanticFact
-					var hydration map[string]any
-					if hydrate {
-						additional, hydration = prepareTurnHydratePreciseMemoryVectorFacts(run.r.Context(), reader, searchRecall, run.historyScope, run.priorityPreciseUnits)
-						for i := range additional {
-							additional[i].SupplementalQueryMatched = true
-						}
-					}
-					hydrationMS := durationMilliseconds(time.Since(hydrationStarted))
-					assemblyWaitStarted := time.Now()
-					searchAssemblyMu.Lock()
-					defer searchAssemblyMu.Unlock()
-					assemblyWaitMS := durationMilliseconds(time.Since(assemblyWaitStarted))
-					searchPerspective := *assemblyPerspectiveContext
-					searchPerspective.Selection.QuerySet = append(append([]string{}, run.priorityMemoryQuerySet...), question)
-					trace := prepareTurnPreprocessingSearchTrace(shadow)
-					breakdown := trace["breakdown_ms"].(map[string]float64)
-					breakdown["assembly_wait"] = assemblyWaitMS
-					if hydrate {
-						searchPerspective.Selection.SemanticFacts = append(append([]prepareTurnPrioritySemanticFact{}, run.prioritySemanticFacts...), additional...)
-						trace["precise_hydration"] = hydration["status"]
-					}
-					breakdown["hydration"] = hydrationMS
-					assemblyStarted := time.Now()
-					projected := run.injectionAssembly.supplementProjection(shadow, searchPerspective.Selection)
-					// The projection is this search's own copy and is dropped here,
-					// so its pool is handed on without copying it again.
-					found, sums := projected.priorityCandidates, projected.priorityTurnSummaries
-					breakdown["assembly"] = durationMilliseconds(time.Since(assemblyStarted))
-					trace["candidate_count"] = len(found)
-					return found, sums, trace
-				}, map[string]any{
-					"perspective": run.injectionAssembly.PerspectiveContext, "protected_memory_guidance": run.injectionAssembly.ProtectedMemoryText,
-					"lorebook_candidates": prepareTurnLorebookPreprocessingCandidates(run.lorebookReference), "lorebook_budget_chars": run.lorebookReferenceMaxChars,
-					"recent_conversation_reading": multiAgentRecentReading(run.priorityMemoryRequest, run.chatLogs, assemblyInput.Common.GeneralMemories),
-					"story_time_note":             storyTimePromptNote(assemblyInput.Perspective.StoryClock),
-					"go_baseline_plan":            run.injectionAssembly.MemoryDeliveryPlan,
-					"lexical_text":                prepareTurnPreparationLexicalText(run.injectionAssembly.preparation),
-				})
-				if len(selection.Searches) > 0 {
-					run.timing.addMilliseconds("preprocessing_search", selection.SearchDurationMS)
-				}
-				assemblyTiming.addElapsed("preprocessing_wall", preprocessingStarted)
-				assemblyStageStarted = time.Now()
-				run.lorebookReference.preprocessingRefs = selection.LorebookRefs
-				run.lorebookReference.preprocessingRanked = selection.usesJev("world_state")
-				selection.CandidateSources = map[string]any{
-					"pending_threads_materialized": len(run.pendingThreads), "pending_threads_read_failed": run.pendingThreadReadErr != nil,
-					"storylines_materialized": len(run.storylines), "storylines_selected_for_assembly": len(run.selectedStorylines),
-					"pending_thread_irrelevant_dropped": run.injectionAssembly.Counts["pending_thread_irrelevant_dropped"],
-					"pending_thread_suppressed_dropped": run.injectionAssembly.Counts["pending_thread_suppressed_dropped"],
-					"storyline_irrelevant_dropped":      run.injectionAssembly.Counts["storyline_irrelevant_dropped"],
-				}
-				selection.captureBaseline(run.injectionAssembly.MemoryDeliveryPlan)
-				run.injectionAssembly.Preprocessing = selection
-				run.injectionAssembly.MemoryDeliveryPlan = finalizePrepareTurnPriorityMemoryDeliveryPlan(&run.injectionAssembly, run.memoryInjectionBudget, priorityMemoryMaxItems, stringPtrValue(run.req.Settings.MemoryDeliveryBudgetMode, "auto"), run.req.Settings.MemoryDeliveryBudgets, assemblyPerspectiveContext.Selection)
-				run.injectionAssembly.MemoryDeliveryLineage = finalizePrepareTurnMemoryDeliveryLineage(run.injectionAssembly.MemoryDeliveryLineage, run.injectionAssembly.MemoryDeliveryPlan)
-				run.injectionAssembly.CharacterMemorySupport = finalizePrepareTurnCharacterMemorySupport(run.injectionAssembly.CharacterMemorySupport, run.injectionAssembly.MemoryDeliveryPlan)
-				assemblyTiming.addElapsed("final_memory_delivery", assemblyStageStarted)
-			}
+			run.assembleInjectedMemory(injectionStartedAt, assemblyTiming)
 		}
 	}
-	methods := mapFromAny(run.injectionAssembly.Counts["retrieval_methods"])
-	if len(methods) == 0 {
-		inactiveStatus := "skipped"
-		inactiveReason := "assembly_not_run"
-		switch {
-		case run.degraded:
-			inactiveStatus = "unavailable"
-			inactiveReason = "store_unavailable"
-		case !run.injectionEnabled:
-			inactiveReason = "injection_disabled"
-		case run.memoryInjectionBudget <= 0:
-			inactiveReason = "injection_budget_empty"
-		}
-		methods = map[string]any{
-			"exact_phrase": map[string]any{"status": inactiveStatus, "reason_code": inactiveReason, "candidate_count": 0, "selected_count": 0},
-			"lexical":      map[string]any{"status": inactiveStatus, "reason_code": inactiveReason, "candidate_count": 0, "selected_count": 0},
-			"vector":       prepareTurnVectorRetrievalMethodStatus(run.vectorShadow, 0),
-			"relationship": map[string]any{
-				"status": inactiveStatus, "reason_code": inactiveReason,
-				"source_row_count": len(run.kgTriples) + len(run.charStates) + len(run.canonicalLayers), "selected_count": 0,
-			},
-			"unresolved_thread": map[string]any{
-				"status": inactiveStatus, "reason_code": inactiveReason,
-				"candidate_count": len(run.pendingThreads), "selected_count": 0,
-			},
-		}
-		if run.injectionAssembly.Counts == nil {
-			run.injectionAssembly.Counts = map[string]any{}
-		}
-		run.injectionAssembly.Counts["retrieval_methods"] = methods
-	}
-	if len(methods) > 0 {
-		for _, methodName := range []string{"exact_phrase", "lexical"} {
-			methodStatus := mapFromAny(methods[methodName])
-			if run.memoryReadErr != nil {
-				if errors.Is(run.memoryReadErr, store.ErrNotEnabled) {
-					methodStatus["status"] = "unavailable"
-					methodStatus["reason_code"] = "not_enabled"
-				} else {
-					methodStatus["status"] = "failed"
-					methodStatus["reason_code"] = "source_read_failed"
-				}
-			}
-			methods[methodName] = methodStatus
-		}
-
-		relationshipStatus := mapFromAny(methods["relationship"])
-		failedSources := []string{}
-		unavailableSources := []string{}
-		for _, source := range []struct {
-			name string
-			err  error
-		}{
-			{name: "kg", err: run.kgReadErr},
-			{name: "character_state", err: run.characterStateReadErr},
-			{name: "canonical_state", err: run.canonicalStateReadErr},
-		} {
-			if source.err == nil {
-				continue
-			}
-			if errors.Is(source.err, store.ErrNotEnabled) {
-				unavailableSources = append(unavailableSources, source.name)
-				continue
-			}
-			failedSources = append(failedSources, source.name)
-		}
-		if len(failedSources) > 0 || len(unavailableSources) > 0 {
-			if intFromAny(relationshipStatus["selected_count"], 0) > 0 || intFromAny(relationshipStatus["source_row_count"], 0) > 0 {
-				relationshipStatus["status"] = "partial"
-			} else if len(failedSources) > 0 {
-				relationshipStatus["status"] = "failed"
-			} else {
-				relationshipStatus["status"] = "unavailable"
-			}
-			if len(failedSources) > 0 {
-				relationshipStatus["reason_code"] = "source_read_failed"
-				relationshipStatus["failed_sources"] = failedSources
-			}
-			if len(unavailableSources) > 0 {
-				relationshipStatus["unavailable_sources"] = unavailableSources
-			}
-		}
-		methods["relationship"] = relationshipStatus
-
-		unresolvedThreadStatus := mapFromAny(methods["unresolved_thread"])
-		if run.pendingThreadReadErr != nil {
-			if errors.Is(run.pendingThreadReadErr, store.ErrNotEnabled) {
-				unresolvedThreadStatus["status"] = "unavailable"
-				unresolvedThreadStatus["reason_code"] = "not_enabled"
-			} else {
-				unresolvedThreadStatus["status"] = "failed"
-				unresolvedThreadStatus["reason_code"] = "source_read_failed"
-			}
-		}
-		methods["unresolved_thread"] = unresolvedThreadStatus
-		run.injectionAssembly.Counts["retrieval_methods"] = methods
-	}
+	run.reportRetrievalMethods()
 	run.memoryDeliveryText = extractionStringFromAny(run.injectionAssembly.MemoryDeliveryPlan["final_text"])
 	run.activeInteractionPacket, run.activeInteractionPublicText, run.activeInteractionGuardedText = finalizePrepareTurnActiveInteractionProjection(
 		run.activeInteractionPacket,
