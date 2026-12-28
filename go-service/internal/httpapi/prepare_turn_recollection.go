@@ -784,6 +784,7 @@ func filterPrepareTurnEntityRecollectionsWithAliases(rawUserInput string, memori
 	droppedOwners := []string{}
 	dropped := []map[string]any{}
 	protectedPrivateGuardIndex := prepareTurnProtectedPrivateGuardIndex(memories)
+	privateContext := newPrepareTurnPrivateMemoryContext(ctx)
 	for _, item := range *characterPrivateMemories {
 		ownerKey := prepareTurnMemoryOwnerIdentity(item.OwnerEntityKey, item.OwnerEntityName)
 		ownerRole := strings.ToLower(strings.TrimSpace(item.OwnerEntityRole))
@@ -818,7 +819,7 @@ func filterPrepareTurnEntityRecollectionsWithAliases(rawUserInput string, memori
 			})
 			continue
 		}
-		if ok, reason := prepareTurnCharacterPrivateMemoryRelevant(item, ctx, ownerAliases); ok {
+		if ok, reason := prepareTurnCharacterPrivateMemoryRelevant(item, privateContext, ownerAliases); ok {
 			eligiblePrivate = append(eligiblePrivate, item)
 			continue
 		} else {
@@ -1085,7 +1086,7 @@ func prepareTurnSceneStateWithoutUnresolvedThreads(content string) string {
 	return compactPrepareTurnLine(prepareTurnSurfaceText(payload), 0)
 }
 
-func prepareTurnCharacterPrivateMemoryRelevant(item store.ProtagonistEntityMemory, ctx prepareTurnRecollectionContext, aliasMaps ...map[string][]string) (bool, string) {
+func prepareTurnCharacterPrivateMemoryRelevant(item store.ProtagonistEntityMemory, ctx *prepareTurnPrivateMemoryContext, aliasMaps ...map[string][]string) (bool, string) {
 	ownerTokens := prepareTurnOwnerTokens(item.OwnerEntityKey, item.OwnerEntityName)
 	if len(ownerTokens) == 0 {
 		return false, "missing_owner_entity"
@@ -1114,58 +1115,10 @@ func prepareTurnCharacterPrivateMemoryRelevant(item store.ProtagonistEntityMemor
 	default:
 		return false, "owner_not_in_current_input_or_observed_scene"
 	}
-	if !prepareTurnCharacterPrivateMemoryContentRelevant(item, ctx, append(ownerTokens, aliases...)) {
+	if !ctx.ownerQuery(append(ownerTokens, aliases...)).matches(item) {
 		return false, "subjective_memory_irrelevant_to_current_request"
 	}
 	return true, ownerReason + "_and_memory_overlap"
-}
-
-func prepareTurnCharacterPrivateMemoryContentRelevant(item store.ProtagonistEntityMemory, ctx prepareTurnRecollectionContext, ownerTokens []string) bool {
-	ownerTerms := map[string]bool{}
-	for _, token := range ownerTokens {
-		for _, term := range prepareTurnRecallTerms(token) {
-			ownerTerms[term] = true
-		}
-	}
-	isOwnerTerm := func(term string) bool {
-		if ownerTerms[term] {
-			return true
-		}
-		termRunes := []rune(term)
-		if !prepareTurnContainsNonASCII(termRunes) {
-			return false
-		}
-		for ownerTerm := range ownerTerms {
-			ownerRunes := []rune(ownerTerm)
-			if len(ownerRunes) >= 2 && prepareTurnContainsNonASCII(ownerRunes) && strings.HasPrefix(term, ownerTerm) {
-				return true
-			}
-		}
-		return false
-	}
-	queryTerms := []string{}
-	for _, term := range prepareTurnRecallTerms(ctx.relevanceText()) {
-		if !isOwnerTerm(term) {
-			queryTerms = append(queryTerms, term)
-		}
-	}
-	memoryTerms := []string{}
-	for _, term := range prepareTurnRecallTerms(strings.Join(nonEmptyStrings([]string{
-		item.MemoryText,
-		item.EvidenceExcerpt,
-		item.TagsJSON,
-	}), "\n")) {
-		if !isOwnerTerm(term) {
-			memoryTerms = append(memoryTerms, term)
-		}
-	}
-	if len(queryTerms) == 0 || len(memoryTerms) == 0 {
-		return false
-	}
-	queryText := strings.Join(queryTerms, "\n")
-	memoryText := strings.Join(memoryTerms, "\n")
-	return prepareTurnDistinctiveRecallOverlapCount(prepareTurnDistinctiveRecallTerms(queryText), memoryText) > 0 ||
-		prepareTurnPersonaInflectionOverlapCount(queryText, memoryText) > 0
 }
 
 func prepareTurnOwnerTokens(ownerKey, ownerName string) []string {

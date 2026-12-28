@@ -929,19 +929,31 @@ type narrativeCurrentStateView struct {
 }
 
 func narrativeCurrentStateViews(values []store.StatusCurrentValue) []narrativeCurrentStateView {
-	out := []narrativeCurrentStateView{}
-	turns := []int{}
-	for _, value := range values {
+	type reading struct {
+		view narrativeCurrentStateView
+		turn int
+		ok   bool
+	}
+	readings := make([]reading, len(values))
+	prepareTurnParallelFor(len(values), func(i int) {
+		value := values[i]
 		if value.StatusKey != narrativeStateStatusKey || value.WriteState != "current" {
-			continue
+			return
 		}
 		payload, _ := readMemoryRelationDocument("value_json", value.ValueJSON).Value.(map[string]any)
 		view := narrativeCurrentStateView{Value: value, Payload: payload, Subject: strings.TrimSpace(extractionStringFromAny(payload["subject"])), Slot: strings.TrimSpace(extractionStringFromAny(payload["state_slot"])), Current: strings.TrimSpace(extractionStringFromAny(payload["value"])), Previous: strings.TrimSpace(extractionStringFromAny(payload["previous_value"])), Scope: normalizeNarrativeClaimScope(extractionStringFromAny(payload["claim_scope"])), Perspective: strings.TrimSpace(extractionStringFromAny(payload["perspective_owner"]))}
 		if (view.Subject == "" && normalizeNarrativeLifecycleKey(stringFromMap(payload, "lifecycle_key")) == "") || view.Slot == "" || view.Current == "" {
-			continue
+			return
 		}
-		out = append(out, view)
-		turns = append(turns, store.StatusCurrentObservationTurn(value))
+		readings[i] = reading{view, store.StatusCurrentObservationTurn(value), true}
+	})
+	out := []narrativeCurrentStateView{}
+	turns := []int{}
+	for _, item := range readings {
+		if item.ok {
+			out = append(out, item.view)
+			turns = append(turns, item.turn)
+		}
 	}
 	// Read each row's observation turn once (it parses evidence JSON), then
 	// apply the same stable newest-first order.

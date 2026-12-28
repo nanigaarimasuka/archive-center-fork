@@ -366,49 +366,51 @@ func nilIfNegative(value int) any {
 }
 
 func vectorDocumentSearchPreview(docs []vector.VectorDocument) []map[string]any {
-	out := make([]map[string]any, 0, len(docs))
-	for _, doc := range docs {
-		item := map[string]any{
-			"id":              doc.ID,
-			"tier":            doc.Tier,
-			"chat_session_id": doc.ChatSessionID,
-			"source_table":    doc.SourceTable,
-			"source_row_id":   doc.SourceRowID,
-			"schema_version":  doc.SchemaVersion,
-			"preview":         truncateTextForShadow(doc.DocumentText, 240),
-		}
-		if doc.SimilarityAvailable {
-			item["similarity"] = doc.Similarity
-			item["distance"] = doc.Distance
-			item["similarity_source"] = doc.SimilaritySource
-		}
-		if queries := sliceFromAny(doc.Metadata["recall_queries"]); len(queries) > 0 {
-			item["recall_queries"] = append([]any{}, queries...)
-		}
-		if strings.TrimSpace(doc.SearchTextPolicy) != "" {
-			item["search_text_policy"] = strings.TrimSpace(doc.SearchTextPolicy)
-		}
-		if strings.TrimSpace(doc.RawLanguage) != "" {
-			item["raw_language"] = strings.TrimSpace(doc.RawLanguage)
-		}
-		if strings.TrimSpace(doc.SummaryLanguage) != "" {
-			item["summary_language"] = strings.TrimSpace(doc.SummaryLanguage)
-		}
-		if strings.TrimSpace(doc.SessionOutputLanguage) != "" {
-			item["session_output_language"] = strings.TrimSpace(doc.SessionOutputLanguage)
-		}
-		if doc.AliasCount > 0 {
-			item["alias_count"] = doc.AliasCount
-		}
-		if doc.MigrationID > 0 {
-			item["migration_id"] = doc.MigrationID
-		}
-		if strings.TrimSpace(doc.MigratedFromSessionID) != "" {
-			item["migrated_from_session_id"] = doc.MigratedFromSessionID
-		}
-		out = append(out, item)
-	}
+	out := make([]map[string]any, len(docs))
+	prepareTurnParallelFor(len(docs), func(i int) { out[i] = vectorDocumentPreview(&docs[i]) })
 	return out
+}
+
+func vectorDocumentPreview(doc *vector.VectorDocument) map[string]any {
+	item := map[string]any{
+		"id":              doc.ID,
+		"tier":            doc.Tier,
+		"chat_session_id": doc.ChatSessionID,
+		"source_table":    doc.SourceTable,
+		"source_row_id":   doc.SourceRowID,
+		"schema_version":  doc.SchemaVersion,
+		"preview":         truncateTextForShadow(doc.DocumentText, 240),
+	}
+	if doc.SimilarityAvailable {
+		item["similarity"] = doc.Similarity
+		item["distance"] = doc.Distance
+		item["similarity_source"] = doc.SimilaritySource
+	}
+	if queries := sliceFromAny(doc.Metadata["recall_queries"]); len(queries) > 0 {
+		item["recall_queries"] = append([]any{}, queries...)
+	}
+	if strings.TrimSpace(doc.SearchTextPolicy) != "" {
+		item["search_text_policy"] = strings.TrimSpace(doc.SearchTextPolicy)
+	}
+	if strings.TrimSpace(doc.RawLanguage) != "" {
+		item["raw_language"] = strings.TrimSpace(doc.RawLanguage)
+	}
+	if strings.TrimSpace(doc.SummaryLanguage) != "" {
+		item["summary_language"] = strings.TrimSpace(doc.SummaryLanguage)
+	}
+	if strings.TrimSpace(doc.SessionOutputLanguage) != "" {
+		item["session_output_language"] = strings.TrimSpace(doc.SessionOutputLanguage)
+	}
+	if doc.AliasCount > 0 {
+		item["alias_count"] = doc.AliasCount
+	}
+	if doc.MigrationID > 0 {
+		item["migration_id"] = doc.MigrationID
+	}
+	if strings.TrimSpace(doc.MigratedFromSessionID) != "" {
+		item["migrated_from_session_id"] = doc.MigratedFromSessionID
+	}
+	return item
 }
 
 func hasStructuredFeedback(msgs []map[string]any) bool {

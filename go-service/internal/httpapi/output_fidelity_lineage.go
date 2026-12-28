@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -297,10 +298,10 @@ func buildMemoryInjectionBaseline41(
 	}
 
 	candidates := make([]memoryInjectionBaselineCandidate, 0)
+	texts := []string{}
 	appendCandidate := func(surface, ref, text string) {
-		if fingerprint := memoryInjectionBaselineFingerprint(text); fingerprint != "" {
-			candidates = append(candidates, memoryInjectionBaselineCandidate{Surface: surface, SourceRef: ref, Fingerprint: fingerprint})
-		}
+		candidates = append(candidates, memoryInjectionBaselineCandidate{Surface: surface, SourceRef: ref})
+		texts = append(texts, text)
 	}
 	for _, item := range memories {
 		appendCandidate("memory", prepareTurnMemoryLineageSourceRef(sessionID, item.ID), prepareTurnMemorySummary(item))
@@ -339,6 +340,11 @@ func buildMemoryInjectionBaseline41(
 	for _, item := range episodeSums {
 		appendCandidate("hierarchy_summary", fmt.Sprintf("episode_summary:%s:%d", sessionID, item.ID), item.SummaryText)
 	}
+
+	prepareTurnParallelFor(len(candidates), func(i int) {
+		candidates[i].Fingerprint = memoryInjectionBaselineFingerprint(texts[i])
+	})
+	candidates = slices.DeleteFunc(candidates, func(candidate memoryInjectionBaselineCandidate) bool { return candidate.Fingerprint == "" })
 
 	byFingerprint := map[string][]memoryInjectionBaselineCandidate{}
 	for _, candidate := range candidates {
