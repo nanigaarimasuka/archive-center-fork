@@ -113,7 +113,7 @@ func TestPrivateEvidenceProjectionMigrationCallbackReachesOutbox(t *testing.T) {
 			}
 			return public
 		},
-	}, source, map[string][]sessionMigrationRow{})
+	}, source, map[string][]sessionMigrationRow{}, nil)
 	if !errors.Is(err, stop) || calls != 1 {
 		t.Fatalf("production callback/enqueue path not reached: calls=%d err=%v", calls, err)
 	}

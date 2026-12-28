@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -18,10 +19,14 @@ const (
 )
 
 // sessionMigrationCellScanner turns a database value into a cell without the
-// extra copy that scanning into an `any` makes of each text.
+// extra copy that scanning into an `any` makes of each text. Used for one
+// column of many rows, it keeps a single text for a run of equal values.
 type sessionMigrationCellScanner struct{ cell sessionMigrationCell }
 
 func (s *sessionMigrationCellScanner) Scan(value any) error {
+	if text, ok := value.([]byte); ok && s.cell.Valid && string(text) == s.cell.Text {
+		return nil
+	}
 	cell, err := sessionMigrationNormalizeDatabaseValue(value)
 	s.cell = cell
 	return err
@@ -31,6 +36,36 @@ func (s *sessionMigrationCellScanner) Scan(value any) error {
 type sessionMigrationPreparedRow struct {
 	source, target sessionMigrationRow
 	deferred       []sessionMigrationDeferredFK
+}
+
+// sessionMigrationCopiedFromDatabase reports whether a session copy may read a
+// table's rows only when it copies them. Source revisions decide which other
+// rows count, so they are read in full at the start.
+func sessionMigrationCopiedFromDatabase(entry SessionMigrationManifestEntry) bool {
+	return entry.Policy == SessionMigrationPolicyCopy && entry.Table != "memory_source_revisions"
+}
+
+// sessionMigrationKeysOnlyPlan reads the columns that the start of a copy looks
+// at: keys, and what tells a starter turn or a missing projection receipt.
+func sessionMigrationKeysOnlyPlan(entry SessionMigrationManifestEntry, plan SessionMigrationExecutionPlan) SessionMigrationExecutionPlan {
+	wanted := append([]string{}, plan.PrimaryKey...)
+	for _, generated := range plan.GeneratedKeys {
+		wanted = append(wanted, generated.Column)
+	}
+	switch entry.Table {
+	case "chat_logs":
+		wanted = append(wanted, "turn_index", "role")
+	case "memories":
+		wanted = append(wanted, "turn_index", "evidence")
+	}
+	columns := []string{}
+	for _, column := range plan.Columns {
+		if slices.Contains(wanted, column) {
+			columns = append(columns, column)
+		}
+	}
+	plan.Columns = columns
+	return plan
 }
 
 // sessionMigrationTableCopy copies the rows of one table in order. It gathers

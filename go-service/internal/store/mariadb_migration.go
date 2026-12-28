@@ -209,7 +209,8 @@ func (m *mariadbStore) CompleteSessionMigration(ctx context.Context, req Session
 		return resumed, nil
 	}
 
-	tx, err := m.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	// The copy reads its source more than once and must see one state of it.
+	tx, err := m.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead})
 	if err != nil {
 		return nil, err
 	}
@@ -543,6 +544,11 @@ func completeSessionMigrationManifestTx(ctx context.Context, tx *sql.Tx, req Ses
 	manifest := SessionMigrationManifest()
 	sourceRows := make(map[string][]sessionMigrationRow, len(manifest))
 	targetRowsBefore := make(map[string][]sessionMigrationRow, len(manifest))
+	// The transaction reads one snapshot, so a table's texts can be read when
+	// its turn to be copied comes instead of holding the whole session.
+	readSource := func(entry SessionMigrationManifestEntry, plan SessionMigrationExecutionPlan) ([]sessionMigrationRow, error) {
+		return sessionMigrationReadManifestRows(ctx, tx, entry, plan, req.SourceSessionID)
+	}
 	for _, entry := range manifest {
 		if !entry.Implemented {
 			return nil, fmt.Errorf("session migration manifest entry %s is not implemented", entry.Table)
@@ -554,24 +560,32 @@ func completeSessionMigrationManifestTx(ctx context.Context, tx *sql.Tx, req Ses
 		if err := sessionMigrationValidateSchemaTx(ctx, tx, plan); err != nil {
 			return nil, err
 		}
-		rows, err := sessionMigrationReadManifestRows(ctx, tx, entry, plan, req.SourceSessionID)
+		sourcePlan := plan
+		if sessionMigrationCopiedFromDatabase(entry) {
+			sourcePlan = sessionMigrationKeysOnlyPlan(entry, plan)
+		}
+		rows, err := readSource(entry, sourcePlan)
 		if err != nil {
 			return nil, fmt.Errorf("session migration source snapshot %s: %w", entry.Table, err)
 		}
 		sourceRows[entry.Table] = rows
-		rows, err = sessionMigrationReadManifestRows(ctx, tx, entry, plan, req.TargetSessionID)
+		rows, err = sessionMigrationReadManifestRows(ctx, tx, entry, sessionMigrationKeysOnlyPlan(entry, plan), req.TargetSessionID)
 		if err != nil {
 			return nil, fmt.Errorf("session migration target snapshot %s: %w", entry.Table, err)
 		}
 		targetRowsBefore[entry.Table] = rows
 	}
-	return completeSessionMigrationSnapshotTx(ctx, tx, req, sourceRows, targetRowsBefore)
+	return completeSessionMigrationSnapshotTx(ctx, tx, req, sourceRows, targetRowsBefore, readSource)
 }
 
 // Both ordinary copy and ordered continuation use the same reference remapping,
 // row ledger, parity and vector publication owner. The stitch owner supplies an
 // ordered snapshot; it never inserts an intermediate source session into the DB.
-func completeSessionMigrationSnapshotTx(ctx context.Context, tx *sql.Tx, req SessionMigrationCompleteRequest, sourceRows, targetRowsBefore map[string][]sessionMigrationRow) (*sessionMigrationManifestExecution, error) {
+// readSource, when given, reads the full rows of a table that sourceRows holds
+// only the keys of (sessionMigrationCopiedFromDatabase).
+func completeSessionMigrationSnapshotTx(ctx context.Context, tx *sql.Tx, req SessionMigrationCompleteRequest, sourceRows, targetRowsBefore map[string][]sessionMigrationRow,
+	readSource func(SessionMigrationManifestEntry, SessionMigrationExecutionPlan) ([]sessionMigrationRow, error),
+) (*sessionMigrationManifestExecution, error) {
 	manifest := SessionMigrationManifest()
 	targetStarter, err := sessionMigrationValidateManifestSnapshots(manifest, sourceRows, targetRowsBefore)
 	if err != nil {
@@ -699,10 +713,20 @@ func completeSessionMigrationSnapshotTx(ctx context.Context, tx *sql.Tx, req Ses
 	rowMapCount := 0
 	sourceHashes := make(map[string]string, len(manifest))
 	for _, entry := range manifest {
-		plan, _ := SessionMigrationExecutionPlanFor(entry.Table)
 		if entry.Policy != SessionMigrationPolicyCopy {
+			plan, _ := SessionMigrationExecutionPlanFor(entry.Table)
 			sourceHashes[entry.Table] = sessionMigrationReadyForParity(entry, plan, sourceRows[entry.Table], req.SourceSessionID)
+		}
+	}
+	for _, entry := range manifest {
+		if entry.Policy != SessionMigrationPolicyCopy {
 			continue
+		}
+		plan, _ := SessionMigrationExecutionPlanFor(entry.Table)
+		if readSource != nil && sessionMigrationCopiedFromDatabase(entry) {
+			if sourceRows[entry.Table], err = readSource(entry, plan); err != nil {
+				return nil, fmt.Errorf("session migration source snapshot %s: %w", entry.Table, err)
+			}
 		}
 		copyRows := sessionMigrationTableCopy{
 			tx: tx, migrationID: migrationID, entry: entry, plan: plan, targetSessionID: req.TargetSessionID, maps: keyMaps,
@@ -1149,7 +1173,8 @@ func sessionMigrationReadManifestRowsMode(
 			selectColumns[index] = `CASE WHEN t0.lifecycle_state = 'invalidated'
 				AND JSON_TYPE(t0.direct_evidence_ids_json) = 'ARRAY' AND EXISTS (
 					SELECT 1 FROM memory_source_revisions source_revision
-					WHERE BINARY source_revision.chat_session_id = BINARY t0.chat_session_id
+					WHERE source_revision.source_revision = t0.source_revision
+					  AND BINARY source_revision.chat_session_id = BINARY t0.chat_session_id
 					  AND BINARY source_revision.source_revision = BINARY t0.source_revision
 					  AND source_revision.lifecycle_state IN ('superseded', 'invalidated', 'deleted')
 				) THEN COALESCE((
@@ -1198,19 +1223,23 @@ func sessionMigrationReadManifestRowsMode(
 		// evidence rows. An explicitly invalidated relation to that absent parent
 		// has no operational target to copy. Keep active or unknown relations
 		// strict, and use this same selection for copy and parity readback.
+		// The plain comparisons beside the BINARY ones let the database use its
+		// indexes; without them it read both tables for every relation.
 		query += ` AND NOT (
 			t0.lifecycle_state = 'invalidated'
 			AND t0.child_artifact_type IN ('status_change_event', 'precise_memory_unit')
 			AND t0.parent_artifact_type = 'direct_evidence'
 			AND EXISTS (
 				SELECT 1 FROM memory_source_revisions source_revision
-				WHERE BINARY source_revision.chat_session_id = BINARY t0.chat_session_id
+				WHERE source_revision.source_revision = t0.source_revision
+				  AND BINARY source_revision.chat_session_id = BINARY t0.chat_session_id
 				  AND BINARY source_revision.source_revision = BINARY t0.source_revision
 				  AND source_revision.lifecycle_state IN ('superseded', 'invalidated', 'deleted')
 			)
 			AND NOT EXISTS (
 				SELECT 1 FROM direct_evidence_records parent_evidence
-				WHERE BINARY parent_evidence.chat_session_id = BINARY t0.chat_session_id
+				WHERE parent_evidence.id = CAST(t0.parent_artifact_id AS UNSIGNED)
+				  AND BINARY parent_evidence.chat_session_id = BINARY t0.chat_session_id
 				  AND BINARY CAST(parent_evidence.id AS CHAR) = BINARY t0.parent_artifact_id
 			)
 		)`
@@ -1229,12 +1258,12 @@ func sessionMigrationReadManifestRowsMode(
 	}
 	defer rows.Close()
 	out := []sessionMigrationRow{}
+	scans := make([]sessionMigrationCellScanner, len(plan.Columns))
+	dest := make([]any, len(scans))
+	for index := range scans {
+		dest[index] = &scans[index]
+	}
 	for rows.Next() {
-		scans := make([]sessionMigrationCellScanner, len(plan.Columns))
-		dest := make([]any, len(scans))
-		for index := range scans {
-			dest[index] = &scans[index]
-		}
 		if err := rows.Scan(dest...); err != nil {
 			return nil, fmt.Errorf("%s: %w", entry.Table, err)
 		}

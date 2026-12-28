@@ -144,7 +144,7 @@ func (m *mariadbStore) StitchSessions(ctx context.Context, req SessionStitchRequ
 	snapshots = nil // the copy frees the texts it is done with
 	execution, err := completeSessionMigrationSnapshotTx(ctx, tx, SessionMigrationCompleteRequest{
 		SourceSessionID: current, TargetSessionID: target, Mode: SessionMigrationModeStitch, OperatorNote: string(encoded),
-	}, rows, targetRows)
+	}, rows, targetRows, nil)
 	if err != nil {
 		return nil, err
 	}
