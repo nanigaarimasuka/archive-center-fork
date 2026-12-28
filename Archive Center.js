@@ -19174,296 +19174,210 @@
     return intentResult;
   }
 
-  async function drainOneFailedQueueItem(targetDedupeKey) {
-    if (_failedQueue.length === 0) return;
+  // The next queued item that may be sent again, taken out of the queue. Every
+  // other item stays, so a snapshot that is stored meanwhile omits none of them.
+  function takeRetryableFailedQueueItem(targetDedupeKey) {
+    const index = _failedQueue.findIndex(function(item) {
+      if (!item || String(item.state || "") === "terminal" || item.retryBlocked === true) return false;
+      return !targetDedupeKey
+        || (makeFailedQueueDedupeKey(item) || String(item._dedupeKey || "")) === targetDedupeKey;
+    });
+    return index < 0 ? null : _failedQueue.splice(index, 1)[0];
+  }
 
-    // 시작 전 prune
-    prunePersistedFailedQueue();
-
-    // terminal incidents remain durable and do not consume retry batch slots.
-    // Keep every other item queued while this item is in flight so a durable
-    // transition snapshot cannot omit another pending item.
-    const batch = [];
-    for (let index = 0; index < _failedQueue.length;) {
-      const queuedItem = _failedQueue[index];
-      const queuedKey = makeFailedQueueDedupeKey(queuedItem)
-        || String(queuedItem && queuedItem._dedupeKey || "");
-      if (
-        String(queuedItem && queuedItem.state || "") === "terminal"
-        || queuedItem && queuedItem.retryBlocked === true
-        || (targetDedupeKey && queuedKey !== targetDedupeKey)
-      ) {
-        index++;
-        continue;
-      }
-      batch.push(..._failedQueue.splice(index, 1));
-      break;
+  // Sending a queued item again ends in one of these states:
+  //   recovered  the backend has it
+  //   moved      it waits elsewhere until the chat confirms it
+  //   terminal   the backend will never take it; the incident is kept
+  //   waiting    the backend is still at work on it
+  //   failed     one attempt is used up
+  //   dropped    the backend no longer has this kind of write
+  async function resendFailedQueueItem(item) {
+    if (item.type === "accepted_final") {
+      const result = await recoverAcceptedFinalTransport(item.payload);
+      return { state: result && ["saved", "exists", "queued"].includes(result.status) ? "recovered" : "failed" };
     }
-    if (batch.length === 0) return false;
-    const stillFailed = [];
-    const retainedIncidents = [];
-    let queueChanged = false;
+    if (item.type === "complete_turn") return resendQueuedCompleteTurn(item);
+    if (item.type === "save") {
+      const res = await bridgeFetchWithRetry("/turns", { method: "POST", body: item.payload }, 1);
+      if (res && res.status === "ok") return { state: "recovered" };
+      return isBridgeShadowGuardFailure("/turns")
+        ? { state: "dropped", detail: "legacy /turns disabled; use complete-turn" }
+        : { state: "failed" };
+    }
+    if (item.type === "complete") {
+      const res = await bridgeFetchWithRetry("/turns/complete", { method: "POST", body: item.payload }, 1);
+      if (res && res.status && res.status !== "error") return { state: "recovered" };
+      return isBridgeShadowGuardFailure("/turns/complete")
+        ? { state: "dropped", detail: "legacy /turns/complete disabled; use complete-turn" }
+        : { state: "failed" };
+    }
+    if (item.type === "chat_log") {
+      const sid = String((item.payload && item.payload.chat_session_id) || "").trim();
+      const res = sid
+        ? await bridgeFetchWithRetry("/canonical/" + encodeURIComponent(sid) + "/chat-logs", { method: "POST", body: serializeChatLogRecoveryPayload(item.payload || {}) }, 1)
+        : null;
+      return { state: res && res.saved !== false ? "recovered" : "failed" };
+    }
+    return { state: "failed" };
+  }
 
-    for (const item of batch) {
-      if (item && item.type === "chat_log" && item.payload && item.payload.startup_message) {
-        warnLog("drainFailedQueue: removed legacy startup-message canonical write after session_bootstrap.v1 cutover");
-        updateRuntimeState("lastSaveStatus", "warn", {
-          turnIndex: item.payload.turn_index,
-          detail: "legacy_startup_message_write_removed",
-          reason_code: "legacy_startup_message_write_removed",
-        });
-        queueChanged = true;
-        continue;
-      }
-      let ok = false;
-      let shadowGuardedLegacy = false;
-      let terminalSourceRejection = false;
-      let pendingSourceConfirmation = false;
-      let terminalResultCode = "";
-      let reconciliationRequired = false;
-      let rawSavedTerminalResult = false;
-      try {
-        if (item.type === "accepted_final") {
-          const recoveryResult = await recoverAcceptedFinalTransport(item.payload);
-          ok = !!(recoveryResult && (
-            recoveryResult.status === "saved"
-            || recoveryResult.status === "exists"
-            || recoveryResult.status === "queued"
-          ));
-          terminalResultCode = String(recoveryResult && recoveryResult.reason || "");
-        } else if (item.type === "complete_turn") {
-          if (!await refreshQueuedCompleteTurnSourceObservation(item.payload)) {
-            pendingSourceConfirmation = await queuePendingCompleteTurnPayload(item.payload, "pending_confirmation");
-            if (!pendingSourceConfirmation) {
-              item.attempts = Number(item.attempts || 0) + 1;
-              item.lastAttemptAt = new Date().toISOString();
-              if (item.attempts < failedQueueMaxAttempts()) {
-                item.state = "retryable";
-                stillFailed.push(item);
-              } else {
-                await markFailedQueueItemTerminalDurably(item, "pending_confirmation_persistence_failed");
-                retainedIncidents.push(item);
-                updateRuntimeState("lastCompleteTurnStatus", "fail", {
-                  turnIndex: item.payload.turn_index,
-                  source: "local",
-                  detail: item.terminalCode,
-                  failReasons: [item.terminalCode],
-                });
-              }
-              queueChanged = true;
-            }
-            continue;
-          }
-          const requestKey = String(item.payload?.client_meta?.idempotency_key || "").trim();
-          const requestStatus = requestKey
-            ? await bridgeFetch("/complete-turn/request-status?idempotency_key=" + encodeURIComponent(requestKey), { method: "GET", timeoutMs: getRequestTimeoutSettingMs() })
-            : null;
-          if (requestStatus && requestStatus.status === "processing") {
-            const processingAnchor = new Date(item.lastAttemptAt || item.addedAt || 0).getTime();
-            const processingAge = Date.now() - processingAnchor;
-            if (Number.isFinite(processingAge) && processingAge >= 0 && processingAge < getCompleteTurnTimeoutMs()) {
-              stillFailed.push(item);
-              continue;
-            }
-            item.attempts = Number(item.attempts || 0) + 1;
-            item.lastAttemptAt = new Date().toISOString();
-            item.state = item.attempts < failedQueueMaxAttempts() ? "retryable" : "terminal";
-            if (item.state === "retryable") {
-              stillFailed.push(item);
-            } else {
-              await markFailedQueueItemTerminalDurably(item, "idempotent_processing_timeout");
-              retainedIncidents.push(item);
-                updateRuntimeState("lastCompleteTurnStatus", "fail", {
-                  turnIndex: item.payload.turn_index,
-                  source: "backend",
-                  detail: item.terminalCode,
-                  failReasons: [item.terminalCode],
-                });
-              queueChanged = true;
-            }
-            continue;
-          }
-          const completedResultStatus = String(requestStatus && requestStatus.result_status || "").toLowerCase();
-          const completedRawSaved = !!(
-            requestStatus
-            && requestStatus.status === "completed"
-            && (requestStatus.raw_saved === true || requestStatus.save_ok === true)
-          );
-          if (completedRawSaved) {
-            terminalResultCode = String(requestStatus.code || completedResultStatus || "");
-            reconciliationRequired = requestStatus.reconciliation_required === true
-              || requestStatus.derived_retry_required === true
-              || completedResultStatus === "partial";
-            if (completeTurnNeedsFreshReconciliationRetry(requestStatus)) {
-              if (!applyBackendCompleteTurnReconciliationRetryKey(item.payload, requestStatus)) {
-                terminalSourceRejection = true;
-                rawSavedTerminalResult = true;
-                terminalResultCode = "reconciliation_retry_key_missing";
-              }
-              ok = false;
-            } else if (completedResultStatus === "rejected" || completedResultStatus === "error") {
-              terminalSourceRejection = true;
-              rawSavedTerminalResult = true;
-              ok = false;
-            } else {
-              ok = true;
-            }
-          } else if (requestStatus && requestStatus.status === "completed") {
-            terminalSourceRejection = requestStatus.retryable !== true;
-            terminalResultCode = String(requestStatus.code || "completed_without_raw_save");
-            if (!terminalSourceRejection) {
-              item.attempts = Number(item.attempts || 0) + 1;
-              item.lastAttemptAt = new Date().toISOString();
-              item.state = "retryable";
-              if (item.attempts < failedQueueMaxAttempts()) {
-                stillFailed.push(item);
-              } else {
-                await markFailedQueueItemTerminalDurably(item, "retry_limit_reached");
-                retainedIncidents.push(item);
-                updateRuntimeState("lastCompleteTurnStatus", "fail", {
-                  turnIndex: item.payload.turn_index,
-                  source: "backend",
-                  detail: item.terminalCode,
-                  failReasons: [item.terminalCode],
-                });
-                queueChanged = true;
-              }
-            }
-            continue;
-          } else {
-            const postedObservationKey = completeTurnPayloadObservationKey(item.payload);
-            const res = await bridgeFetchWithRetry("/complete-turn", { method: "POST", body: item.payload, timeoutMs: 0 }, 1);
-            pendingSourceConfirmation = !!(res && res.status === "rejected" && res.queue_action === "retry_after_new_observation");
-            if (pendingSourceConfirmation) {
-              pendingSourceConfirmation = await queuePendingCompleteTurnPayload(
-                item.payload,
-                String(res.code || "pending_confirmation"),
-                postedObservationKey
-              );
-            }
-            terminalSourceRejection = !!(
-              res
-              && !pendingSourceConfirmation
-              && (res.queue_action === "discard"
-                || (res.retryable === false && !(res.status === "ok" && res.save_ok === true)))
-            );
-            terminalResultCode = String(res && res.code || "");
-            rawSavedTerminalResult = terminalSourceRejection && !!(res && (res.save_ok === true || res.raw_committed === true));
-            reconciliationRequired = !!(res && res.reconciliation_required === true);
-            if (completeTurnNeedsFreshReconciliationRetry(res)) {
-              if (!applyBackendCompleteTurnReconciliationRetryKey(item.payload, res)) {
-                terminalSourceRejection = true;
-                rawSavedTerminalResult = true;
-                terminalResultCode = "reconciliation_retry_key_missing";
-              }
-              ok = false;
-            } else {
-              ok = !!(res && res.save_ok === true);
-            }
-          }
-        } else if (item.type === "save") {
-          const res = await bridgeFetchWithRetry("/turns", { method: "POST", body: item.payload }, 1);
-          ok = !!(res && res.status === "ok");
-          shadowGuardedLegacy = !ok && isBridgeShadowGuardFailure("/turns");
-        } else if (item.type === "complete") {
-          const res = await bridgeFetchWithRetry("/turns/complete", { method: "POST", body: item.payload }, 1);
-          ok = !!(res && res.status && res.status !== "error");
-          shadowGuardedLegacy = !ok && isBridgeShadowGuardFailure("/turns/complete");
-        } else if (item.type === "chat_log") {
-          const sid = String((item.payload && item.payload.chat_session_id) || "").trim();
-          const body = serializeChatLogRecoveryPayload(item.payload || {});
-          const res = sid
-            ? await bridgeFetchWithRetry("/canonical/" + encodeURIComponent(sid) + "/chat-logs", { method: "POST", body }, 1)
-            : null;
-          ok = !!(res && res.saved !== false);
-        }
-      } catch { ok = false; }
+  async function resendQueuedCompleteTurn(item) {
+    if (!await refreshQueuedCompleteTurnSourceObservation(item.payload)) {
+      if (await queuePendingCompleteTurnPayload(item.payload, "pending_confirmation")) return { state: "moved" };
+      return { state: "failed", code: "pending_confirmation_persistence_failed", save: true };
+    }
+    // The first attempt may have arrived although its answer did not.
+    const requestKey = String(item.payload?.client_meta?.idempotency_key || "").trim();
+    const known = requestKey
+      ? await bridgeFetch("/complete-turn/request-status?idempotency_key=" + encodeURIComponent(requestKey), { method: "GET", timeoutMs: getRequestTimeoutSettingMs() })
+      : null;
+    if (known && known.status === "processing") {
+      const age = Date.now() - new Date(item.lastAttemptAt || item.addedAt || 0).getTime();
+      if (age >= 0 && age < getCompleteTurnTimeoutMs()) return { state: "waiting" };
+      return { state: "failed", code: "idempotent_processing_timeout", source: "backend" };
+    }
+    if (known && known.status === "completed") return outcomeOfCompletedTurnRequest(item, known);
 
-      if (pendingSourceConfirmation) {
-        debugLog(`drainFailedQueue: moved complete_turn to pending confirmation for turn ${item.payload.turn_index}`);
-        queueChanged = true;
-      } else if (terminalSourceRejection) {
-        await markFailedQueueItemTerminalDurably(item, terminalResultCode || "terminal_complete_turn_result");
-        retainedIncidents.push(item);
-        debugLog(`drainFailedQueue: retained terminal complete_turn result for turn ${item.payload.turn_index}`);
-        if (rawSavedTerminalResult) {
-          updateRuntimeState("lastSaveStatus", "ok", {
-            turnIndex: item.payload.turn_index,
-            detail: "raw saved; semantic result terminal",
-          });
+    const postedObservationKey = completeTurnPayloadObservationKey(item.payload);
+    const res = await bridgeFetchWithRetry("/complete-turn", { method: "POST", body: item.payload, timeoutMs: 0 }, 1);
+    if (!res) return { state: "failed" };
+    const code = String(res.code || "");
+    if (res.status === "rejected" && res.queue_action === "retry_after_new_observation"
+      && await queuePendingCompleteTurnPayload(item.payload, code || "pending_confirmation", postedObservationKey)) {
+      return { state: "moved" };
+    }
+    const needsNewKey = completeTurnNeedsFreshReconciliationRetry(res);
+    if (needsNewKey && !applyBackendCompleteTurnReconciliationRetryKey(item.payload, res)) {
+      return { state: "terminal", code: "reconciliation_retry_key_missing", rawSaved: true };
+    }
+    if (res.queue_action === "discard" || (res.retryable === false && !(res.status === "ok" && res.save_ok === true))) {
+      return { state: "terminal", code, rawSaved: res.save_ok === true || res.raw_committed === true };
+    }
+    if (needsNewKey || res.save_ok !== true) return { state: "failed" };
+    return { state: "recovered", code, reconciliationRequired: res.reconciliation_required === true };
+  }
+
+  // What an earlier attempt of the same request came to.
+  function outcomeOfCompletedTurnRequest(item, known) {
+    const code = String(known.code || "");
+    if (known.raw_saved !== true && known.save_ok !== true) {
+      return known.retryable === true
+        ? { state: "failed", source: "backend" }
+        : { state: "terminal", code: code || "completed_without_raw_save", rawSaved: false };
+    }
+    const resultStatus = String(known.result_status || "").toLowerCase();
+    if (completeTurnNeedsFreshReconciliationRetry(known)) {
+      return applyBackendCompleteTurnReconciliationRetryKey(item.payload, known)
+        ? { state: "failed" }
+        : { state: "terminal", code: "reconciliation_retry_key_missing", rawSaved: true };
+    }
+    if (resultStatus === "rejected" || resultStatus === "error") {
+      return { state: "terminal", code: code || resultStatus, rawSaved: true };
+    }
+    return {
+      state: "recovered",
+      code: code || resultStatus,
+      reconciliationRequired: known.reconciliation_required === true
+        || known.derived_retry_required === true
+        || resultStatus === "partial",
+    };
+  }
+
+  function showRecoveredFailedQueueItem(item, outcome) {
+    const turnIndex = item.payload.turn_index;
+    debugLog(`drainFailedQueue: ${item.type} turn ${turnIndex} recovered`);
+    if (item.type === "accepted_final") {
+      updateRuntimeState("lastStreamingAfterRequest", "ok", {
+        turnIndex,
+        detail: "accepted host final recovered from durable transport queue",
+      });
+    } else if (item.type === "complete_turn") {
+      const reconcile = outcome.reconciliationRequired;
+      updateRuntimeState("lastSaveStatus", "ok", { turnIndex, detail: "recovered via complete-turn queue" });
+      updateRuntimeState("lastCompleteStatus", "ok", { turnIndex, detail: "recovered via complete-turn queue" });
+      updateRuntimeState("lastCompleteTurnStatus", reconcile ? "warn" : "ok", {
+        source: "backend",
+        detail: reconcile ? (outcome.code || "raw_saved_reconciliation_required") : "recovered_from_queue",
+        failReasons: reconcile ? [outcome.code || "reconciliation_required"] : [],
+      });
+    } else {
+      const state = item.type === "complete" ? "lastCompleteStatus" : "lastSaveStatus";
+      updateRuntimeState(state, "ok", { turnIndex, detail: "recovered from queue" });
+    }
+  }
+
+  // The item stays in the queue as an incident that is not sent again.
+  async function keepFailedQueueIncident(item, code, status, source) {
+    await markFailedQueueItemTerminalDurably(item, code);
+    _failedQueue.push(item);
+    updateRuntimeState("lastCompleteTurnStatus", status, {
+      turnIndex: item.payload.turn_index,
+      source,
+      detail: item.terminalCode,
+      failReasons: [item.terminalCode],
+    });
+  }
+
+  // Sends one queued item again. False when none may be sent.
+  async function drainOneFailedQueueItem(targetDedupeKey) {
+    prunePersistedFailedQueue();
+    const item = takeRetryableFailedQueueItem(targetDedupeKey);
+    if (!item) return false;
+    if (item.type === "chat_log" && item.payload && item.payload.startup_message) {
+      warnLog("drainFailedQueue: removed legacy startup-message canonical write after session_bootstrap.v1 cutover");
+      updateRuntimeState("lastSaveStatus", "warn", {
+        turnIndex: item.payload.turn_index,
+        detail: "legacy_startup_message_write_removed",
+        reason_code: "legacy_startup_message_write_removed",
+      });
+      await flushQueueSave();
+      return true;
+    }
+
+    let outcome;
+    try {
+      outcome = await resendFailedQueueItem(item);
+    } catch {
+      outcome = { state: "failed" };
+    }
+    const turnIndex = item.payload.turn_index;
+    switch (outcome.state) {
+      case "waiting":
+        _failedQueue.unshift(item);
+        return true;
+      case "moved":
+        debugLog(`drainFailedQueue: moved complete_turn to pending confirmation for turn ${turnIndex}`);
+        break;
+      case "recovered":
+        showRecoveredFailedQueueItem(item, outcome);
+        break;
+      case "dropped":
+        debugLog(`drainFailedQueue: dropping legacy ${item.type} turn ${turnIndex} after shadow_guard`);
+        updateRuntimeState(item.type === "save" ? "lastSaveStatus" : "lastCompleteStatus", "skipped", { turnIndex, detail: outcome.detail });
+        break;
+      case "terminal":
+        debugLog(`drainFailedQueue: retained terminal complete_turn result for turn ${turnIndex}`);
+        if (outcome.rawSaved) {
+          updateRuntimeState("lastSaveStatus", "ok", { turnIndex, detail: "raw saved; semantic result terminal" });
         }
-        updateRuntimeState("lastCompleteTurnStatus", rawSavedTerminalResult ? "warn" : "fail", {
-          turnIndex: item.payload.turn_index,
-          source: "backend",
-          detail: item.terminalCode,
-          failReasons: [item.terminalCode],
-        });
-        queueChanged = true;
-      } else if (ok) {
-        debugLog(`drainFailedQueue: ${item.type} turn ${item.payload.turn_index} recovered`);
-        if (item.type === "accepted_final") {
-          updateRuntimeState("lastStreamingAfterRequest", "ok", {
-            turnIndex: item.payload.turn_index,
-            detail: "accepted host final recovered from durable transport queue",
-          });
-        } else if (item.type === "complete_turn") {
-          updateRuntimeState("lastSaveStatus", "ok", { turnIndex: item.payload.turn_index, detail: "recovered via complete-turn queue" });
-          updateRuntimeState("lastCompleteStatus", "ok", { turnIndex: item.payload.turn_index, detail: "recovered via complete-turn queue" });
-          updateRuntimeState("lastCompleteTurnStatus", reconciliationRequired ? "warn" : "ok", {
-            source: "backend",
-            detail: reconciliationRequired
-              ? (terminalResultCode || "raw_saved_reconciliation_required")
-              : "recovered_from_queue",
-            failReasons: reconciliationRequired ? [terminalResultCode || "reconciliation_required"] : [],
-          });
-        } else if (item.type === "save" || item.type === "chat_log") {
-          updateRuntimeState("lastSaveStatus", "ok", { turnIndex: item.payload.turn_index, detail: "recovered from queue" });
-        } else {
-          updateRuntimeState("lastCompleteStatus", "ok", { turnIndex: item.payload.turn_index, detail: "recovered from queue" });
-        }
-        queueChanged = true;
-      } else if (shadowGuardedLegacy) {
-        debugLog(`drainFailedQueue: dropping legacy ${item.type} turn ${item.payload.turn_index} after shadow_guard`);
-        if (item.type === "save") {
-          updateRuntimeState("lastSaveStatus", "skipped", { turnIndex: item.payload.turn_index, detail: "legacy /turns disabled; use complete-turn" });
-        } else {
-          updateRuntimeState("lastCompleteStatus", "skipped", { turnIndex: item.payload.turn_index, detail: "legacy /turns/complete disabled; use complete-turn" });
-        }
-        queueChanged = true;
-      } else {
+        await keepFailedQueueIncident(item, outcome.code || "terminal_complete_turn_result", outcome.rawSaved ? "warn" : "fail", "backend");
+        break;
+      default:
         item.attempts = Number(item.attempts || 0) + 1;
         item.lastAttemptAt = new Date().toISOString();
         item.state = "retryable";
         if (item.attempts < failedQueueMaxAttempts()) {
-          stillFailed.push(item);
-        } else {
-          await markFailedQueueItemTerminalDurably(item, "retry_limit_reached");
-          retainedIncidents.push(item);
-          warnLog(`drainFailedQueue: giving up ${item.type} turn ${item.payload.turn_index} after ${item.attempts} attempts`);
-          updateRuntimeState("lastCompleteTurnStatus", "fail", {
-            turnIndex: item.payload.turn_index,
-            source: "local",
-            detail: item.terminalCode,
-            failReasons: [item.terminalCode],
-          });
-          queueChanged = true;
+          _failedQueue.unshift(item);
+          if (!outcome.save) return true;
+          break;
         }
-      }
+        warnLog(`drainFailedQueue: giving up ${item.type} turn ${turnIndex} after ${item.attempts} attempts`);
+        await keepFailedQueueIncident(item, outcome.code || "retry_limit_reached", "fail", outcome.source || "local");
     }
-
-    // 실패한 것은 큐 앞에 다시 넣기
-    if (stillFailed.length > 0) {
-      _failedQueue.unshift(...stillFailed);
-    }
-    if (retainedIncidents.length > 0) {
-      _failedQueue.push(...retainedIncidents);
-    }
-
-    // Terminal transitions require an awaited final write. If it fails, the
-    // previously committed transition intent remains authoritative on reload.
-    if (queueChanged || stillFailed.length !== batch.length) {
-      await flushQueueSave();
-    }
+    // A final state needs its write awaited. If that fails, the transition that
+    // was stored before remains authoritative on reload.
+    await flushQueueSave();
     return true;
   }
 

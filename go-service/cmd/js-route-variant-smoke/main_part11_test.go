@@ -5156,7 +5156,7 @@ func TestFailedQueueProductionDrainRetainsAndSkipsTerminalIncidents(t *testing.T
 		extractArchiveCenterJSFunction(t, src, "failedQueueMaxAttempts"),
 		extractArchiveCenterJSFunction(t, src, "markFailedQueueItemTerminal"),
 		extractArchiveCenterJSAsyncFunction(t, src, "markFailedQueueItemTerminalDurably"),
-		extractArchiveCenterJSAsyncFunction(t, src, "drainOneFailedQueueItem"),
+		extractFailedQueueDrainForTest(t, src),
 		extractArchiveCenterJSAsyncFunction(t, src, "drainFailedQueue"),
 	}, "\n")
 	script := functions + `
@@ -5190,6 +5190,7 @@ async function queuePendingCompleteTurnPayload() { return false; }
 async function bridgeFetch() {
   if(mode==="processing") return {status:"processing"};
   if(mode==="completed_retryable") return {status:"completed",retryable:true,raw_saved:false,save_ok:false};
+  if(mode==="completed_unsaved") return {status:"completed",retryable:false,raw_saved:false,save_ok:false};
   return null;
 }
 async function bridgeFetchWithRetry() {
@@ -5265,6 +5266,14 @@ async function reset(nextMode,maxAttempts) {
     throw new Error("completed retry limit incident was dropped");
   }
 
+  await reset("completed_unsaved",4);
+  _failedQueue.push(item("unsaved"));
+  await drainFailedQueue();
+  if(postCalls!==0 || _failedQueue.length!==1 || _failedQueue[0].state!=="terminal" ||
+     _failedQueue[0].terminalCode!=="completed_without_raw_save") {
+    throw new Error("a turn that the backend gave up on vanished from the queue");
+  }
+
   await reset("terminal_response",4);
   _failedQueue.push(item("terminal-response"));
   await drainFailedQueue();
@@ -5308,7 +5317,7 @@ func TestFailedQueueTerminalWriteFailureReloadsFromDurableIntent(t *testing.T) {
 		extractArchiveCenterJSFunction(t, src, "markFailedQueueItemTerminal"),
 		extractArchiveCenterJSAsyncFunction(t, src, "commitFailedQueueTransitionIntent"),
 		extractArchiveCenterJSAsyncFunction(t, src, "markFailedQueueItemTerminalDurably"),
-		extractArchiveCenterJSAsyncFunction(t, src, "drainOneFailedQueueItem"),
+		extractFailedQueueDrainForTest(t, src),
 		extractArchiveCenterJSAsyncFunction(t, src, "drainFailedQueue"),
 		extractArchiveCenterJSFunction(t, src, "buildDashboardQueueObservations"),
 	}, "\n")

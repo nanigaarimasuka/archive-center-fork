@@ -48,3 +48,15 @@ func extractExplorerSectionForTest(t *testing.T, src string) string {
 	return extractJSFunctionsForTest(t, src, "renderExplorerSection", "renderSessionNormalizePanel", "renderReindexPanel",
 		"renderActiveChatRescanPanel", "renderRescanPanel", "renderHypaImportPanel")
 }
+
+// extractFailedQueueDrainForTest takes the retry of one queued item, with the
+// steps it is made of.
+func extractFailedQueueDrainForTest(t *testing.T, src string) string {
+	t.Helper()
+	parts := []string{extractJSFunctionsForTest(t, src, "takeRetryableFailedQueueItem", "outcomeOfCompletedTurnRequest", "showRecoveredFailedQueueItem")}
+	for _, name := range []string{"resendFailedQueueItem", "resendQueuedCompleteTurn", "keepFailedQueueIncident", "drainOneFailedQueueItem"} {
+		parts = append(parts, extractArchiveCenterJSAsyncFunction(t, src, name))
+	}
+	// Their own fixtures cover when an answer asks for a new key.
+	return strings.Join(parts, "\n") + "\nfunction completeTurnNeedsFreshReconciliationRetry() { return false; }"
+}
