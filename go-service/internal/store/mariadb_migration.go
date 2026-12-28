@@ -591,6 +591,14 @@ func completeSessionMigrationSnapshotTx(ctx context.Context, tx *sql.Tx, req Ses
 	if err != nil {
 		return nil, err
 	}
+	m := &sessionMigrationSnapshot{
+		tx: tx, req: req, manifest: manifest, sourceRows: sourceRows, readSource: readSource,
+		requestHash:    sessionMigrationStringHash(SessionMigrationManifestVersion, req.SourceSessionID, req.TargetSessionID, req.Mode),
+		maps:           newSessionMigrationKeyMaps(),
+		vectorExpected: map[string]SessionMigrationVectorDocument{},
+		sourceHashes:   make(map[string]string, len(manifest)),
+	}
+	m.maps.batches = newSessionMigrationMapBatches()
 	counts := sessionMigrationLegacyCountsFromManifest(sourceRows)
 	counts.ReplaceableStarterOnly = targetStarter
 	initialCountsJSON, _ := json.Marshal(counts)
@@ -603,277 +611,58 @@ func completeSessionMigrationSnapshotTx(ctx context.Context, tx *sql.Tx, req Ses
 	if err != nil {
 		return nil, err
 	}
-	migrationID, err := result.LastInsertId()
+	m.migrationID, err = result.LastInsertId()
 	if err != nil {
 		return nil, err
 	}
-	requestHash := sessionMigrationStringHash(SessionMigrationManifestVersion, req.SourceSessionID, req.TargetSessionID, req.Mode)
-	if err := sessionMigrationUpsertSagaStepTx(ctx, tx, migrationID, "manifest_validate", "completed", requestHash, `{"validated":true}`, ""); err != nil {
+	if err := m.step(ctx, "manifest_validate", "completed", `{"validated":true}`); err != nil {
 		return nil, err
 	}
-	if err := sessionMigrationUpsertSagaStepTx(ctx, tx, migrationID, "relational_copy", "running", requestHash, "", ""); err != nil {
+	if err := m.step(ctx, "relational_copy", "running", ""); err != nil {
 		return nil, err
 	}
 	if targetStarter {
-		deleted, err := tx.ExecContext(ctx, `
-			DELETE FROM chat_logs
-			WHERE chat_session_id = ? AND turn_index = 0 AND LOWER(TRIM(role)) = 'assistant'
-		`, req.TargetSessionID)
-		if err != nil {
-			return nil, fmt.Errorf("replace target starter turn: %w", err)
-		}
-		affected, err := deleted.RowsAffected()
-		if err != nil || affected != 1 {
-			return nil, fmt.Errorf("replace target starter turn: expected 1 row, got %d", affected)
+		if err := m.deleteTargetStarter(ctx); err != nil {
+			return nil, err
 		}
 	}
-
-	keyMaps := newSessionMigrationKeyMaps()
-	keyMaps.batches = newSessionMigrationMapBatches()
-	if err := sessionMigrationPrecomputeDeterministicKeys(manifest, sourceRows, req.TargetSessionID, keyMaps); err != nil {
+	if err := sessionMigrationPrecomputeDeterministicKeys(manifest, sourceRows, req.TargetSessionID, m.maps); err != nil {
 		return nil, err
 	}
-	deferred := []sessionMigrationDeferredFK{}
-	vectorExpected := map[string]SessionMigrationVectorDocument{}
-	memoryProjectionOps, err := sessionMigrationMemoryProjectionOperations(
-		sourceRows["memory_vector_outbox"], sourceRows["memory_source_revisions"], req.SourceSessionID,
-	)
-	if err != nil {
+	if err := m.readProjections(); err != nil {
 		return nil, err
 	}
-	activeSourceRevisions := sessionMigrationActiveSourceRevisions(sourceRows["memory_source_revisions"])
-	// Older copies omitted outbox receipts, although their canonical extraction
-	// remains intact. Rebuild only absent receipts through the shared projection
-	// policy. Keep the repair and copy atomic, including source receipt rollback.
-	if req.RebuildPublicProjection != nil {
-		currentByTurn := map[int]sessionMigrationRow{}
-		for _, row := range sourceRows["memory_source_revisions"] {
-			if _, active := activeSourceRevisions[row.Values["source_revision"].Text]; active &&
-				row.Values["derived_admission_state"].Text == "committed" && row.Values["derived_index_version"].Text == MemoryPublicProjectionIndex {
-				currentByTurn[sessionMigrationCellInt(row.Values["turn_index"])] = row
-			}
-		}
-		repaired := false
-		for _, memory := range sourceRows["memories"] {
-			memoryID := memory.Values["id"].Text
-			documentID := "memory:" + req.SourceSessionID + ":" + memoryID
-			if _, present := memoryProjectionOps[documentID]; present {
-				continue
-			}
-			source, present := currentByTurn[sessionMigrationCellInt(memory.Values["turn_index"])]
-			if !present {
-				continue // Existing missing-authority handling still owns absent sources.
-			}
-			if err := sessionMigrationValidateAdmissionResult(source); err != nil {
-				return nil, err
-			}
-			revision := source.Values["source_revision"].Text
-			text := strings.TrimSpace(req.RebuildPublicProjection(source.Values["derived_result_json"].Text, memory.Values["evidence"].Text))
-			item := &MemoryVectorOutboxItem{
-				ContractVersion: MemoryVectorOutboxContract, ChatSessionID: req.SourceSessionID,
-				SourceRevision: revision, DocumentID: documentID, Operation: "delete",
-				OperationKey:        sessionMigrationStringHash("migration_projection_repair", req.SourceSessionID, revision, documentID),
-				RequiredSourceState: "active", Status: "completed",
-			}
-			if text != "" {
-				item.Operation = "upsert"
-				document, err := json.Marshal(map[string]any{
-					"ID": documentID, "Tier": "memory", "ChatSessionID": req.SourceSessionID,
-					"SourceTable": "memories", "SourceRowID": memoryID, "SchemaVersion": "memory.v2",
-					"DocumentText": text,
-					"Metadata":     memoryVectorVerificationMetadata(revision, MemorySourceRevisionContract, MemoryPublicProjectionIndex, text),
-				})
-				if err != nil {
-					return nil, err
-				}
-				item.DocumentJSON = string(document)
-			}
-			if _, err := enqueueMemoryVectorOperation(ctx, tx, item); err != nil {
-				return nil, err
-			}
-			repaired = true
-		}
-		if repaired {
-			for _, entry := range manifest {
-				if entry.Table != "memory_vector_outbox" {
-					continue
-				}
-				plan, _ := SessionMigrationExecutionPlanFor(entry.Table)
-				sourceRows[entry.Table], err = sessionMigrationReadManifestRows(ctx, tx, entry, plan, req.SourceSessionID)
-				if err != nil {
-					return nil, err
-				}
-			}
-			memoryProjectionOps, err = sessionMigrationMemoryProjectionOperations(sourceRows["memory_vector_outbox"], sourceRows["memory_source_revisions"], req.SourceSessionID)
-			if err != nil {
-				return nil, err
-			}
-		}
-	}
-	rowMapCount := 0
-	sourceHashes := make(map[string]string, len(manifest))
-	for _, entry := range manifest {
-		if entry.Policy != SessionMigrationPolicyCopy {
-			plan, _ := SessionMigrationExecutionPlanFor(entry.Table)
-			sourceHashes[entry.Table] = sessionMigrationReadyForParity(entry, plan, sourceRows[entry.Table], req.SourceSessionID)
-		}
-	}
-	for _, entry := range manifest {
-		if entry.Policy != SessionMigrationPolicyCopy {
-			continue
-		}
-		plan, _ := SessionMigrationExecutionPlanFor(entry.Table)
-		if readSource != nil && sessionMigrationCopiedFromDatabase(entry) {
-			if sourceRows[entry.Table], err = readSource(entry, plan); err != nil {
-				return nil, fmt.Errorf("session migration source snapshot %s: %w", entry.Table, err)
-			}
-		}
-		copyRows := sessionMigrationTableCopy{
-			tx: tx, migrationID: migrationID, entry: entry, plan: plan, targetSessionID: req.TargetSessionID, maps: keyMaps,
-			copied: func(row sessionMigrationPreparedRow) error {
-				sourceRow, targetRow := row.source, row.target
-				deferred = append(deferred, row.deferred...)
-				rowMapCount++
-				expected, ok := sessionMigrationExpectedVectorDocument(migrationID, entry.Table, plan, sourceRow, targetRow, req.SourceSessionID, req.TargetSessionID)
-				if ok && entry.Table == "precise_memory_units" {
-					ok = sessionMigrationPreciseVectorSourceActive(sourceRow, activeSourceRevisions)
-				}
-				if ok && entry.Table == "memories" {
-					sourceMemoryID := strings.TrimSpace(sourceRow.Values[plan.PrimaryKey[0]].Text)
-					sourceDocumentID := "memory:" + req.SourceSessionID + ":" + sourceMemoryID
-					projection, found := memoryProjectionOps[sourceDocumentID]
-					if !found {
-						return fmt.Errorf("session migration memory public projection authority is missing for %s; run canonical force reindex before retrying migration", sourceDocumentID)
-					}
-					if projection.SourceTurn != sessionMigrationCellInt(sourceRow.Values["turn_index"]) {
-						return fmt.Errorf("session migration memory public projection turn mismatch for %s; run canonical force reindex before retrying migration", sourceDocumentID)
-					}
-					if projection.Operation == "delete" {
-						ok = false
-					} else {
-						expected.DocumentText = projection.DocumentText
-					}
-				}
-				if ok {
-					if previous, duplicate := vectorExpected[expected.ID]; duplicate && previous.SourceTable != expected.SourceTable {
-						return fmt.Errorf("session migration vector expected ID collision %q", expected.ID)
-					}
-					// Only the ids and their tables count from here on.
-					expected.DocumentText, expected.EmbeddingJSON = "", ""
-					vectorExpected[expected.ID] = expected
-				}
-				return nil
-			},
-		}
-		for _, sourceRow := range sourceRows[entry.Table] {
-			if err := copyRows.add(ctx, sourceRow); err != nil {
-				return nil, fmt.Errorf("session migration copy %s: %w", entry.Table, err)
-			}
-		}
-		if err := copyRows.flush(ctx); err != nil {
-			return nil, fmt.Errorf("session migration copy %s: %w", entry.Table, err)
-		}
-		sourceHashes[entry.Table] = sessionMigrationReadyForParity(entry, plan, sourceRows[entry.Table], req.SourceSessionID)
-	}
-	for _, item := range deferred {
-		targetValue, ok := keyMaps.target(item.Reference.ReferenceTable, item.Reference.ReferenceColumn, item.SourceValue)
-		if !ok {
-			return nil, fmt.Errorf("session migration deferred FK %s.%s has no row map for %s.%s=%q",
-				item.Table, item.Column, item.Reference.ReferenceTable, item.Reference.ReferenceColumn, item.SourceValue)
-		}
-		setClause := sessionMigrationQuoteIdentifier(item.Column) + " = ?"
-		if item.Table == "memory_source_revisions" && item.Column == "superseded_by_revision" {
-			// Binding the copied successor is part of the copy, not a new source
-			// observation. Preserve the inserted timestamp against ON UPDATE.
-			setClause += ", updated_at = updated_at"
-		}
-		query := "UPDATE " + sessionMigrationQuoteIdentifier(item.Table) +
-			" SET " + setClause + " WHERE " +
-			sessionMigrationQuoteIdentifier(item.PrimaryKey) + " = ?"
-		updateResult, err := tx.ExecContext(ctx, query, targetValue, item.TargetKey)
-		if err != nil {
-			return nil, err
-		}
-		affected, _ := updateResult.RowsAffected()
-		if affected != 1 {
-			return nil, fmt.Errorf("session migration deferred FK %s.%s updated %d rows", item.Table, item.Column, affected)
-		}
-	}
-	// Public projection decisions are durable input to a later copy. Preserve
-	// only the validated current decisions, not the source's queued work/leases.
-	// Vector materialization still belongs to the existing migration reindex.
-	projectionIDs := make([]string, 0, len(memoryProjectionOps))
-	for id := range memoryProjectionOps {
-		projectionIDs = append(projectionIDs, id)
-	}
-	sort.Strings(projectionIDs)
-	for _, sourceDocumentID := range projectionIDs {
-		projection := memoryProjectionOps[sourceDocumentID]
-		sourceMemoryID := strings.TrimPrefix(sourceDocumentID, "memory:"+req.SourceSessionID+":")
-		targetMemoryID, found := keyMaps.target("memories", "id", sourceMemoryID)
-		if !found { // The decision's canonical memory no longer exists.
-			continue
-		}
-		targetRevision, _ := keyMaps.target("memory_source_revisions", "source_revision", projection.SourceRevision)
-		targetDocumentID := "memory:" + req.TargetSessionID + ":" + targetMemoryID
-		item := &MemoryVectorOutboxItem{
-			ContractVersion: MemoryVectorOutboxContract, ChatSessionID: req.TargetSessionID,
-			SourceRevision: targetRevision, DocumentID: targetDocumentID, Operation: projection.Operation,
-			OperationKey:        sessionMigrationStringHash("migration_public_projection", req.TargetSessionID, targetRevision, targetDocumentID),
-			RequiredSourceState: "active", Status: "completed",
-		}
-		if projection.Operation == "upsert" {
-			document, err := json.Marshal(map[string]any{
-				"ID": targetDocumentID, "Tier": "memory", "ChatSessionID": req.TargetSessionID,
-				"SourceTable": "memories", "SourceRowID": targetMemoryID, "SchemaVersion": "memory.v2",
-				"DocumentText": projection.DocumentText,
-				"Metadata":     memoryVectorVerificationMetadata(targetRevision, MemorySourceRevisionContract, MemoryPublicProjectionIndex, projection.DocumentText),
-			})
-			if err != nil {
-				return nil, err
-			}
-			item.DocumentJSON = string(document)
-		}
-		if _, err := enqueueMemoryVectorOperation(ctx, tx, item); err != nil {
-			return nil, err
-		}
-		var targetOutboxID string
-		if err := tx.QueryRowContext(ctx, `SELECT id FROM memory_vector_outbox WHERE operation_key=?`, item.OperationKey).Scan(&targetOutboxID); err != nil {
-			return nil, err
-		}
-		sourceOutboxID := strconv.FormatInt(projection.OutboxID, 10)
-		if err := keyMaps.put("memory_vector_outbox", "id", sourceOutboxID, targetOutboxID); err != nil {
-			return nil, err
-		}
-		if err := keyMaps.recordArtifactKey(ctx, tx, migrationID, "memory_vector_outbox", "id", sourceOutboxID, targetOutboxID, "alternate_key"); err != nil {
+	m.activeRevisions = sessionMigrationActiveSourceRevisions(sourceRows["memory_source_revisions"])
+	for _, step := range []func(context.Context) error{
+		m.repairProjections, m.copyTables, m.bindDeferredKeys, m.copyProjections,
+	} {
+		if err := step(ctx); err != nil {
 			return nil, err
 		}
 	}
-	if err := keyMaps.batches.flush(ctx, tx); err != nil {
+	if err := m.maps.batches.flush(ctx, tx); err != nil {
 		return nil, err
 	}
 	if err := sessionMigrationVerifyAndPersistRelationalParity(
-		ctx, tx, migrationID, manifest, sourceRows, sourceHashes, req.TargetSessionID, keyMaps,
+		ctx, tx, m.migrationID, manifest, sourceRows, m.sourceHashes, req.TargetSessionID, m.maps,
 	); err != nil {
 		return nil, err
 	}
-	expectedIDs := make([]string, 0, len(vectorExpected))
-	for id := range vectorExpected {
+	expectedIDs := make([]string, 0, len(m.vectorExpected))
+	for id := range m.vectorExpected {
 		expectedIDs = append(expectedIDs, id)
 	}
 	sort.Strings(expectedIDs)
-	if err := insertSessionMigrationExpectedVectors(ctx, tx, migrationID, expectedIDs, vectorExpected); err != nil {
+	if err := insertSessionMigrationExpectedVectors(ctx, tx, m.migrationID, expectedIDs, m.vectorExpected); err != nil {
 		return nil, err
 	}
-	if err := sessionMigrationPersistVectorExpectedParityTx(ctx, tx, migrationID, vectorExpected); err != nil {
+	if err := sessionMigrationPersistVectorExpectedParityTx(ctx, tx, m.migrationID, m.vectorExpected); err != nil {
 		return nil, err
 	}
-	if err := sessionMigrationUpsertSagaStepTx(ctx, tx, migrationID, "relational_copy", "completed", requestHash,
-		fmt.Sprintf(`{"row_map_count":%d}`, rowMapCount), ""); err != nil {
+	if err := m.step(ctx, "relational_copy", "completed", fmt.Sprintf(`{"row_map_count":%d}`, m.rowMapCount)); err != nil {
 		return nil, err
 	}
-	if err := sessionMigrationUpsertSagaStepTx(ctx, tx, migrationID, "vector_expected_ids", "completed", requestHash,
-		fmt.Sprintf(`{"expected_count":%d}`, len(expectedIDs)), ""); err != nil {
+	if err := m.step(ctx, "vector_expected_ids", "completed", fmt.Sprintf(`{"expected_count":%d}`, len(expectedIDs))); err != nil {
 		return nil, err
 	}
 	countsJSON, _ := json.Marshal(counts)
@@ -885,17 +674,300 @@ func completeSessionMigrationSnapshotTx(ctx context.Context, tx *sql.Tx, req Ses
 		    completed_at = CURRENT_TIMESTAMP(3),
 		    updated_at = CURRENT_TIMESTAMP(3)
 		WHERE id = ?
-	`, string(countsJSON), migrationID); err != nil {
+	`, string(countsJSON), m.migrationID); err != nil {
 		return nil, err
 	}
 	return &sessionMigrationManifestExecution{
-		MigrationID:           migrationID,
+		MigrationID:           m.migrationID,
 		Counts:                counts,
-		RowMapCount:           rowMapCount,
+		RowMapCount:           m.rowMapCount,
 		VectorExpectedCount:   len(expectedIDs),
 		TargetStarterReplaced: targetStarter,
-		EntityIDMap:           keyMaps.forward["entity_identities.stable_entity_id"],
+		EntityIDMap:           m.maps.forward["entity_identities.stable_entity_id"],
 	}, nil
+}
+
+// sessionMigrationSnapshot copies one ordered snapshot of a session into the
+// target session, inside one transaction.
+type sessionMigrationSnapshot struct {
+	tx          *sql.Tx
+	req         SessionMigrationCompleteRequest
+	manifest    []SessionMigrationManifestEntry
+	sourceRows  map[string][]sessionMigrationRow
+	readSource  func(SessionMigrationManifestEntry, SessionMigrationExecutionPlan) ([]sessionMigrationRow, error)
+	migrationID int64
+	requestHash string
+
+	maps            *sessionMigrationKeyMaps
+	projections     map[string]sessionMigrationMemoryProjectionOperation
+	activeRevisions map[string]struct{}
+	deferred        []sessionMigrationDeferredFK
+	vectorExpected  map[string]SessionMigrationVectorDocument
+	rowMapCount     int
+	sourceHashes    map[string]string
+}
+
+// step records how far the migration has come.
+func (m *sessionMigrationSnapshot) step(ctx context.Context, name, status, resultJSON string) error {
+	return sessionMigrationUpsertSagaStepTx(ctx, m.tx, m.migrationID, name, status, m.requestHash, resultJSON, "")
+}
+
+// deleteTargetStarter makes room for the first message of the source session.
+func (m *sessionMigrationSnapshot) deleteTargetStarter(ctx context.Context) error {
+	deleted, err := m.tx.ExecContext(ctx, `
+		DELETE FROM chat_logs
+		WHERE chat_session_id = ? AND turn_index = 0 AND LOWER(TRIM(role)) = 'assistant'
+	`, m.req.TargetSessionID)
+	if err != nil {
+		return fmt.Errorf("replace target starter turn: %w", err)
+	}
+	affected, err := deleted.RowsAffected()
+	if err != nil || affected != 1 {
+		return fmt.Errorf("replace target starter turn: expected 1 row, got %d", affected)
+	}
+	return nil
+}
+
+// readProjections reads what was decided about the public text of each memory.
+func (m *sessionMigrationSnapshot) readProjections() (err error) {
+	m.projections, err = sessionMigrationMemoryProjectionOperations(
+		m.sourceRows["memory_vector_outbox"], m.sourceRows["memory_source_revisions"], m.req.SourceSessionID,
+	)
+	return err
+}
+
+// repairProjections: older copies omitted outbox receipts, although their
+// canonical extraction remains intact. Rebuild only absent receipts through the
+// shared projection policy. Keep the repair and copy atomic, including source
+// receipt rollback.
+func (m *sessionMigrationSnapshot) repairProjections(ctx context.Context) error {
+	if m.req.RebuildPublicProjection == nil {
+		return nil
+	}
+	currentByTurn := map[int]sessionMigrationRow{}
+	for _, row := range m.sourceRows["memory_source_revisions"] {
+		if _, active := m.activeRevisions[row.Values["source_revision"].Text]; active &&
+			row.Values["derived_admission_state"].Text == "committed" && row.Values["derived_index_version"].Text == MemoryPublicProjectionIndex {
+			currentByTurn[sessionMigrationCellInt(row.Values["turn_index"])] = row
+		}
+	}
+	repaired := false
+	for _, memory := range m.sourceRows["memories"] {
+		memoryID := memory.Values["id"].Text
+		documentID := "memory:" + m.req.SourceSessionID + ":" + memoryID
+		if _, present := m.projections[documentID]; present {
+			continue
+		}
+		source, present := currentByTurn[sessionMigrationCellInt(memory.Values["turn_index"])]
+		if !present {
+			continue // Existing missing-authority handling still owns absent sources.
+		}
+		if err := sessionMigrationValidateAdmissionResult(source); err != nil {
+			return err
+		}
+		revision := source.Values["source_revision"].Text
+		text := strings.TrimSpace(m.req.RebuildPublicProjection(source.Values["derived_result_json"].Text, memory.Values["evidence"].Text))
+		item := &MemoryVectorOutboxItem{
+			ContractVersion: MemoryVectorOutboxContract, ChatSessionID: m.req.SourceSessionID,
+			SourceRevision: revision, DocumentID: documentID, Operation: "delete",
+			OperationKey:        sessionMigrationStringHash("migration_projection_repair", m.req.SourceSessionID, revision, documentID),
+			RequiredSourceState: "active", Status: "completed",
+		}
+		if text != "" {
+			item.Operation = "upsert"
+			document, err := json.Marshal(map[string]any{
+				"ID": documentID, "Tier": "memory", "ChatSessionID": m.req.SourceSessionID,
+				"SourceTable": "memories", "SourceRowID": memoryID, "SchemaVersion": "memory.v2",
+				"DocumentText": text,
+				"Metadata":     memoryVectorVerificationMetadata(revision, MemorySourceRevisionContract, MemoryPublicProjectionIndex, text),
+			})
+			if err != nil {
+				return err
+			}
+			item.DocumentJSON = string(document)
+		}
+		if _, err := enqueueMemoryVectorOperation(ctx, m.tx, item); err != nil {
+			return err
+		}
+		repaired = true
+	}
+	if !repaired {
+		return nil
+	}
+	for _, entry := range m.manifest {
+		if entry.Table != "memory_vector_outbox" {
+			continue
+		}
+		plan, _ := SessionMigrationExecutionPlanFor(entry.Table)
+		rows, err := sessionMigrationReadManifestRows(ctx, m.tx, entry, plan, m.req.SourceSessionID)
+		if err != nil {
+			return err
+		}
+		m.sourceRows[entry.Table] = rows
+	}
+	return m.readProjections()
+}
+
+// copyTables copies the rows of every table that the manifest copies.
+func (m *sessionMigrationSnapshot) copyTables(ctx context.Context) error {
+	for _, entry := range m.manifest {
+		if entry.Policy != SessionMigrationPolicyCopy {
+			plan, _ := SessionMigrationExecutionPlanFor(entry.Table)
+			m.sourceHashes[entry.Table] = sessionMigrationReadyForParity(entry, plan, m.sourceRows[entry.Table], m.req.SourceSessionID)
+		}
+	}
+	for _, entry := range m.manifest {
+		if entry.Policy != SessionMigrationPolicyCopy {
+			continue
+		}
+		plan, _ := SessionMigrationExecutionPlanFor(entry.Table)
+		if m.readSource != nil && sessionMigrationCopiedFromDatabase(entry) {
+			rows, err := m.readSource(entry, plan)
+			if err != nil {
+				return fmt.Errorf("session migration source snapshot %s: %w", entry.Table, err)
+			}
+			m.sourceRows[entry.Table] = rows
+		}
+		copyRows := sessionMigrationTableCopy{
+			tx: m.tx, migrationID: m.migrationID, entry: entry, plan: plan, targetSessionID: m.req.TargetSessionID, maps: m.maps,
+			copied: func(row sessionMigrationPreparedRow) error { return m.rowCopied(entry, plan, row) },
+		}
+		for _, sourceRow := range m.sourceRows[entry.Table] {
+			if err := copyRows.add(ctx, sourceRow); err != nil {
+				return fmt.Errorf("session migration copy %s: %w", entry.Table, err)
+			}
+		}
+		if err := copyRows.flush(ctx); err != nil {
+			return fmt.Errorf("session migration copy %s: %w", entry.Table, err)
+		}
+		m.sourceHashes[entry.Table] = sessionMigrationReadyForParity(entry, plan, m.sourceRows[entry.Table], m.req.SourceSessionID)
+	}
+	return nil
+}
+
+// rowCopied notes what is left to do for a copied row: keys to fill in later
+// and the vector it should have.
+func (m *sessionMigrationSnapshot) rowCopied(entry SessionMigrationManifestEntry, plan SessionMigrationExecutionPlan, row sessionMigrationPreparedRow) error {
+	sourceRow, targetRow := row.source, row.target
+	m.deferred = append(m.deferred, row.deferred...)
+	m.rowMapCount++
+	expected, ok := sessionMigrationExpectedVectorDocument(m.migrationID, entry.Table, plan, sourceRow, targetRow, m.req.SourceSessionID, m.req.TargetSessionID)
+	if ok && entry.Table == "precise_memory_units" {
+		ok = sessionMigrationPreciseVectorSourceActive(sourceRow, m.activeRevisions)
+	}
+	if ok && entry.Table == "memories" {
+		sourceMemoryID := strings.TrimSpace(sourceRow.Values[plan.PrimaryKey[0]].Text)
+		sourceDocumentID := "memory:" + m.req.SourceSessionID + ":" + sourceMemoryID
+		projection, found := m.projections[sourceDocumentID]
+		if !found {
+			return fmt.Errorf("session migration memory public projection authority is missing for %s; run canonical force reindex before retrying migration", sourceDocumentID)
+		}
+		if projection.SourceTurn != sessionMigrationCellInt(sourceRow.Values["turn_index"]) {
+			return fmt.Errorf("session migration memory public projection turn mismatch for %s; run canonical force reindex before retrying migration", sourceDocumentID)
+		}
+		if projection.Operation == "delete" {
+			ok = false
+		} else {
+			expected.DocumentText = projection.DocumentText
+		}
+	}
+	if ok {
+		if previous, duplicate := m.vectorExpected[expected.ID]; duplicate && previous.SourceTable != expected.SourceTable {
+			return fmt.Errorf("session migration vector expected ID collision %q", expected.ID)
+		}
+		// Only the ids and their tables count from here on.
+		expected.DocumentText, expected.EmbeddingJSON = "", ""
+		m.vectorExpected[expected.ID] = expected
+	}
+	return nil
+}
+
+// bindDeferredKeys fills in the keys that point to rows copied later.
+func (m *sessionMigrationSnapshot) bindDeferredKeys(ctx context.Context) error {
+	for _, item := range m.deferred {
+		targetValue, ok := m.maps.target(item.Reference.ReferenceTable, item.Reference.ReferenceColumn, item.SourceValue)
+		if !ok {
+			return fmt.Errorf("session migration deferred FK %s.%s has no row map for %s.%s=%q",
+				item.Table, item.Column, item.Reference.ReferenceTable, item.Reference.ReferenceColumn, item.SourceValue)
+		}
+		setClause := sessionMigrationQuoteIdentifier(item.Column) + " = ?"
+		if item.Table == "memory_source_revisions" && item.Column == "superseded_by_revision" {
+			// Binding the copied successor is part of the copy, not a new source
+			// observation. Preserve the inserted timestamp against ON UPDATE.
+			setClause += ", updated_at = updated_at"
+		}
+		query := "UPDATE " + sessionMigrationQuoteIdentifier(item.Table) +
+			" SET " + setClause + " WHERE " +
+			sessionMigrationQuoteIdentifier(item.PrimaryKey) + " = ?"
+		updateResult, err := m.tx.ExecContext(ctx, query, targetValue, item.TargetKey)
+		if err != nil {
+			return err
+		}
+		affected, _ := updateResult.RowsAffected()
+		if affected != 1 {
+			return fmt.Errorf("session migration deferred FK %s.%s updated %d rows", item.Table, item.Column, affected)
+		}
+	}
+	return nil
+}
+
+// copyProjections: public projection decisions are durable input to a later
+// copy. Preserve only the validated current decisions, not the source's queued
+// work/leases. Vector materialization still belongs to the existing migration
+// reindex.
+func (m *sessionMigrationSnapshot) copyProjections(ctx context.Context) error {
+	projectionIDs := make([]string, 0, len(m.projections))
+	for id := range m.projections {
+		projectionIDs = append(projectionIDs, id)
+	}
+	sort.Strings(projectionIDs)
+	for _, sourceDocumentID := range projectionIDs {
+		if err := m.copyProjection(ctx, sourceDocumentID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (m *sessionMigrationSnapshot) copyProjection(ctx context.Context, sourceDocumentID string) error {
+	projection := m.projections[sourceDocumentID]
+	sourceMemoryID := strings.TrimPrefix(sourceDocumentID, "memory:"+m.req.SourceSessionID+":")
+	targetMemoryID, found := m.maps.target("memories", "id", sourceMemoryID)
+	if !found { // The decision's canonical memory no longer exists.
+		return nil
+	}
+	targetRevision, _ := m.maps.target("memory_source_revisions", "source_revision", projection.SourceRevision)
+	targetDocumentID := "memory:" + m.req.TargetSessionID + ":" + targetMemoryID
+	item := &MemoryVectorOutboxItem{
+		ContractVersion: MemoryVectorOutboxContract, ChatSessionID: m.req.TargetSessionID,
+		SourceRevision: targetRevision, DocumentID: targetDocumentID, Operation: projection.Operation,
+		OperationKey:        sessionMigrationStringHash("migration_public_projection", m.req.TargetSessionID, targetRevision, targetDocumentID),
+		RequiredSourceState: "active", Status: "completed",
+	}
+	if projection.Operation == "upsert" {
+		document, err := json.Marshal(map[string]any{
+			"ID": targetDocumentID, "Tier": "memory", "ChatSessionID": m.req.TargetSessionID,
+			"SourceTable": "memories", "SourceRowID": targetMemoryID, "SchemaVersion": "memory.v2",
+			"DocumentText": projection.DocumentText,
+			"Metadata":     memoryVectorVerificationMetadata(targetRevision, MemorySourceRevisionContract, MemoryPublicProjectionIndex, projection.DocumentText),
+		})
+		if err != nil {
+			return err
+		}
+		item.DocumentJSON = string(document)
+	}
+	if _, err := enqueueMemoryVectorOperation(ctx, m.tx, item); err != nil {
+		return err
+	}
+	var targetOutboxID string
+	if err := m.tx.QueryRowContext(ctx, `SELECT id FROM memory_vector_outbox WHERE operation_key=?`, item.OperationKey).Scan(&targetOutboxID); err != nil {
+		return err
+	}
+	sourceOutboxID := strconv.FormatInt(projection.OutboxID, 10)
+	if err := m.maps.put("memory_vector_outbox", "id", sourceOutboxID, targetOutboxID); err != nil {
+		return err
+	}
+	return m.maps.recordArtifactKey(ctx, m.tx, m.migrationID, "memory_vector_outbox", "id", sourceOutboxID, targetOutboxID, "alternate_key")
 }
 
 type sessionMigrationMemoryProjectionOperation struct {
