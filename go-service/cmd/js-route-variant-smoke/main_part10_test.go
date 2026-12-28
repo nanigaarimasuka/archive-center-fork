@@ -40,7 +40,7 @@ func TestArchiveCenterJSPersonaCapsuleUIMarkers(t *testing.T) {
 		`persona.status.candidateProposed`,
 		`["persona", t('persona.tab')]`,
 		`data-tab-jump="' + id + '"`,
-		`class="mo-subtabs mo-settings-subtabs mo-extension-subtabs"`,
+		`subtabRowHtml("mo-subtabs mo-settings-subtabs mo-extension-subtabs", [`,
 		`data-tab-panel="${_settingsActiveTab}"`,
 		`id="mo-persona-capsule-root"`,
 		`data-persona-capsule-create="true"`,

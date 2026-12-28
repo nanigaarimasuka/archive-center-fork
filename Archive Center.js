@@ -1,8 +1,8 @@
 //@name Archive Center Fork
-//@display-name Archive Center Fork 4.9.0.38
+//@display-name Archive Center Fork 4.9.0.39
 //@author memory-scaffold
 //@api 3.0
-//@version 4.9.0.38
+//@version 4.9.0.39
 //@update-url https://raw.githubusercontent.com/nanigaarimasuka/archive-center-fork/custom/release/Archive%20Center.js
 
 // ════════════════════════════════════════════════════════════════
@@ -39,7 +39,7 @@
   const LOG_PREFIX = "[MemOrch]";
   // The upstream release this fork is based on, then the fork revision.
   // Risu offers an update when the @version above grows.
-  const VERSION = "4.9.0.38";
+  const VERSION = "4.9.0.39";
   const BUILD_ID = VERSION;
   const BUILD_CHANNEL = "stable";
   const BUILD_TIME = "2026-09-27 KST";
@@ -48395,6 +48395,171 @@ button:disabled,input:disabled,select:disabled,textarea:disabled{opacity:.45;cur
     </div>`;
   }
 
+  // The style of this build, also after the plugin was loaded again in the same
+  // iframe.
+  function applyPanelStyle() {
+    let style = document.getElementById("mo-panel-style");
+    if (!style) {
+      style = document.createElement("style");
+      style.id = "mo-panel-style";
+      document.head.appendChild(style);
+    }
+    style.textContent = PANEL_CSS;
+  }
+
+  // Where the settings are kept, for the status line.
+  function settingsStorageView() {
+    const mode = String((_settingsStorageStatus && _settingsStorageStatus.mode) || "uninitialized");
+    const label = ({
+      device_local: "device-local (verified)",
+      plugin_storage_legacy: "pluginStorage (compatibility)",
+      iframe_cache: "iframe cache only",
+      default: "default (not restored)",
+      unavailable: "unavailable",
+      uninitialized: "not initialized",
+    })[mode] || mode;
+    const dot = mode === "device_local"
+      ? "mo-dot-ok"
+      : (mode === "plugin_storage_legacy" ? "mo-dot-warn" : "mo-dot-skipped");
+    const detail = String((_settingsStorageStatus && _settingsStorageStatus.detail) || "");
+    return { label, dot, detail };
+  }
+
+  function dashboardLabels() {
+    return {
+      plugin: t("dash.status.plugin"),
+      sessionId: t("dash.status.sessionId"),
+      bridgeHealth: t("dash.status.bridgeHealth"),
+      supervisorHealthTest: t("dash.status.supervisorHealthTest"),
+      search: t("dash.status.search"),
+      supervisorCall: t("dash.status.supervisorCall"),
+      guideMode: t("dash.status.guideMode"),
+      injection: t("dash.status.injection"),
+      save: t("dash.status.save"),
+      complete: t("dash.status.complete"),
+      turnEngine: t("dash.status.turnEngine"),
+      runtimeSync: t("dash.status.runtimeSync"),
+      retryQueue: t("dash.status.retryQueue"),
+      queueStorage: t("dash.status.queueStorage"),
+      streamingHook: t("dash.status.streamingHook"),
+      autoRollback: t("dash.status.autoRollback"),
+      rerollReplacement: t("dash.status.rerollReplacement"),
+      sessionRouting: t("dash.status.sessionRouting"),
+      sessionDeleteSync: t("dash.status.sessionDeleteSync"),
+      activeChatBackfill: t("dash.status.activeChatBackfill"),
+      personaCapsule: t("persona.tab"),
+      completeTurn: t("dash.status.completeTurn"),
+      maintenanceQueue: t("dash.status.maintenanceQueue"),
+      lastError: t("dash.status.lastError"),
+    };
+  }
+
+  // The guide mode that the last turn was written with.
+  function lastGuideModeState() {
+    const lastGuideTrace = Array.isArray(_turnHistory) && _turnHistory.length > 0 ? _turnHistory[_turnHistory.length - 1] : null;
+    const lastGuideSupervisor = lastGuideTrace && lastGuideTrace.supervisor && typeof lastGuideTrace.supervisor === "object" ? lastGuideTrace.supervisor : null;
+    return lastGuideSupervisor && lastGuideSupervisor.guideMode
+      ? { status: "ok", detail: String(lastGuideSupervisor.guideMode) + (lastGuideSupervisor.guideModeBasis ? " / " + String(lastGuideSupervisor.guideModeBasis) : "") }
+      : { status: "unknown", detail: t("dash.status.value.notYet") };
+  }
+
+  function subtabRowHtml(rowClass, tabs, activeTab) {
+    return '<div class="' + rowClass + '" role="tablist">' + tabs.map(([id, label, hidden]) => {
+      const active = activeTab === id;
+      return '<button type="button" role="tab" aria-selected="' + active + '" tabindex="' + (active ? '0' : '-1')
+        + '" class="mo-subtab-btn' + (active ? ' is-active' : '') + '" data-tab-jump="' + id + '"'
+        + (hidden ? ' style="display:none"' : '') + '>' + escapeAttr(label) + '</button>';
+    }).join('') + '</div>';
+  }
+
+  function settingsSubtabsHtml(activeTab, debug) {
+    return subtabRowHtml("mo-subtabs mo-settings-subtabs", [
+      ["settings", t('settings.tab.general')],
+      ["review", t('settings.tab.review')],
+      ["prompt", t('settings.tab.prompt')],
+      ["dashboard", t('settings.tab.dashboard')],
+      ["debug", t('settings.tab.debug'), !debug],
+    ], activeTab);
+  }
+
+  function extensionsSubtabsHtml(activeTab) {
+    return subtabRowHtml("mo-subtabs mo-settings-subtabs mo-extension-subtabs", [
+      ["reference", t('settings.tab.reference')],
+      ["persona", t('persona.tab')],
+      ["lorebook", t('settings.tab.lorebook')],
+      ["memory-preprocessing", "전처리 다중 에이전트"],
+      ["jev", "Jev"],
+      ["body-tracking", "주기·임신"],
+      ["find-replace", t('findReplace.tab')],
+    ], activeTab);
+  }
+
+  function extensionPanelHtml(tab) {
+    switch (tab) {
+      case "memory-preprocessing":
+        return '<div id="mo-memory-preprocessing-root" class="mo-memory-feature">전처리 설정을 불러오는 중입니다…</div>';
+      case "jev":
+        return '<div id="mo-jev-root" class="mo-memory-feature">Jev 설정을 불러오는 중입니다…</div>';
+      case "body-tracking":
+        return '<div id="mo-body-tracking-root">주기 설정을 불러오는 중입니다…</div>';
+      case "find-replace":
+        return '<div id="mo-find-replace-root" class="mo-memory-feature"></div>';
+      case "persona":
+        return '<div id="mo-persona-capsule-root">' + renderPersonaCapsuleSection() + '</div>';
+      case "lorebook":
+        return renderReferenceUsageSettingsPanel("lorebook") + '<div id="mo-lorebook-reference-root">' + renderLorebookReferenceManagementSection() + '</div>';
+      default:
+        return renderReferenceUsageSettingsPanel("reference") + '<div id="mo-reference-library-root">' + renderReferenceLibrarySection() + '</div>';
+    }
+  }
+
+  // The extensions that ask the backend for what they show.
+  function loadExtensionPanel(tab) {
+    const load = {
+      "lorebook": loadLorebookReferenceManagementProjection,
+      "memory-preprocessing": loadMemoryPreprocessingPanel,
+      "jev": loadJevPanel,
+      "body-tracking": loadBodyTrackingPanel,
+      "find-replace": loadFindReplacePanel,
+    }[tab];
+    if (load) load().catch(() => {});
+  }
+
+  function loadPanelDashboard(overlay, s, renderRequestId) {
+    loadDashboardViewModel(runtimeState, s, lastGuideModeState()).then(vm => {
+      if (renderRequestId !== _settingsPanelRenderRequestId) return null;
+      overlay.querySelector('#mo-dashboard').innerHTML = renderDashboardViewModel(vm, dashboardLabels());
+      return getCurrentChatSessionIdForView().then(loadSummaryFailures);
+    }).then(failureState => {
+      if (!failureState || renderRequestId !== _settingsPanelRenderRequestId) return;
+      const dashboardEl = overlay.querySelector('#mo-dashboard');
+      if (dashboardEl) dashboardEl.insertAdjacentHTML("afterbegin", renderSummaryFailureCard(failureState));
+    }).catch(err => warnLog('dashboard render failed:', err.message));
+  }
+
+  // The memory tabs show what is stored as soon as it is read; the panel is
+  // open meanwhile, and stays open when reading fails.
+  async function loadPanelExplorer(activePrimaryTab) {
+    try {
+      const currentSid = await getCurrentChatSessionIdForView();
+      const resolvedSid = currentSid !== SESSION_FALLBACK ? currentSid : null;
+      _explorer.activeChatSessionId = resolvedSid; // Sprint 2-G: 현재 활성 채팅 세션 기록
+      const inspectionSessionId = String(_timelineState.selectedSessionId || _timelineState.sessionId || resolvedSid || "");
+      await explorerChangeSession(inspectionSessionId, false);
+      await explorerFetchSessions();
+      // Only the management panel lists summary failures.
+      if (activePrimaryTab === "memory_admin") await loadSummaryFailures(inspectionSessionId);
+      if (activePrimaryTab === "archive") await explorerLoadTab(_explorer.activeTab, true);
+      await refreshExplorerUI();
+    } catch {
+      // explorer init 실패는 무시하되, 미리 켜 둔 로딩 표시는 끈다
+      const unpaged = { trust: _explorer.trust, world: _explorer.worldGraph, entities: _explorer.entities }[_explorer.activeTab];
+      const pending = unpaged || explorerPagedStateForTab(_explorer.activeTab);
+      if (pending) pending.loading = false;
+      refreshExplorerUI().catch(() => {});
+    }
+  }
+
   async function renderSettingsPanel(options) {
     try {
       options = options || {};
@@ -48416,32 +48581,12 @@ button:disabled,input:disabled,select:disabled,textarea:disabled{opacity:.45;cur
         existing.remove();
       }
 
-      // 같은 iframe에서 플러그인을 다시 불러와도 현재 빌드의 CSS를 사용한다.
-      let style = document.getElementById("mo-panel-style");
-      if (!style) {
-        style = document.createElement("style");
-        style.id = "mo-panel-style";
-        document.head.appendChild(style);
-      }
-      style.textContent = PANEL_CSS;
+      applyPanelStyle();
 
       const s = getSettings();
       const memoryBudgets = s.memoryDeliveryBudgets || DEFAULT_SETTINGS.memoryDeliveryBudgets;
       const rs = runtimeState;
       const effectiveCritic = resolveEffectiveCriticConfig(s);
-      const settingsStorageMode = String((_settingsStorageStatus && _settingsStorageStatus.mode) || "uninitialized");
-      const settingsStorageLabel = ({
-        device_local: "device-local (verified)",
-        plugin_storage_legacy: "pluginStorage (compatibility)",
-        iframe_cache: "iframe cache only",
-        default: "default (not restored)",
-        unavailable: "unavailable",
-        uninitialized: "not initialized",
-      })[settingsStorageMode] || settingsStorageMode;
-      const settingsStorageDot = settingsStorageMode === "device_local"
-        ? "mo-dot-ok"
-        : (settingsStorageMode === "plugin_storage_legacy" ? "mo-dot-warn" : "mo-dot-skipped");
-      const settingsStorageDetail = String((_settingsStorageStatus && _settingsStorageStatus.detail) || "");
       if (!s.debug && _settingsActiveTab === "debug") {
         _settingsActiveTab = "settings";
       }
@@ -48449,76 +48594,17 @@ button:disabled,input:disabled,select:disabled,textarea:disabled{opacity:.45;cur
         _settingsActiveTab = "timeline";
       }
 
-      const dashLabel = {
-        plugin: t("dash.status.plugin"),
-        sessionId: t("dash.status.sessionId"),
-        bridgeHealth: t("dash.status.bridgeHealth"),
-        supervisorHealthTest: t("dash.status.supervisorHealthTest"),
-        search: t("dash.status.search"),
-        supervisorCall: t("dash.status.supervisorCall"),
-        guideMode: t("dash.status.guideMode"),
-        injection: t("dash.status.injection"),
-        save: t("dash.status.save"),
-        complete: t("dash.status.complete"),
-        turnEngine: t("dash.status.turnEngine"),
-        runtimeSync: t("dash.status.runtimeSync"),
-        retryQueue: t("dash.status.retryQueue"),
-        queueStorage: t("dash.status.queueStorage"),
-        streamingHook: t("dash.status.streamingHook"),
-        autoRollback: t("dash.status.autoRollback"),
-        rerollReplacement: t("dash.status.rerollReplacement"),
-        sessionRouting: t("dash.status.sessionRouting"),
-        sessionDeleteSync: t("dash.status.sessionDeleteSync"),
-        activeChatBackfill: t("dash.status.activeChatBackfill"),
-        personaCapsule: t("persona.tab"),
-        completeTurn: t("dash.status.completeTurn"),
-        maintenanceQueue: t("dash.status.maintenanceQueue"),
-        lastError: t("dash.status.lastError"),
-      };
-      const lastGuideTrace = Array.isArray(_turnHistory) && _turnHistory.length > 0 ? _turnHistory[_turnHistory.length - 1] : null;
-      const lastGuideSupervisor = lastGuideTrace && lastGuideTrace.supervisor && typeof lastGuideTrace.supervisor === "object" ? lastGuideTrace.supervisor : null;
-      const guideModeDashboardState = lastGuideSupervisor && lastGuideSupervisor.guideMode
-        ? { status: "ok", detail: String(lastGuideSupervisor.guideMode) + (lastGuideSupervisor.guideModeBasis ? " / " + String(lastGuideSupervisor.guideModeBasis) : "") }
-        : { status: "unknown", detail: t("dash.status.value.notYet") };
+      const storage = settingsStorageView();
       const settingsFamilyActive = SETTINGS_FAMILY_TABS.includes(_settingsActiveTab);
       const extensionsFamilyActive = EXTENSION_FAMILY_TABS.includes(_settingsActiveTab);
       if (_settingsActiveTab === "persona") {
         await personaCapsuleResolveSessionDefaults();
       }
 
-      const settingsSubtabsHtml = (activeTab) => {
-        const tabs = [
-          ["settings", t('settings.tab.general')],
-          ["review", t('settings.tab.review')],
-          ["prompt", t('settings.tab.prompt')],
-          ["dashboard", t('settings.tab.dashboard')],
-          ["debug", t('settings.tab.debug')],
-        ];
-        const tabButtons = tabs.map(([id, label]) => {
-          const debugAttrs = id === "debug" ? ' style="' + (s.debug ? '' : 'display:none') + '"' : '';
-          return '<button type="button" role="tab" aria-selected="' + (activeTab === id ? 'true' : 'false') + '" tabindex="' + (activeTab === id ? '0' : '-1') + '" class="mo-subtab-btn' + (activeTab === id ? ' is-active' : '') + '" data-tab-jump="' + id + '"' + debugAttrs + '>' + escapeAttr(label) + '</button>';
-        }).join("");
-        return '<div class="mo-subtabs mo-settings-subtabs" role="tablist">' + tabButtons + '</div>';
-      };
-      const extensionsSubtabsHtml = (activeTab) => {
-        const tabs = [
-          ["reference", t('settings.tab.reference')],
-          ["persona", t('persona.tab')],
-          ["lorebook", t('settings.tab.lorebook')],
-          ["memory-preprocessing", "전처리 다중 에이전트"],
-          ["jev", "Jev"],
-          ["body-tracking", "주기·임신"],
-          ["find-replace", t('findReplace.tab')],
-        ];
-        return '<div class="mo-subtabs mo-settings-subtabs mo-extension-subtabs" role="tablist">' + tabs.map(([id, label]) =>
-          '<button type="button" role="tab" aria-selected="' + (activeTab === id ? 'true' : 'false') + '" tabindex="' + (activeTab === id ? '0' : '-1') + '" class="mo-subtab-btn' + (activeTab === id ? ' is-active' : '') + '" data-tab-jump="' + id + '">' + escapeAttr(label) + '</button>'
-        ).join('') + '</div>';
-      };
       const settingsDatabaseResetButtonHtml = s.debug
         ? '<button type="button" class="mo-btn mo-btn-danger-solid mo-settings-db-reset-btn" id="mo-admin-db-reset-btn" title="' + escapeAttr(t("databaseReset.title")) + '">' + escapeAttr(t("databaseReset.button")) + '</button>'
         : "";
-      const settingsTopActive = settingsFamilyActive;
-      const activePrimaryTab = settingsTopActive ? "settings" : (extensionsFamilyActive ? "extensions" : _settingsActiveTab);
+      const activePrimaryTab = settingsFamilyActive ? "settings" : (extensionsFamilyActive ? "extensions" : _settingsActiveTab);
       if (activePrimaryTab === "archive") explorerShowTabLoading(_explorer.activeTab);
 
       const html = `
@@ -48532,9 +48618,9 @@ button:disabled,input:disabled,select:disabled,textarea:disabled{opacity:.45;cur
       </div>
     </div>
     <div class="mo-hdr-actions">
-      ${settingsTopActive ? '<button class="mo-btn mo-btn-danger-solid mo-hdr-danger-btn" id="mo-debug-hard-reset-btn" style="' + (s.debug ? '' : 'display:none') + '" title="' + escapeAttr(t('routing.hardReset.title')) + '">' + t('settings.btn.hardResetCurrentSessionMapping') + '</button>' : ''}
-      ${settingsTopActive ? '<button class="mo-btn mo-btn-danger-solid mo-hdr-danger-btn" id="mo-admin-db-reset-header-btn" style="' + (s.debug ? '' : 'display:none') + '" title="' + escapeAttr(t('databaseReset.title')) + '">' + escapeAttr(t('databaseReset.button')) + '</button>' : ''}
-      ${settingsTopActive ? '<button class="mo-debug-toggle' + (s.debug ? ' is-on' : '') + '" id="mo-debug-header-btn" aria-pressed="' + (s.debug ? 'true' : 'false') + '">' + t('settings.label.debug') + '</button>' : ''}
+      ${settingsFamilyActive ? '<button class="mo-btn mo-btn-danger-solid mo-hdr-danger-btn" id="mo-debug-hard-reset-btn" style="' + (s.debug ? '' : 'display:none') + '" title="' + escapeAttr(t('routing.hardReset.title')) + '">' + t('settings.btn.hardResetCurrentSessionMapping') + '</button>' : ''}
+      ${settingsFamilyActive ? '<button class="mo-btn mo-btn-danger-solid mo-hdr-danger-btn" id="mo-admin-db-reset-header-btn" style="' + (s.debug ? '' : 'display:none') + '" title="' + escapeAttr(t('databaseReset.title')) + '">' + escapeAttr(t('databaseReset.button')) + '</button>' : ''}
+      ${settingsFamilyActive ? '<button class="mo-debug-toggle' + (s.debug ? ' is-on' : '') + '" id="mo-debug-header-btn" aria-pressed="' + (s.debug ? 'true' : 'false') + '">' + t('settings.label.debug') + '</button>' : ''}
       <button class="mo-close" id="mo-close-btn" aria-label="Close">✕</button>
     </div>
   </div>
@@ -48547,7 +48633,7 @@ button:disabled,input:disabled,select:disabled,textarea:disabled{opacity:.45;cur
         <button role="tab" aria-selected="${_settingsActiveTab === "archive" ? "true" : "false"}" tabindex="${_settingsActiveTab === "archive" ? "0" : "-1"}" class="mo-tab-btn${_settingsActiveTab === "archive" ? " is-active" : ""}" data-tab="archive">${escapeAttr(t('settings.tab.explore'))}</button>
         <button role="tab" aria-selected="${_settingsActiveTab === "memory_admin" ? "true" : "false"}" tabindex="${_settingsActiveTab === "memory_admin" ? "0" : "-1"}" class="mo-tab-btn${_settingsActiveTab === "memory_admin" ? " is-active" : ""}" data-tab="memory_admin">${escapeAttr(t('settings.tab.memoryManagement'))}</button>
         <button role="tab" aria-selected="${extensionsFamilyActive ? "true" : "false"}" tabindex="${extensionsFamilyActive ? "0" : "-1"}" class="mo-tab-btn${extensionsFamilyActive ? " is-active" : ""}" data-tab="reference">${escapeAttr(t('settings.tab.extensions'))}</button>
-        <button role="tab" aria-selected="${settingsTopActive ? "true" : "false"}" tabindex="${settingsTopActive ? "0" : "-1"}" class="mo-tab-btn${settingsTopActive ? " is-active" : ""}" data-tab="settings">${escapeAttr(t('settings.tab.settings'))}</button>
+        <button role="tab" aria-selected="${settingsFamilyActive ? "true" : "false"}" tabindex="${settingsFamilyActive ? "0" : "-1"}" class="mo-tab-btn${settingsFamilyActive ? " is-active" : ""}" data-tab="settings">${escapeAttr(t('settings.tab.settings'))}</button>
       </div>
     </nav>
 
@@ -48560,7 +48646,7 @@ button:disabled,input:disabled,select:disabled,textarea:disabled{opacity:.45;cur
     ` : ""}
 
     ${activePrimaryTab === "settings" ? `
-    ${settingsSubtabsHtml(_settingsActiveTab)}
+    ${settingsSubtabsHtml(_settingsActiveTab, s.debug)}
     <div class="mo-tab-panel${_settingsActiveTab === "dashboard" ? " is-active" : ""}" role="tabpanel" aria-hidden="${_settingsActiveTab === "dashboard" ? "false" : "true"}" data-tab-panel="dashboard">
     <!-- dashboard panel -->
     <div class="mo-dash" id="mo-dashboard">
@@ -48581,19 +48667,7 @@ button:disabled,input:disabled,select:disabled,textarea:disabled{opacity:.45;cur
     ${activePrimaryTab === "extensions" ? `
     ${extensionsSubtabsHtml(_settingsActiveTab)}
     <div class="mo-tab-panel is-active" role="tabpanel" aria-hidden="false" data-tab-panel="${_settingsActiveTab}">
-      ${_settingsActiveTab === "memory-preprocessing"
-        ? '<div id="mo-memory-preprocessing-root" class="mo-memory-feature">전처리 설정을 불러오는 중입니다…</div>'
-        : _settingsActiveTab === "jev"
-        ? '<div id="mo-jev-root" class="mo-memory-feature">Jev 설정을 불러오는 중입니다…</div>'
-        : _settingsActiveTab === "body-tracking"
-        ? '<div id="mo-body-tracking-root">주기 설정을 불러오는 중입니다…</div>'
-        : _settingsActiveTab === "find-replace"
-        ? '<div id="mo-find-replace-root" class="mo-memory-feature"></div>'
-        : _settingsActiveTab === "persona"
-        ? '<div id="mo-persona-capsule-root">' + renderPersonaCapsuleSection() + '</div>'
-        : (_settingsActiveTab === "lorebook"
-          ? renderReferenceUsageSettingsPanel("lorebook") + '<div id="mo-lorebook-reference-root">' + renderLorebookReferenceManagementSection() + '</div>'
-          : renderReferenceUsageSettingsPanel("reference") + '<div id="mo-reference-library-root">' + renderReferenceLibrarySection() + '</div>')}
+      ${extensionPanelHtml(_settingsActiveTab)}
     </div>
     ` : ""}
 
@@ -48625,7 +48699,7 @@ button:disabled,input:disabled,select:disabled,textarea:disabled{opacity:.45;cur
 
     <div class="mo-tab-panel${_settingsActiveTab === "settings" ? " is-active" : ""}" role="tabpanel" aria-hidden="${_settingsActiveTab === "settings" ? "false" : "true"}" data-tab-panel="settings">
 
-${renderSettingsStatusSection(s, effectiveCritic, settingsStorageDot, settingsStorageDetail, settingsStorageLabel)}
+${renderSettingsStatusSection(s, effectiveCritic, storage.dot, storage.detail, storage.label)}
 
     <!-- ▸ Publisher + Critic LLM Split -->
     <div class="mo-section">${t('settings.section.pluginMainLlm')} | ${t('settings.section.subLlm')}</div>
@@ -48684,17 +48758,7 @@ ${renderDebugTabPanel(s, settingsDatabaseResetButtonHtml, rs)}
 
       attachSettingsEvents();
       // Keep connection settings editable while the backend status request is pending.
-      if (settingsFamilyActive) {
-        loadDashboardViewModel(rs, s, guideModeDashboardState).then(vm => {
-          if (renderRequestId !== _settingsPanelRenderRequestId) return null;
-          overlay.querySelector('#mo-dashboard').innerHTML = renderDashboardViewModel(vm, dashLabel);
-          return getCurrentChatSessionIdForView().then(loadSummaryFailures);
-        }).then(failureState => {
-          if (!failureState || renderRequestId !== _settingsPanelRenderRequestId) return;
-          const dashboardEl = overlay.querySelector('#mo-dashboard');
-          if (dashboardEl) dashboardEl.insertAdjacentHTML("afterbegin", renderSummaryFailureCard(failureState));
-        }).catch(err => warnLog('dashboard render failed:', err.message));
-      }
+      if (settingsFamilyActive) loadPanelDashboard(overlay, s, renderRequestId);
       if (activePrimaryTab === "settings" && s.debug) {
         attachStep17VisibilityEvents();
         attachStep17ReleaseGateEvents();
@@ -48706,43 +48770,8 @@ ${renderDebugTabPanel(s, settingsDatabaseResetButtonHtml, rs)}
         loadTimelineData(true, selectedTimelineSessionId ? { sessionId: selectedTimelineSessionId } : undefined);
       }
 
-      // Sprint 2-E: Explorer 초기 데이터 로드 (비동기, 실패해도 패널 자체는 열림)
-      if (activePrimaryTab === "archive" || activePrimaryTab === "memory_admin") (async () => {
-        try {
-          const currentSid = await getCurrentChatSessionIdForView();
-          const resolvedSid = currentSid !== SESSION_FALLBACK ? currentSid : null;
-          _explorer.activeChatSessionId = resolvedSid; // Sprint 2-G: 현재 활성 채팅 세션 기록
-          const inspectionSessionId = String(_timelineState.selectedSessionId || _timelineState.sessionId || resolvedSid || "");
-          await explorerChangeSession(inspectionSessionId, false);
-          await explorerFetchSessions();
-          // Only the management panel lists summary failures.
-          if (activePrimaryTab === "memory_admin") await loadSummaryFailures(inspectionSessionId);
-          if (activePrimaryTab === "archive") await explorerLoadTab(_explorer.activeTab, true);
-          await refreshExplorerUI();
-        } catch {
-          // explorer init 실패는 무시하되, 미리 켜 둔 로딩 표시는 끈다
-          const unpaged = { trust: _explorer.trust, world: _explorer.worldGraph, entities: _explorer.entities }[_explorer.activeTab];
-          const pending = unpaged || explorerPagedStateForTab(_explorer.activeTab);
-          if (pending) pending.loading = false;
-          refreshExplorerUI().catch(() => {});
-        }
-      })();
-
-      if (activePrimaryTab === "extensions" && _settingsActiveTab === "lorebook") {
-        loadLorebookReferenceManagementProjection().catch(() => {});
-      }
-      if (activePrimaryTab === "extensions" && _settingsActiveTab === "memory-preprocessing") {
-        loadMemoryPreprocessingPanel().catch(() => {});
-      }
-      if (activePrimaryTab === "extensions" && _settingsActiveTab === "jev") {
-        loadJevPanel().catch(() => {});
-      }
-      if (activePrimaryTab === "extensions" && _settingsActiveTab === "body-tracking") {
-        loadBodyTrackingPanel().catch(() => {});
-      }
-      if (activePrimaryTab === "extensions" && _settingsActiveTab === "find-replace") {
-        loadFindReplacePanel().catch(() => {});
-      }
+      if (activePrimaryTab === "archive" || activePrimaryTab === "memory_admin") loadPanelExplorer(activePrimaryTab);
+      if (activePrimaryTab === "extensions") loadExtensionPanel(_settingsActiveTab);
 
       // iframe을 fullscreen으로 보이게 한다
       if (!recompose && R && typeof R.showContainer === "function") {

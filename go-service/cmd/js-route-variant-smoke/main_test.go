@@ -834,7 +834,7 @@ func TestSeq01NarrativeGuideAutoTraceDashboardAndLegacyCleanupMarkers(t *testing
 		`"settings.label.narrativeGuideMode.help": "Auto does not infer genre from story keywords; it uses Standard. Genre-specific modes apply only when selected explicitly."`,
 		`<select id="mo-narrativeGuideMode">`,
 		`guide_mode: requestedGuideMode`,
-		`const guideModeDashboardState = lastGuideSupervisor && lastGuideSupervisor.guideMode`,
+		`return lastGuideSupervisor && lastGuideSupervisor.guideMode`,
 		`guide_mode_state: guideModeDashboardState`,
 		`renderDashboardViewModel(vm, dashLabel)`,
 		`delete merged.projectMainProvider; delete merged.projectMainModel;`,
@@ -1284,7 +1284,7 @@ func TestArchiveCenterJSI18nFrameworkMarkers(t *testing.T) {
 		`<h2>Archive Center</h2>`,
 		`<span class="mo-hdr-ver">${VERSION}</span>`,
 		`${t('dash.section.turnTrace')}`,
-		"const settingsSubtabsHtml = (activeTab) => {",
+		"function settingsSubtabsHtml(activeTab, debug) {",
 		`t('explorer.chatLogs.loading')`,
 	}
 	for _, needle := range required {

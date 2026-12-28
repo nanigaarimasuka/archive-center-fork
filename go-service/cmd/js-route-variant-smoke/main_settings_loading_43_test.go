@@ -10,6 +10,7 @@ import (
 func TestSettings43OpensBeforeBackendStatusAndPreservesEdits(t *testing.T) {
 	src := readArchiveCenterJS(t)
 	functions := strings.Join([]string{
+		extractJSFunctionsForTest(t, src, "applyPanelStyle", "settingsStorageView", "dashboardLabels", "lastGuideModeState", "subtabRowHtml", "settingsSubtabsHtml", "loadPanelDashboard"),
 		extractArchiveCenterJSAsyncFunction(t, src, "renderSettingsPanel"),
 		extractArchiveCenterJSFunction(t, src, "renderSettingsStatusSection"),
 		extractArchiveCenterJSFunction(t, src, "renderLlmPanel"),

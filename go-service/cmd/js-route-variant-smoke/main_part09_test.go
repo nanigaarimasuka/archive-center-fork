@@ -514,7 +514,7 @@ func TestArchiveCenterJSPremiumPanelVisualContract(t *testing.T) {
 		`<div class="mo-panel mo-app-shell">`, `<span class="mo-brand-mark" aria-hidden="true">AC</span>`,
 		`<nav class="mo-app-nav" aria-label="Archive Center">`, `<div class="mo-tabs" id="mo-main-tabs" role="tablist">`,
 		`<main class="mo-workspace">`, `role="tabpanel" aria-hidden=`, `data-tab-panel="timeline"`, `role="tab" aria-selected=`,
-		`<div class="mo-subtabs mo-settings-subtabs" role="tablist">`, `class="mo-subtabs mo-settings-subtabs mo-extension-subtabs"`,
+		`subtabRowHtml("mo-subtabs mo-settings-subtabs", [`, `subtabRowHtml("mo-subtabs mo-settings-subtabs mo-extension-subtabs", [`,
 		`overlay.setAttribute("data-active-primary-tab", activePrimaryTab)`, `activePrimaryTab === "timeline" ?`,
 		`activePrimaryTab === "archive" ?`, `activePrimaryTab === "memory_admin" ?`, `activePrimaryTab === "extensions" ?`, `activePrimaryTab === "settings" ?`,
 		`else footer.hidden = _settingsActiveTab !== "settings"`,
@@ -546,14 +546,15 @@ func TestArchiveCenterJSPremiumPanelVisualContract(t *testing.T) {
 	if count := strings.Count(settings, `id="mo-admin-db-reset-btn"`); count != 1 {
 		t.Fatalf("Settings must render one bound database-reset action, got %d", count)
 	}
-	if !strings.Contains(settings, `return '<div class="mo-subtabs mo-settings-subtabs" role="tablist">' + tabButtons + '</div>';`) {
+	subtabs := extractJSFunctionsForTest(t, src, "subtabRowHtml", "settingsSubtabsHtml")
+	if !strings.Contains(subtabs, `return '<div class="' + rowClass + '" role="tablist">' + tabs.map(`) {
 		t.Fatal("Settings tablist must contain tab buttons only")
 	}
 	if count := strings.Count(settings, `${settingsSubtabsHtml(`); count != 1 {
 		t.Fatalf("Settings primary route must render one shared subtab bar, got %d", count)
 	}
-	for _, marker := range []string{`["dashboard", t('settings.tab.dashboard')]`, `["debug", t('settings.tab.debug')]`, `data-tab-jump="' + id + '"`} {
-		if !strings.Contains(settings, marker) {
+	for _, marker := range []string{`["dashboard", t('settings.tab.dashboard')]`, `["debug", t('settings.tab.debug'), !debug]`, `data-tab-jump="' + id + '"`} {
+		if !strings.Contains(subtabs, marker) {
 			t.Fatalf("Settings nested status/advanced navigation missing %q", marker)
 		}
 	}
