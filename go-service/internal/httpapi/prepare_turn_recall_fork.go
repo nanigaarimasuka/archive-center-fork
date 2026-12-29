@@ -202,6 +202,12 @@ func (query *prepareTurnDistinctiveQuery) terms(anchors ...string) []string {
 }
 
 func prepareTurnRecallTermBreak(r rune) bool {
+	switch {
+	case r >= 'a' && r <= 'z', r >= '가' && r <= '힣':
+		return false
+	case r <= ' ':
+		return true
+	}
 	return !(r == '_' || r == '-' || unicode.IsLetter(r) || unicode.IsNumber(r))
 }
 
@@ -274,9 +280,16 @@ type prepareTurnSupportText struct {
 	hasTerms, hasDistinctive bool
 }
 
+func (t *prepareTurnSupportText) splitText() []string {
+	if t.words == nil {
+		t.words = prepareTurnRecallWords(t.text)
+	}
+	return t.words
+}
+
 func (t *prepareTurnSupportText) distinctiveTerms() []string {
 	if !t.hasDistinctive {
-		t.distinctive, t.hasDistinctive = prepareTurnDistinctiveRecallTerms(t.text), true
+		t.distinctive, t.hasDistinctive = distinctiveRecallTerms(t.splitText()), true
 	}
 	return t.distinctive
 }
@@ -292,15 +305,12 @@ func (t *prepareTurnSupportText) eligible(query string, anchors ...string) bool 
 	if query == "" || t.text == "" {
 		return query == "" && t.text != ""
 	}
-	if t.words == nil {
-		t.words = prepareTurnRecallWords(t.text)
-	}
 	prepared := prepareTurnSupportQueryFor(query, anchors)
-	if prepared.phrases.sharedWith(t.words, func(word string) bool { return slices.Contains(t.distinctiveTerms(), word) }) {
+	if prepared.phrases.sharedWith(t.splitText(), func(word string) bool { return slices.Contains(t.distinctiveTerms(), word) }) {
 		return true
 	}
 	if !t.hasTerms {
-		t.terms, t.hasTerms = prepareTurnRecallTerms(t.text), true
+		t.terms, t.hasTerms = recallTermsOf(slices.Values(t.splitText())), true
 	}
 	overlap := 0
 	for _, term := range t.terms {

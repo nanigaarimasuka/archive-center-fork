@@ -5,11 +5,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"iter"
 	"math"
 	"slices"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/risulongmemory/archive-center-go/internal/dto"
@@ -878,8 +880,9 @@ type prepareTurnRecallMemory struct {
 func prepareTurnPrepareRecallMemory(item store.Memory) prepareTurnRecallMemory {
 	text := prepareTurnMemoryRelevanceText(item)
 	parsed := parseJSONMapShared(item.SummaryJSON) // read only
+	words := prepareTurnRecallWords(text)
 	terms := map[string]bool{}
-	for _, term := range prepareTurnRecallTerms(text) {
+	for _, term := range recallTermsOf(slices.Values(words)) {
 		terms[term] = true
 	}
 	anchors := prepareTurnMemoryStructuredAnchors(item)
@@ -888,7 +891,7 @@ func prepareTurnPrepareRecallMemory(item store.Memory) prepareTurnRecallMemory {
 		needles[i] = normalizePrepareTurnEntityNeedle(anchor)
 	}
 	return prepareTurnRecallMemory{text: text, anchors: anchors, anchorNeedles: needles, terms: terms,
-		words: prepareTurnRecallWords(text), distinctive: prepareTurnDistinctiveRecallTerms(text),
+		words: words, distinctive: distinctiveRecallTerms(words),
 		protected: len(sliceFromAny(parsed["protected_secrets"])) > 0 || len(sliceFromAny(parsed["character_identity_accuracy"])) > 0}
 }
 
@@ -1010,63 +1013,67 @@ func prepareTurnDistinctiveRecallOverlapCount(queryTerms []string, text string) 
 // from the lexical proof so a character name alone cannot reactivate every old
 // memory attached to that character.
 func prepareTurnDistinctiveRecallTerms(text string, anchors ...string) []string {
-	all := prepareTurnRecallWords(text)
-	counts := map[string]int{}
-	lengths := []int{}
-	for _, term := range all {
-		term = strings.TrimSpace(term)
-		if term != "" {
-			counts[term]++
-			lengths = append(lengths, utf8.RuneCountInString(term))
+	return distinctiveRecallTerms(prepareTurnRecallWords(text), anchors...)
+}
+
+// distinctiveRecallTerms leaves out the words that say little: the shortest
+// ones, and short ones that repeat. Without any other word it returns all.
+func distinctiveRecallTerms(words []string, anchors ...string) []string {
+	if len(words) == 0 {
+		return []string{}
+	}
+	type wordUse struct {
+		length, count int
+		used          bool
+	}
+	uses := make(map[string]*wordUse, len(words))
+	lengths := make([]int, len(words))
+	for i, word := range words {
+		use := uses[word]
+		if use == nil {
+			use = &wordUse{length: utf8.RuneCountInString(word)}
+			uses[word] = use
 		}
+		use.count++
+		lengths[i] = use.length
 	}
-	sort.Ints(lengths)
-	medianLength := 0
-	minimumLength := 0
-	if len(lengths) > 0 {
-		medianLength = lengths[len(lengths)/2]
-		minimumLength = lengths[0]
-	}
+	slices.Sort(lengths)
+	shortest, median := lengths[0], lengths[len(lengths)/2]
 	excluded := map[string]bool{}
 	for _, anchor := range anchors {
 		for _, term := range prepareTurnRecallTerms(anchor) {
 			excluded[term] = true
 		}
 	}
-	out := []string{}
-	seen := map[string]bool{}
-	for _, term := range all {
-		term = strings.TrimSpace(term)
-		termLength := utf8.RuneCountInString(term)
-		lowInformationRepeat := counts[term] > 1 && termLength < medianLength
-		shortestTier := len(lengths) > 1 && termLength == minimumLength
-		if term == "" || seen[term] || excluded[term] || lowInformationRepeat || shortestTier {
+	terms := []string{}
+	distinctive := false
+	formSeen := make(map[string]bool, len(uses))
+	add := func(form string) {
+		if !excluded[form] && !formSeen[form] {
+			formSeen[form] = true
+			terms = append(terms, form)
+		}
+	}
+	for _, word := range words {
+		use := uses[word]
+		if use.used || excluded[word] || use.count > 1 && use.length < median || len(words) > 1 && use.length == shortest {
 			continue
 		}
-		seen[term] = true
-		out = append(out, term)
-	}
-	if len(out) > 0 {
-		forms := []string{}
-		// Forms are already lowercase tokens; preserve first-seen order without
-		// repeatedly normalizing and scanning every previously collected form.
-		formSeen := map[string]bool{}
-		for _, term := range out {
-			for _, form := range prepareTurnRecallTermForms(term) {
-				if !excluded[form] && !formSeen[form] {
-					formSeen[form] = true
-					forms = append(forms, form)
-				}
-			}
+		use.used, distinctive = true, true
+		add(word)
+		if stem, ok := prepareTurnRecallTermStem(word); ok {
+			add(stem)
 		}
-		return forms
 	}
-	for _, term := range prepareTurnRecallTerms(text) {
+	if distinctive {
+		return terms
+	}
+	for _, term := range recallTermsOf(slices.Values(words)) {
 		if !excluded[term] {
-			out = append(out, term)
+			terms = append(terms, term)
 		}
 	}
-	return out
+	return terms
 }
 
 // The lexical proof grows with request complexity instead of using short/long
@@ -1136,50 +1143,64 @@ func prepareTurnDirectEntityMentionRank(rawUserInput, characterName string, alia
 var prepareTurnRecallTermSuffixes = []string{"에게서는", "으로부터", "에서는", "에게서", "으로는", "까지는", "처럼", "부터", "까지", "보다", "에게", "에서", "으로", "은", "는", "이", "가", "을", "를", "와", "과", "도", "만", "로"}
 
 func prepareTurnRecallTermForms(term string) []string {
-	out := []string{term}
-	if last, _ := utf8.DecodeLastRuneInString(term); last < '가' || last > '힣' {
-		return out // every suffix ends in Hangul
+	if stem, ok := prepareTurnRecallTermStem(term); ok {
+		return []string{term, stem}
 	}
-	for _, suffix := range prepareTurnRecallTermSuffixes {
-		if !strings.HasSuffix(term, suffix) {
-			continue
-		}
-		stem := strings.TrimSuffix(term, suffix)
-		runes := []rune(stem)
-		if len(runes) < 2 {
-			continue
-		}
-		hangul := true
-		for _, r := range runes {
-			if r < '가' || r > '힣' {
-				hangul = false
-				break
-			}
-		}
-		if hangul {
-			out = append(out, stem)
-			break
-		}
-	}
-	return out
+	return []string{term}
 }
 
+// prepareTurnRecallTermStem returns a Korean word without its particle.
+func prepareTurnRecallTermStem(term string) (string, bool) {
+	if len(term) < 3 || !hangulSyllableAt(term, len(term)-3) {
+		return "", false // every suffix ends in Hangul
+	}
+	for _, suffix := range prepareTurnRecallTermSuffixes {
+		if stem, ok := strings.CutSuffix(term, suffix); ok && len(stem) >= len("가가") && allHangulSyllables(stem) {
+			return stem, true
+		}
+	}
+	return "", false
+}
+
+func allHangulSyllables(text string) bool {
+	for i := 0; i < len(text); i += 3 {
+		if !hangulSyllableAt(text, i) {
+			return false
+		}
+	}
+	return true
+}
+
+// recallTermSets are the sets of terms that prepareTurnRecallTerms fills.
+var recallTermSets = sync.Pool{New: func() any { return map[string]bool{} }}
+
 func prepareTurnRecallTerms(text string) []string {
+	return recallTermsOf(strings.FieldsFuncSeq(lowerText(text), prepareTurnRecallTermBreak))
+}
+
+// recallTermsOf returns the distinct words, each followed by its stem.
+func recallTermsOf(words iter.Seq[string]) []string {
 	// Every distinct word adds its forms, also when an earlier word's form
 	// already equals it: the terms must not depend on the order of the words.
-	const seenWord, seenForm = 1, 2
-	seen := map[string]int{}
+	seen := recallTermSets.Get().(map[string]bool) // true: as a word, false: only as a form
+	defer func() {
+		clear(seen)
+		recallTermSets.Put(seen)
+	}()
 	out := []string{}
-	for term := range strings.FieldsFuncSeq(lowerText(text), prepareTurnRecallTermBreak) {
-		term = strings.TrimSpace(term)
-		if term == "" || seen[term]&seenWord != 0 {
+	for term := range words {
+		isWord, isForm := seen[term]
+		if isWord {
 			continue
 		}
-		seen[term] |= seenWord
-		for _, form := range prepareTurnRecallTermForms(term) {
-			if seen[form]&seenForm == 0 {
-				seen[form] |= seenForm
-				out = append(out, form)
+		seen[term] = true
+		if !isForm {
+			out = append(out, term)
+		}
+		if stem, ok := prepareTurnRecallTermStem(term); ok {
+			if _, known := seen[stem]; !known {
+				seen[stem] = false
+				out = append(out, stem)
 			}
 		}
 	}
