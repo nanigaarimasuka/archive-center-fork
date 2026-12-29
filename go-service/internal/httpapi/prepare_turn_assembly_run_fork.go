@@ -6,7 +6,6 @@ import (
 	"maps"
 	"reflect"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -119,8 +118,7 @@ type prepareTurnAssembly struct {
 	characterRelationshipIrrelevantDropped int
 	typedVoiceProjectionDeferred           int
 	fieldStoryClock                        map[string]any
-	currentEntityNames                     []string
-	currentSceneEntityNames                []string
+	charObjectiveLines                     []string
 
 	// From addPendingThreads.
 	beforePending               prepareTurnFactFragment
@@ -750,215 +748,6 @@ func (run *prepareTurnAssembly) addWorldRules() {
 	run.worldRulesForInjection, run.worldRuleLines, run.selectedWorldRuleSignatures, run.worldRuleIrrelevantDropped, run.worldRulePersistentSelected = run.projectWorld(&run.out, run.artifactHydration)
 }
 
-// addCharacters adds the characters' states and relationships.
-func (run *prepareTurnAssembly) addCharacters() {
-	run.fragmentStart = prepareTurnFactFragmentStart(&run.out)
-	run.charLines = make([]string, 0, len(run.charStates))
-	charObjectiveLines := make([]string, 0, len(run.charStates))
-	run.charRelationshipLines = make([]string, 0, len(run.charStates))
-	type characterCandidate struct {
-		state             store.CharacterState
-		name              string
-		stateText         string
-		relationships     string
-		speechStyle       string
-		detail            string
-		sceneActive       bool
-		directMentionRank int
-		supportOverlap    int
-		sourceOrder       int
-	}
-	characterCandidates := make([]characterCandidate, 0, len(run.charStates))
-	var reversibleValues []store.StatusCurrentValue
-
-	if run.perspectiveInput != nil {
-		reversibleValues, run.fieldStoryClock = run.perspectiveInput.ReversibleValues, run.perspectiveInput.StoryClock
-	}
-	fieldCurrentReadings := prepareTurnCharacterFieldCurrentReadings(run.narrativeCurrentStates, reversibleValues, run.fieldStoryClock)
-	run.currentEntityNames = run.entityScope.Known
-	currentEntityAliases := prepareTurnExplicitAliasLists(run.entityIdentityAliases)
-	run.currentSceneEntityNames = run.entityScope.Scene
-	for sourceOrder, cs := range run.charStates {
-		name := strings.TrimSpace(cs.CharacterName)
-		sceneActive := prepareTurnRelationshipNameInList(name, run.objectiveEntityNames)
-		state := ""
-		speechStyle := ""
-		if sceneActive {
-			// Existing character-state rows remain a read-only compatibility
-			// surface until source-backed rebuild has materialized their
-			// reversible fields. New writes no longer put reversible current
-			// values in this legacy projection.
-			state = prepareTurnSurfaceText(sanitizeLegacyReversibleMap(parseSurfacePayload(cs.StatusJSON)))
-			speechPayload := parseSurfacePayload(cs.SpeechStyleJSON)
-			manualPrinciples := store.CharacterManualVoicePrinciples(cs)
-			if speechMap := mapFromAny(speechPayload); extractionStringFromAny(speechMap["contract_version"]) == voiceBehaviorProjectionContractVersion || speechMap["manual_overrides"] != nil || len(manualPrinciples) > 0 {
-				// 3.9-D owns durable modeling. 3.9-E will own scoped,
-				// privacy-aware delivery; the legacy character surface must not
-				// become a parallel injection path for the typed projection.
-				run.typedVoiceProjectionDeferred++
-				// Explicit operator settings have no story-source revision. Use
-				// the existing manual character surface and its budget; automatic
-				// principles still use the scoped typed delivery owner.
-				manual := map[string]any{}
-				for key, value := range mapFromAny(speechMap["manual_overrides"]) {
-					manual[key] = value
-				}
-				if len(manualPrinciples) > 0 {
-					manual["principles"] = manualPrinciples
-				}
-				if len(manual) > 0 {
-					speechStyle = "manual_override=" + prepareTurnSurfaceText(manual)
-				}
-			} else {
-				speechStyle = prepareTurnSurfaceText(speechPayload)
-			}
-		}
-		relationships, relationshipDropped := prepareTurnRelevantRelationshipSurface(cs.RelationshipsJSON, name, run.rawUserInput, run.currentSceneEntityNames, run.currentEntityNames)
-		run.characterRelationshipIrrelevantDropped += relationshipDropped
-		parts := []string{}
-		if state != "" {
-			parts = append(parts, "state="+state)
-		}
-		if speechStyle != "" {
-			parts = append(parts, "speech_style="+speechStyle)
-		}
-		if relationships != "" {
-			parts = append(parts, "relationships="+relationships)
-		}
-		detail := compactPrepareTurnLine(strings.Join(parts, "; "), 0)
-		if name == "" && detail == "" {
-			continue
-		}
-		directMentionRank := prepareTurnDirectEntityMentionRank(run.rawUserInput, name, currentEntityAliases)
-		if !sceneActive && relationships == "" {
-			run.characterIrrelevantDropped++
-			continue
-		}
-		characterCandidates = append(characterCandidates, characterCandidate{
-			state:             cs,
-			name:              name,
-			stateText:         state,
-			relationships:     relationships,
-			speechStyle:       speechStyle,
-			detail:            detail,
-			sceneActive:       sceneActive,
-			directMentionRank: directMentionRank,
-			supportOverlap:    prepareTurnRecallOverlapCount(run.relationshipQuery, name+" "+detail),
-			sourceOrder:       sourceOrder,
-		})
-	}
-	sort.SliceStable(characterCandidates, func(i, j int) bool {
-		left, right := characterCandidates[i], characterCandidates[j]
-		if left.directMentionRank != right.directMentionRank {
-			return left.directMentionRank > right.directMentionRank
-		}
-		if left.supportOverlap != right.supportOverlap {
-			return left.supportOverlap > right.supportOverlap
-		}
-		if left.state.TurnIndex != right.state.TurnIndex {
-			return left.state.TurnIndex > right.state.TurnIndex
-		}
-		return left.sourceOrder < right.sourceOrder
-	})
-	for _, candidate := range characterCandidates {
-		name := candidate.name
-		state := candidate.stateText
-		relationships := candidate.relationships
-		speechStyle := candidate.speechStyle
-		detail := candidate.detail
-		charLine := fmt.Sprintf("- %s: %s", name, detail)
-		run.charLines = append(run.charLines, charLine)
-		objectiveParts := []string{}
-		if state != "" {
-			objectiveParts = append(objectiveParts, "state="+state)
-		}
-		if speechStyle != "" {
-			objectiveParts = append(objectiveParts, "speech_style="+speechStyle)
-		}
-		if candidate.sceneActive {
-			if objective := compactPrepareTurnLine(strings.Join(objectiveParts, "; "), 0); objective != "" {
-				line := fmt.Sprintf("- %s: %s", name, objective)
-				charObjectiveLines = append(charObjectiveLines, line)
-				seedStart := len(run.out.PriorityFactSeeds)
-				appendPrepareTurnPrioritySourceMetadata(&run.out, "character_objective", "character_states", "required", line,
-					prepareTurnPriorityStoredOccurrence("character_states", candidate.state.ID, "objective"),
-					prepareTurnPriorityStoredRowID(candidate.state.ID), candidate.state.TurnIndex, 0, false, "general", "", nil)
-				prepareTurnAttachCharacterFieldContext(&run.out, seedStart, candidate.state, fieldCurrentReadings)
-			}
-		}
-		if relationships != "" {
-			line := fmt.Sprintf("- %s: relationships=%s", name, compactPrepareTurnLine(relationships, 0))
-			run.charRelationshipLines = append(run.charRelationshipLines, line)
-			seedStart := len(run.out.PriorityFactSeeds)
-			appendPrepareTurnPrioritySourceMetadata(&run.out, "subjective_relationship", "character_states", "required", line,
-				prepareTurnPriorityStoredOccurrence("character_states", candidate.state.ID, "relationship"),
-				prepareTurnPriorityStoredRowID(candidate.state.ID), candidate.state.TurnIndex, 0, false, "perspective_scoped", name, []string{name})
-			prepareTurnAttachCharacterFieldContext(&run.out, seedStart, candidate.state, fieldCurrentReadings)
-		}
-	}
-	run.out.CharacterMemorySupport = buildPrepareTurnCharacterMemorySupport(
-		extractionStringFromAny(run.characterMemoryReadContext["chat_session_id"]),
-		run.charStates,
-		run.entityScope,
-		run.perspectiveContext,
-		run.characterMemoryReadContext,
-	)
-	for _, raw := range outputFidelityLineageSlice(run.out.CharacterMemorySupport["eligible_items"]) {
-		item := mapFromAny(raw)
-		line := strings.TrimSpace(stringFromMap(item, "text"))
-		switch stringFromMap(item, "class") {
-		case "character_objective":
-			charObjectiveLines = append(charObjectiveLines, line)
-		case "subjective_relationship":
-			run.charRelationshipLines = append(run.charRelationshipLines, line)
-		default:
-			continue
-		}
-		prepareTurnAppendCharacterMemorySource(&run.out, item)
-	}
-	if run.perspectiveInput != nil && run.perspectiveInput.BodyTracking != nil {
-		bodyNames := make([]string, 0, len(run.perspectiveInput.BodyTracking.Config.Characters))
-		for _, character := range run.perspectiveInput.BodyTracking.Config.Characters {
-			bodyNames = append(bodyNames, character.CharacterName)
-		}
-		bodyScope := buildPrepareTurnRequestEntityScopeWithAliases(run.rawUserInput, run.recollectionContext.currentEntities, bodyNames, run.entityIdentityAliases, run.recollectionContext.currentAssistantContext, extractionStringFromAny(run.perspectiveContext["current_pov"]))
-		prepareTurnAppendBodyTracking(&run.out, run.perspectiveInput.BodyTracking, bodyScope, run.perspectiveContext, run.fieldStoryClock)
-	}
-	run.out.CharacterText = makePrepareTurnSection("[Characters]", run.charLines)
-	run.out.CharacterObjectiveText = makePrepareTurnSection("[Character Objective States]", charObjectiveLines)
-	if run.interactionPublicCandidateText != "" {
-		interactionSources := map[string]map[string]any{}
-		if run.perspectiveInput != nil {
-			for _, raw := range run.perspectiveInput.InteractionItems {
-				item := mapFromAny(raw)
-				interactionSources[strings.TrimSpace(stringFromMap(item, "line"))] = item
-			}
-		}
-		for _, line := range prepareTurnDeliveryItems(run.interactionPublicCandidateText) {
-			run.charRelationshipLines = append(run.charRelationshipLines, line)
-			item := interactionSources[strings.TrimSpace(line)]
-			sourceTable, visibility := "character_states", "source_scoped"
-			var rowID any
-			if id := stringFromMap(item, "unit_id"); id != "" {
-				sourceTable, rowID = "precise_memory_units", id
-				visibility = stringFromMap(item, "visibility")
-			}
-			seedStart := len(run.out.PriorityFactSeeds)
-			appendPrepareTurnPrioritySourceMetadata(&run.out, "subjective_relationship", sourceTable, "required", line,
-				stringFromMap(item, "source_ref"), rowID, intFromAny(item["source_turn"], 0), 0, false,
-				visibility, stringFromMap(item, "perspective_owner"), stringsFromAny(item["allowed_viewers"]))
-			for i := seedStart; i < len(run.out.PriorityFactSeeds); i++ {
-				seed := &run.out.PriorityFactSeeds[i]
-				seed.RenderedSourceTable = "character_states"
-				seed.Fact = prepareTurnAttachWholeSourceContext([]prepareTurnPriorityMemoryFact{seed.Fact}, seed.Fact.SourcePath, seed.Fact.Text)[0]
-				seed.Fact.TemporalContext = mapFromAny(item["temporal_context"])
-			}
-		}
-		run.out.Counts["active_interaction_candidate_count"] = run.interactionCandidateCount
-	}
-	run.out.CharacterRelationshipText = makePrepareTurnSection("[Character Relationships]", run.charRelationshipLines)
-}
-
 // projectPending adds the open threads.
 //
 
@@ -1219,7 +1008,7 @@ func (run *prepareTurnAssembly) projectCanon(out *prepareTurnInjectionAssembly, 
 			layer = "state"
 		}
 		if layer == "relationship_state" {
-			filtered, dropped := prepareTurnRelevantCanonicalRelationshipSurface(cl.Content, run.rawUserInput, run.currentSceneEntityNames, run.currentEntityNames)
+			filtered, dropped := prepareTurnRelevantCanonicalRelationshipSurface(cl.Content, run.rawUserInput, run.entityScope.Scene, run.entityScope.Known)
 			canonRelationshipIrrelevant += dropped
 			if filtered == "" {
 				canonIrrelevant++
