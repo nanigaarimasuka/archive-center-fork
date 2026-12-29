@@ -4,6 +4,14 @@ package main
 // every other statement and can be repeated.
 func forkSchemaStatements() []string {
 	return []string{
+		// Objects that many states of a character repeat; see
+		// internal/store/character_state_parts_fork.go.
+		`CREATE TABLE IF NOT EXISTS character_state_parts (
+			chat_session_id VARCHAR(255) NOT NULL,
+			part_hash CHAR(32) CHARACTER SET ascii COLLATE ascii_bin NOT NULL,
+			content LONGTEXT COMPRESSED NOT NULL,
+			PRIMARY KEY (chat_session_id, part_hash)
+		) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 		// The existing lookup index has the namespace between the session and
 		// the name, so finding a name in any namespace read all names of the
 		// session: 6 ms a name with 8,000 of them, 0.5 ms with this index.

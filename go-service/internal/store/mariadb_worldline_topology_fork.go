@@ -120,7 +120,7 @@ func readWorldlineTopology(ctx context.Context, tx *sql.Tx, anchorSessionID stri
 type rowScanner interface{ Scan(...any) error }
 
 // queryRows calls read for each row of a query.
-func queryRows(ctx context.Context, tx *sql.Tx, read func(rowScanner) error, query string, args ...any) error {
+func queryRows(ctx context.Context, tx mariaQueryer, read func(rowScanner) error, query string, args ...any) error {
 	rows, err := tx.QueryContext(ctx, query, args...)
 	if err != nil {
 		return err

@@ -119,6 +119,7 @@ var mariaAdminResetTables = []string{
 	"world_rules",
 	"session_active_scopes",
 	"character_states",
+	"character_state_parts",
 	"pending_threads",
 	"active_states",
 	"canonical_state_layers",
@@ -399,6 +400,9 @@ func mariaListCharacterStates(ctx context.Context, q mariaQueryer, chatSessionID
 		return nil, err
 	}
 	rows.Close()
+	if err := newCharacterStateParts(q, chatSessionID).putBackStates(ctx, out); err != nil {
+		return nil, err
+	}
 	return mariaApplyCharacterManualEdits(ctx, q, chatSessionID, "", out)
 }
 
@@ -441,7 +445,11 @@ func mariaListCharacterStateHistory(ctx context.Context, q mariaQueryer, chatSes
 		item.TurnIndex = intFromNull(turnIndex)
 		out = append(out, item)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	return out, newCharacterStateParts(q, chatSessionID).putBackStates(ctx, out)
 }
 
 func mariaListWorldRules(ctx context.Context, q mariaQueryer, chatSessionID string) ([]WorldRule, error) {

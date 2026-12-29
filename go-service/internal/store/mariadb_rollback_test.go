@@ -254,6 +254,7 @@ func TestMariaDBDeleteSession(t *testing.T) {
 	mock.ExpectExec("DELETE FROM status_schema_registry").WithArgs(sid).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec("DELETE FROM status_schema_proposals").WithArgs(sid).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectExec("DELETE FROM critic_feedback").WithArgs(sid).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec("DELETE FROM character_state_parts").WithArgs(sid, sid).WillReturnResult(sqlmock.NewResult(0, 0))
 	mock.ExpectCommit()
 
 	if err := m.DeleteSession(ctx, sid); err != nil {

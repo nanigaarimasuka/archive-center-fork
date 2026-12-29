@@ -1345,7 +1345,11 @@ func sessionMigrationReadManifestRowsMode(
 		}
 		out = append(out, item)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	rows.Close()
+	return out, putBackCopiedCharacterParts(ctx, tx, entry.Table, sessionID, out)
 }
 
 func sessionMigrationNormalizeDatabaseValue(value any) (sessionMigrationCell, error) {
@@ -1621,7 +1625,11 @@ func sessionMigrationInsertPreparedRows(
 	rows []sessionMigrationPreparedRow,
 	maps *sessionMigrationKeyMaps,
 ) error {
-	query, args := sessionMigrationInsertStatement(plan, rows)
+	stored, err := takeOutCopiedCharacterParts(ctx, tx, entry.Table, rows)
+	if err != nil {
+		return err
+	}
+	query, args := sessionMigrationInsertStatement(plan, stored)
 	insertResult, err := tx.ExecContext(ctx, query, args...)
 	if err != nil {
 		return err
@@ -3901,6 +3909,9 @@ func (m *mariadbStore) RollbackSessionMigration(ctx context.Context, migrationID
 	if err != nil {
 		return nil, err
 	}
+	if err := dropCharacterStatePartsTx(ctx, tx, targetID); err != nil {
+		return nil, err
+	}
 	counts := SessionMigrationArtifactCounts{
 		ChatLogs:                 deletedByTable["chat_logs"],
 		EffectiveInputs:          deletedByTable["effective_input_logs"],
@@ -4582,7 +4593,7 @@ func sessionMigrationDeleteSourceManifestRowsTx(
 		}
 		deletedByTable[entry.Table] = int(affected)
 	}
-	return deletedByTable, nil
+	return deletedByTable, dropCharacterStatePartsTx(ctx, tx, sourceSessionID)
 }
 
 func sessionMigrationDeletedTableTotal(deleted map[string]int) int {

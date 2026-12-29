@@ -439,9 +439,11 @@ func TestMariaDBStoreSaveCharacterStateAppendsMergedSnapshot(t *testing.T) {
 			"relationships_json", "speech_style_json", "field_provenance_json", "turn_index", "created_at", "updated_at",
 		}).AddRow(11, "sess-1", "Chloe", `{"hair":"brown"}`, `{"kind":"sharp"}`, `{"emotion":"calm"}`, `{"Hero":{"affection":40}}`, `{"tone":"soft"}`, nil, 8, updated, updated))
 	expectNoCharacterManualEdits(mock, "sess-1", "Chloe")
+	mock.ExpectBegin()
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO character_states")).
 		WithArgs("sess-1", "Chloe", `{"hair":"black"}`, `{"kind":"sharp"}`, `{"emotion":"focused"}`, `{"Hero":{"affection":70}}`, `{"tone":"dry"}`, sqlmock.AnyArg(), 9, updated, updated).
 		WillReturnResult(sqlmock.NewResult(12, 1))
+	mock.ExpectCommit()
 
 	err = m.SaveCharacterState(context.Background(), &CharacterState{
 		ChatSessionID:     "sess-1",
@@ -477,9 +479,11 @@ func TestMariaDBStoreSaveCharacterStateInsertsWhenNoExistingRow(t *testing.T) {
 			"relationships_json", "speech_style_json", "field_provenance_json", "turn_index", "created_at", "updated_at",
 		}))
 	expectNoCharacterManualEdits(mock, "sess-1", "Mina")
+	mock.ExpectBegin()
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO character_states")).
 		WithArgs("sess-1", "Mina", nil, nil, `{"emotion":"new"}`, nil, nil, sqlmock.AnyArg(), 1, created, created).
 		WillReturnResult(sqlmock.NewResult(7, 1))
+	mock.ExpectCommit()
 
 	err = m.SaveCharacterState(context.Background(), &CharacterState{
 		ChatSessionID: "sess-1",

@@ -83,6 +83,7 @@ func (m *mariadbStore) ListBodyRepairArtifacts(ctx context.Context, sid, entityI
 		if err != nil {
 			return nil, err
 		}
+		parts := newCharacterStateParts(m.db, sid)
 		for rows.Next() {
 			var id int64
 			values := make([]sql.NullString, len(strings.Split(selectColumns, ",")))
@@ -93,6 +94,12 @@ func (m *mariadbStore) ListBodyRepairArtifacts(ctx context.Context, sid, entityI
 			if err := rows.Scan(args...); err != nil {
 				rows.Close()
 				return nil, err
+			}
+			if spec.table == "character_states" {
+				if err := parts.putBackValues(ctx, values); err != nil {
+					rows.Close()
+					return nil, err
+				}
 			}
 			texts := []string{}
 			for _, v := range values {
@@ -449,6 +456,11 @@ func applyStateRepairArtifactsTx(ctx context.Context, tx *sql.Tx, sid, operation
 		} // Existing source deletion owns removed rows.
 		if err != nil {
 			return nil, err
+		}
+		if spec.table == "character_states" {
+			if err := newCharacterStateParts(tx, sid).putBackValues(ctx, values); err != nil {
+				return nil, err
+			}
 		}
 		plannedBefore := change.Before
 		change.Before = map[string]*string{}

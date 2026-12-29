@@ -113,13 +113,12 @@ func (m *mariadbStore) SaveCharacterState(ctx context.Context, c *CharacterState
 	if previous != nil {
 		priorEdits = previous.manualEdits
 	}
-	var err error
+	tx, err := m.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
 	if len(edits) > 0 && !reflect.DeepEqual(priorEdits, edits) {
-		tx, beginErr := m.db.BeginTx(ctx, nil)
-		if beginErr != nil {
-			return beginErr
-		}
-		defer tx.Rollback()
 		details, marshalErr := json.Marshal(map[string]any{"edits": edits, "recorded_turn": c.TurnIndex, "source": "manual_patch"})
 		if marshalErr != nil {
 			return marshalErr
@@ -128,13 +127,11 @@ func (m *mariadbStore) SaveCharacterState(ctx context.Context, c *CharacterState
 		if err != nil {
 			return err
 		}
-		if err = insertCharacterStateSnapshot(ctx, tx, next); err != nil {
-			return err
-		}
-		err = tx.Commit()
-	} else {
-		err = insertCharacterStateSnapshot(ctx, m.db, next)
 	}
+	if err = insertCharacterStateSnapshot(ctx, tx, next); err != nil {
+		return err
+	}
+	err = tx.Commit()
 	if err == nil {
 		// Preserve the explicit request for the existing dual-write wrapper's
 		// shadow write. Database readers never populate this transient field.
@@ -143,7 +140,10 @@ func (m *mariadbStore) SaveCharacterState(ctx context.Context, c *CharacterState
 	return err
 }
 
-func insertCharacterStateSnapshot(ctx context.Context, exec memoryDerivationSQLExecutor, next CharacterState) error {
+func insertCharacterStateSnapshot(ctx context.Context, exec *sql.Tx, next CharacterState) error {
+	if err := takeOutCharacterPartsTx(ctx, exec, next.ChatSessionID, characterPartTexts(&next)...); err != nil {
+		return err
+	}
 	_, err := exec.ExecContext(ctx, `
 		INSERT INTO character_states (
 			chat_session_id, character_name, appearance_json, personality_json,
@@ -251,6 +251,9 @@ func (m *mariadbStore) ListCharacterStatesCurrentBefore(ctx context.Context, cha
 		return nil, err
 	}
 	rows.Close()
+	if err := newCharacterStateParts(m.db, chatSessionID).putBackStates(ctx, out); err != nil {
+		return nil, err
+	}
 	return mariaApplyCharacterManualEdits(ctx, m.db, chatSessionID, "", out)
 }
 
@@ -291,6 +294,9 @@ func (m *mariadbStore) GetCharacterState(ctx context.Context, chatSessionID, cha
 	var states []CharacterState
 	if err == nil {
 		states = append(states, item)
+	}
+	if err := newCharacterStateParts(m.db, chatSessionID).putBackStates(ctx, states); err != nil {
+		return nil, err
 	}
 	states, err = mariaApplyCharacterManualEdits(ctx, m.db, chatSessionID, characterName, states)
 	if err != nil {

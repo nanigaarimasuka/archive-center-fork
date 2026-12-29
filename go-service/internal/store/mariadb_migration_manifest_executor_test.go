@@ -396,6 +396,7 @@ func TestSessionMigrationMoveSourceCleanupDeletesLorebookOwners(t *testing.T) {
 			WithArgs(sourceID).
 			WillReturnResult(sqlmock.NewResult(0, affected))
 	}
+	mock.ExpectExec("DELETE FROM character_state_parts").WithArgs(sourceID, sourceID).WillReturnResult(sqlmock.NewResult(0, 0))
 	deleted, err := sessionMigrationDeleteSourceManifestRowsTx(context.Background(), tx, sourceID)
 	if err != nil {
 		t.Fatal(err)

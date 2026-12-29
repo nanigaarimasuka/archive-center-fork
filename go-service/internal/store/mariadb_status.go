@@ -1122,6 +1122,9 @@ func (m *mariadbStore) DeleteSession(ctx context.Context, chatSessionID string) 
 			return err
 		}
 	}
+	if err := dropCharacterStatePartsTx(ctx, tx, chatSessionID); err != nil {
+		return err
+	}
 	if err := tx.Commit(); err != nil {
 		return err
 	}

@@ -167,6 +167,7 @@ func (m *mariadbStore) VisitMemoryTextRows(ctx context.Context, chatSessionID st
 		return fmt.Errorf("%s: %w", table.Table, err)
 	}
 	defer rows.Close()
+	parts := newCharacterStateParts(m.db, strings.TrimSpace(chatSessionID))
 	for rows.Next() {
 		var id int64
 		var turn sql.NullInt64
@@ -177,6 +178,15 @@ func (m *mariadbStore) VisitMemoryTextRows(ctx context.Context, chatSessionID st
 		}
 		if err := rows.Scan(dest...); err != nil {
 			return fmt.Errorf("%s: %w", table.Table, err)
+		}
+		if table.Table == characterStateTable {
+			texts := make([]*string, len(values))
+			for i := range values {
+				texts[i] = &values[i]
+			}
+			if err := parts.putBack(ctx, texts...); err != nil {
+				return fmt.Errorf("%s: %w", table.Table, err)
+			}
 		}
 		row := MemoryTextRow{Table: table.Table, ID: id, Turn: int(turn.Int64), Values: map[string]string{}, Extra: map[string]string{}}
 		for i, column := range table.Columns {
@@ -237,6 +247,16 @@ func (m *mariadbStore) updateMemoryTextBatch(ctx context.Context, chatSessionID 
 	}
 	defer tx.Rollback()
 	for i, update := range updates {
+		if update.Table == characterStateTable {
+			stored, unchanged, err := storedCharacterTextUpdate(ctx, tx, chatSessionID, update)
+			if err != nil {
+				return err
+			}
+			if !unchanged {
+				continue // not written: the row has changed or is gone
+			}
+			update = stored
+		}
 		query, args, err := memoryTextUpdateSQL(chatSessionID, update)
 		if err != nil {
 			results[i].Err = err
