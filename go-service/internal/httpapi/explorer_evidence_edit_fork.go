@@ -16,99 +16,61 @@ func (s *Server) handlePatchEvidenceTransition(w http.ResponseWriter, r *http.Re
 	if action == "edit" {
 		endpoint = "PATCH /explorer/direct-evidence/{record_id}"
 	}
-	mutationStore, ok := s.Store.(store.ExplorerMutationStore)
-	if !ok || !s.usesShadowWriteStore() {
-		writeShadowGuard(w, endpoint)
-		return
-	}
-	recordID, ok := parseExplorerPathID(w, r, "record_id")
+	rows, id, edit, ok := s.explorerEditTarget(w, r, endpoint, "record_id")
 	if !ok {
 		return
 	}
-	fields, sid, ok := decodeExplorerPatchRequest(w, r)
+	evidence, ok := s.explorerEvidence(w, r, edit.sid, id)
 	if !ok {
 		return
 	}
-	evidence, found, err := s.findEvidenceForExplorerPatch(r.Context(), sid, recordID)
-	if err != nil {
-		writeInternalError(w, err.Error())
-		return
-	}
-	if !found {
-		writeJSON(w, http.StatusNotFound, map[string]any{"detail": "Not Found"})
-		return
-	}
-	edit := &evidenceEdit{w: w, fields: fields, updatedFields: []string{}, updatedValues: map[string]any{}}
-	if !edit.read(action) {
+	change := &evidenceEdit{explorerEdit: edit}
+	if !change.read(action) {
 		return
 	}
 	changedAt := time.Now().UTC()
-	if err := mutationStore.UpdateDirectEvidenceExplorerFields(r.Context(), sid, recordID, edit.patch); err != nil {
+	if err := rows.UpdateDirectEvidenceExplorerFields(r.Context(), edit.sid, id, change.patch); err != nil {
 		writeExplorerEditError(w, endpoint, err)
 		return
 	}
-	updated := edit.apply(evidence)
-	vectorSync := map[string]any{
-		"attempted": false,
-		"ok":        true,
-		"reason":    "search_text_unchanged",
-	}
+	updated := change.apply(evidence)
+	vectorSync := vectorTextUnchanged()
 	if updated.EvidenceText != evidence.EvidenceText || adminEvidenceVectorEligible(updated) != adminEvidenceVectorEligible(evidence) {
-		vectorSync = s.enqueueEditedDirectEvidenceVector(r.Context(), sid, updated, changedAt)
+		vectorSync = s.enqueueEditedDirectEvidenceVector(r.Context(), edit.sid, updated, changedAt)
 	}
-	auditWritten := s.saveAuditLogBestEffort(r.Context(), &store.AuditLog{
-		ChatSessionID: sid,
-		EventType:     "manual_edit",
-		TargetType:    "direct_evidence",
-		TargetID:      recordID,
-		Summary:       "Explorer manual direct evidence " + action,
-		DetailsJSON: mustCompactJSON(map[string]any{
-			"action":         action,
-			"updated_fields": edit.updatedFields,
-			"updated_values": edit.updatedValues,
-			"previous": map[string]any{
-				"evidence_text":        evidence.EvidenceText,
-				"archive_state":        evidence.ArchiveState,
-				"capture_verification": evidence.CaptureVerification,
-				"committed_gate":       evidence.CommittedGate,
-				"repair_needed":        evidence.RepairNeeded,
-				"tombstoned":           evidence.Tombstoned,
-				"superseded_by_id":     evidence.SupersededByID,
-			},
-			"review_note": stringFromRawField(fields["review_note"]),
-			"changed_at":  changedAt,
-			"vector_sync": vectorSync,
-		}),
-		Source:    "explorer_manual_edit",
-		CreatedAt: changedAt,
-	})
-	status := "ok"
-	if synced, _ := vectorSync["ok"].(bool); !synced {
-		status = "partial_error"
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"status":           status,
-		"source":           s.storeWriteSource(),
-		"mutation_enabled": true,
-		"chat_session_id":  sid,
-		"target_type":      "direct_evidence",
-		"target_id":        recordID,
-		"action":           action,
-		"updated_fields":   edit.updatedFields,
-		"changed_at":       changedAt,
-		"audit_written":    auditWritten,
-		"vector_sync":      vectorSync,
-	})
+	s.answerExplorerChange(w, r, explorerChange{
+		sid: edit.sid, eventType: "manual_edit", targetType: "direct_evidence", targetID: id,
+		summary: "Explorer manual direct evidence " + action, at: changedAt, vectorField: "vector_sync", vector: vectorSync,
+	}, map[string]any{
+		"action":         action,
+		"updated_fields": edit.updatedFields,
+		"updated_values": edit.updatedValues,
+		"previous": map[string]any{
+			"evidence_text":        evidence.EvidenceText,
+			"archive_state":        evidence.ArchiveState,
+			"capture_verification": evidence.CaptureVerification,
+			"committed_gate":       evidence.CommittedGate,
+			"repair_needed":        evidence.RepairNeeded,
+			"tombstoned":           evidence.Tombstoned,
+			"superseded_by_id":     evidence.SupersededByID,
+		},
+		"review_note": stringFromRawField(edit.fields["review_note"]),
+	}, map[string]any{"action": action, "updated_fields": edit.updatedFields})
 }
 
-// evidenceEdit gathers what a request changes in an evidence record. A method
-// that returns false has answered the request with what is wrong.
-type evidenceEdit struct {
+// explorerEdit gathers what a request changes in a row of session sid. A
+// method that returns false has answered the request with what is wrong.
+type explorerEdit struct {
 	w             http.ResponseWriter
+	sid           string
 	fields        map[string]json.RawMessage
-	patch         store.DirectEvidenceExplorerPatch
 	updatedFields []string
 	updatedValues map[string]any
+}
+
+type evidenceEdit struct {
+	*explorerEdit
+	patch store.DirectEvidenceExplorerPatch
 }
 
 func (e *evidenceEdit) read(action string) bool {
@@ -132,9 +94,7 @@ func (e *evidenceEdit) read(action string) bool {
 		if _, exists := e.fields["superseded_by_id"]; !exists {
 			return e.refuse("superseded_by_id is required")
 		}
-		return e.readSupersededBy()
-	default:
-		return e.refuse("unsupported evidence action")
+		return e.readNumber("superseded_by_id", &e.patch.SupersededByID)
 	}
 	return true
 }
@@ -155,40 +115,40 @@ func (e *evidenceEdit) readEdit() bool {
 		e.readText("committed_gate", &e.patch.CommittedGate) &&
 		e.readFlag("repair_needed", &e.patch.RepairNeeded) &&
 		e.readFlag("tombstoned", &e.patch.Tombstoned) &&
-		e.readSupersededBy()
+		e.readNumber("superseded_by_id", &e.patch.SupersededByID)
 	if ok && len(e.updatedFields) == 0 {
 		return e.refuse("at least one editable direct evidence field is required")
 	}
 	return ok
 }
 
-func (e *evidenceEdit) refuse(reason string) bool {
+func (e *explorerEdit) refuse(reason string) bool {
 	writeBadRequest(e.w, reason)
 	return false
 }
 
 // given tells whether the request has a value for the field.
-func (e *evidenceEdit) given(name string) bool {
+func (e *explorerEdit) given(name string) bool {
 	raw, exists := e.fields[name]
 	return exists && !isJSONNull(raw)
 }
 
-func (e *evidenceEdit) changed(name string, value any) {
+func (e *explorerEdit) changed(name string, value any) {
 	e.updatedFields = append(e.updatedFields, name)
 	e.updatedValues[name] = value
 }
 
-func (e *evidenceEdit) setText(name string, into **string, value string) {
+func (e *explorerEdit) setText(name string, into **string, value string) {
 	*into = &value
 	e.changed(name, value)
 }
 
-func (e *evidenceEdit) setFlag(name string, into **bool, value bool) {
+func (e *explorerEdit) setFlag(name string, into **bool, value bool) {
 	*into = &value
 	e.changed(name, value)
 }
 
-func (e *evidenceEdit) readText(name string, into **string) bool {
+func (e *explorerEdit) readText(name string, into **string) bool {
 	if !e.given(name) {
 		return true
 	}
@@ -199,7 +159,7 @@ func (e *evidenceEdit) readText(name string, into **string) bool {
 	return ok
 }
 
-func (e *evidenceEdit) readFlag(name string, into **bool) bool {
+func (e *explorerEdit) readFlag(name string, into **bool) bool {
 	if !e.given(name) {
 		return true
 	}
@@ -210,17 +170,16 @@ func (e *evidenceEdit) readFlag(name string, into **bool) bool {
 	return ok
 }
 
-// readSupersededBy reads the record that replaces this one; null says that
-// none does.
-func (e *evidenceEdit) readSupersededBy() bool {
-	raw, exists := e.fields["superseded_by_id"]
+// readNumber reads a whole number; null takes away the one there is.
+func (e *explorerEdit) readNumber(name string, into *store.OptionalIntPatch) bool {
+	raw, exists := e.fields[name]
 	if !exists {
 		return true
 	}
-	value, ok := rawOptionalIntField(e.w, raw, "superseded_by_id")
+	value, ok := rawOptionalIntField(e.w, raw, name)
 	if ok {
-		e.patch.SupersededByID = value
-		e.changed("superseded_by_id", optionalIntValueForJSON(value))
+		*into = value
+		e.changed(name, optionalIntValueForJSON(value))
 	}
 	return ok
 }

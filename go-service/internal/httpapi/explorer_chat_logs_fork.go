@@ -1,11 +1,10 @@
 package httpapi
 
 import (
+	"cmp"
 	"context"
-	"errors"
 	"net/http"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -17,27 +16,18 @@ type explorerTurn []store.ChatLog
 
 func (s *Server) handleExplorerChatLogs(w http.ResponseWriter, r *http.Request) {
 	ctx, query := r.Context(), r.URL.Query()
-	number := func(name string) int {
-		value, _ := strconv.Atoi(query.Get(name))
-		return value
-	}
-	sid, limit, offset := query.Get("chat_session_id"), number("limit"), max(number("offset"), 0)
-	if limit <= 0 {
-		limit = 30
-	}
-	historyScope := explorerHistoryScope(ctx, s.Store, sid, number("from_turn"), number("to_turn"))
+	fromTurn, _ := strconv.Atoi(query.Get("from_turn"))
+	toTurn, _ := strconv.Atoi(query.Get("to_turn"))
+	sid := query.Get("chat_session_id")
+	limit, offset := explorerPage(r)
+	scope := explorerHistoryScope(ctx, s.Store, sid, fromTurn, toTurn)
 	listLogs := func(ctx context.Context) ([]store.ChatLog, error) {
-		return listPrepareTurnHistoryChatLogs(ctx, s.Store, historyScope.Segments)
+		return listPrepareTurnHistoryChatLogs(ctx, s.Store, scope.Segments)
 	}
-	var logs []store.ChatLog
-	if s.Store != nil {
-		var err error
-		if logs, err = listLogs(store.WithRowOutline(ctx)); errors.Is(err, store.ErrNotEnabled) {
-			logs = nil
-		} else if err != nil {
-			writeInternalError(w, err.Error())
-			return
-		}
+	logs, err := listLogs(store.WithRowOutline(ctx))
+	if err = notKept(err); err != nil {
+		writeInternalError(w, err.Error())
+		return
 	}
 	turns := explorerTurns(logs)
 	complete := 0
@@ -46,8 +36,7 @@ func (s *Server) handleExplorerChatLogs(w http.ResponseWriter, r *http.Request) 
 			complete++
 		}
 	}
-	page := turns[min(offset, len(turns)):]
-	page = page[:min(limit, len(page))]
+	page := pageRows(turns, limit, offset)
 	pageLogs, err := loadPageRows(ctx, slices.Concat(page...), func(l store.ChatLog) int64 { return l.ID }, listLogs)
 	if err != nil {
 		writeInternalError(w, err.Error())
@@ -61,27 +50,18 @@ func (s *Server) handleExplorerChatLogs(w http.ResponseWriter, r *http.Request) 
 	for _, turn := range page {
 		items = append(items, explorerHistoryItem(turn.item(contents), sid, turn[0].ChatSessionID))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"status":                "ok",
-		"items":                 items,
-		"total":                 len(turns),
+	writeExplorerPage(w, items, len(turns), limit, offset, map[string]any{
 		"raw_row_total":         len(logs),
 		"complete_turn_total":   complete,
 		"incomplete_turn_total": len(turns) - complete,
-		"has_more":              offset+len(items) < len(turns),
-		"limit":                 limit,
-		"offset":                offset,
-		"history_scope":         prepareTurnHistoryScopeTrace(historyScope),
+		"history_scope":         prepareTurnHistoryScopeTrace(scope),
 	})
 }
 
 // explorerTurns sorts the rows, the newest first, and groups them by turn.
 func explorerTurns(logs []store.ChatLog) []explorerTurn {
-	sort.SliceStable(logs, func(i, j int) bool {
-		if logs[i].TurnIndex == logs[j].TurnIndex {
-			return logs[i].ID > logs[j].ID
-		}
-		return logs[i].TurnIndex > logs[j].TurnIndex
+	slices.SortStableFunc(logs, func(a, b store.ChatLog) int {
+		return cmp.Or(cmp.Compare(b.TurnIndex, a.TurnIndex), cmp.Compare(b.ID, a.ID))
 	})
 	type turnKey struct {
 		chatSessionID string

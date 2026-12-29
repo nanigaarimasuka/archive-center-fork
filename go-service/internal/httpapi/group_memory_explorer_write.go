@@ -4,10 +4,9 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"math"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -18,166 +17,202 @@ import (
 
 // Explorer write: R2 guards
 
-func (s *Server) handlePatchMemory(w http.ResponseWriter, r *http.Request) {
-	if !s.usesShadowWriteStore() {
-		writeShadowGuard(w, "PATCH /explorer/memories/{memory_id}")
-		return
+// explorerEditTarget reads which row of which session a request edits and the
+// fields it gives. If ok is false it has answered with what is wrong.
+func (s *Server) explorerEditTarget(w http.ResponseWriter, r *http.Request, endpoint, idName string) (rows store.ExplorerMutationStore, id int64, edit *explorerEdit, ok bool) {
+	rows, ok = s.Store.(store.ExplorerMutationStore)
+	if !ok || !s.usesShadowWriteStore() {
+		writeShadowGuard(w, endpoint)
+		return nil, 0, nil, false
 	}
-	mutationStore, ok := s.Store.(store.ExplorerMutationStore)
-	if !ok {
-		writeShadowGuard(w, "PATCH /explorer/memories/{memory_id}")
-		return
-	}
-	memoryID, ok := parseExplorerPathID(w, r, "memory_id")
-	if !ok {
-		return
+	if id, ok = parseExplorerPathID(w, r, idName); !ok {
+		return nil, 0, nil, false
 	}
 	fields, sid, ok := decodeExplorerPatchRequest(w, r)
+	return rows, id, &explorerEdit{w: w, sid: sid, fields: fields, updatedFields: []string{}, updatedValues: map[string]any{}}, ok
+}
+
+// explorerRow returns the row of the session with that id. If ok is false it
+// has answered why there is none.
+func explorerRow[T any](w http.ResponseWriter, r *http.Request, id int64, list func(context.Context) ([]T, error), is func(T) bool) (row T, ok bool) {
+	rows, err := list(store.WithRowIDs(r.Context(), []int64{id}))
+	if err != nil {
+		writeInternalError(w, err.Error())
+		return row, false
+	}
+	if at := slices.IndexFunc(rows, is); at >= 0 {
+		return rows[at], true
+	}
+	writeJSON(w, http.StatusNotFound, map[string]any{"detail": "Not Found"})
+	return row, false
+}
+
+func (s *Server) explorerMemory(w http.ResponseWriter, r *http.Request, sid string, id int64) (store.Memory, bool) {
+	return explorerRow(w, r, id, func(ctx context.Context) ([]store.Memory, error) {
+		return s.Store.ListMemories(ctx, sid, 0, 0)
+	}, func(m store.Memory) bool { return m.ID == id && m.ChatSessionID == sid })
+}
+
+func (s *Server) explorerKGTriple(w http.ResponseWriter, r *http.Request, sid string, id int64) (store.KGTriple, bool) {
+	return explorerRow(w, r, id, func(ctx context.Context) ([]store.KGTriple, error) {
+		return s.Store.ListKGTriples(ctx, sid)
+	}, func(t store.KGTriple) bool { return t.ID == id && t.ChatSessionID == sid })
+}
+
+func (s *Server) explorerEvidence(w http.ResponseWriter, r *http.Request, sid string, id int64) (store.DirectEvidence, bool) {
+	return explorerRow(w, r, id, func(ctx context.Context) ([]store.DirectEvidence, error) {
+		return s.Store.ListEvidence(ctx, sid)
+	}, func(e store.DirectEvidence) bool { return e.ID == id && e.ChatSessionID == sid })
+}
+
+// explorerChange is a change by hand that was saved.
+type explorerChange struct {
+	sid, eventType, targetType string
+	targetID                   int64
+	summary                    string
+	at                         time.Time
+	// vector tells what became of the search document under the name
+	// vectorField; nil if the row has none.
+	vectorField string
+	vector      map[string]any
+}
+
+// answerExplorerChange notes the change in the audit log and answers it.
+// details are for the log, answer is for the caller.
+func (s *Server) answerExplorerChange(w http.ResponseWriter, r *http.Request, change explorerChange, details, answer map[string]any) {
+	details["changed_at"] = change.at
+	status := "ok"
+	if change.vector != nil {
+		details[change.vectorField] = change.vector
+		answer[change.vectorField] = change.vector
+		if change.vector["ok"] != true {
+			status = "partial_error"
+		}
+	}
+	answer["audit_written"] = s.saveAuditLogBestEffort(r.Context(), &store.AuditLog{
+		ChatSessionID: change.sid,
+		EventType:     change.eventType,
+		TargetType:    change.targetType,
+		TargetID:      change.targetID,
+		Summary:       change.summary,
+		DetailsJSON:   mustCompactJSON(details),
+		Source:        "explorer_" + change.eventType,
+		CreatedAt:     change.at,
+	})
+	answer["status"] = status
+	answer["source"] = s.storeWriteSource()
+	answer["mutation_enabled"] = true
+	answer["chat_session_id"] = change.sid
+	answer["target_type"] = change.targetType
+	answer["target_id"] = change.targetID
+	answer["changed_at"] = change.at
+	writeJSON(w, http.StatusOK, answer)
+}
+
+func vectorTextUnchanged() map[string]any {
+	return map[string]any{"attempted": false, "ok": true, "reason": "search_text_unchanged"}
+}
+
+func (s *Server) handlePatchMemory(w http.ResponseWriter, r *http.Request) {
+	const endpoint = "PATCH /explorer/memories/{memory_id}"
+	rows, id, edit, ok := s.explorerEditTarget(w, r, endpoint, "memory_id")
 	if !ok {
 		return
 	}
-	mem, found, err := s.findMemoryForExplorerPatch(r.Context(), sid, memoryID)
-	if err != nil {
-		writeInternalError(w, err.Error())
+	mem, ok := s.explorerMemory(w, r, edit.sid, id)
+	if !ok {
 		return
 	}
-	if !found {
-		writeJSON(w, http.StatusNotFound, map[string]any{"detail": "Not Found"})
-		return
-	}
-
 	patch := store.MemoryExplorerPatch{}
-	updatedFields := []string{}
-	updatedValues := map[string]any{}
-	if raw, exists := fields["summary_json"]; exists && !isJSONNull(raw) {
-		value, ok := rawStringField(w, raw, "summary_json")
-		if !ok {
-			return
-		}
-		if strings.TrimSpace(value) != "" && !json.Valid([]byte(value)) {
-			writeBadRequest(w, "summary_json must be valid JSON")
-			return
-		}
-		patch.SummaryJSON = &value
-		updatedFields = append(updatedFields, "summary_json")
-		updatedValues["summary_json"] = value
+	if !edit.readText("summary_json", &patch.SummaryJSON) {
+		return
 	}
-	if raw, exists := fields["importance"]; exists && !isJSONNull(raw) {
-		value, ok := rawFloatField(w, raw, "importance")
+	if text := valueOr(patch.SummaryJSON, ""); strings.TrimSpace(text) != "" && !json.Valid([]byte(text)) {
+		writeBadRequest(w, "summary_json must be valid JSON")
+		return
+	}
+	if edit.given("importance") {
+		value, ok := rawFloatField(w, edit.fields["importance"], "importance")
 		if !ok {
 			return
 		}
 		patch.Importance = &value
-		updatedFields = append(updatedFields, "importance")
-		updatedValues["importance"] = value
+		edit.changed("importance", value)
 	}
-	if raw, exists := fields["archive_wing"]; exists && !isJSONNull(raw) {
-		value, ok := rawStringField(w, raw, "archive_wing")
-		if !ok {
-			return
-		}
-		patch.PlaceWing = &value
-		updatedFields = append(updatedFields, "archive_wing")
-		updatedValues["archive_wing"] = value
+	if !edit.readText("archive_wing", &patch.PlaceWing) || !edit.readText("archive_room", &patch.PlaceRoom) {
+		return
 	}
-	if raw, exists := fields["archive_room"]; exists && !isJSONNull(raw) {
-		value, ok := rawStringField(w, raw, "archive_room")
-		if !ok {
-			return
-		}
-		patch.PlaceRoom = &value
-		updatedFields = append(updatedFields, "archive_room")
-		updatedValues["archive_room"] = value
-	}
-	if len(updatedFields) == 0 {
+	if len(edit.updatedFields) == 0 {
 		writeBadRequest(w, "no supported memory fields to update")
 		return
 	}
-
 	changedAt := time.Now().UTC()
-	if err := mutationStore.UpdateMemoryExplorerFields(r.Context(), sid, memoryID, patch); err != nil {
-		writeExplorerEditError(w, "PATCH /explorer/memories/{memory_id}", err)
+	if err := rows.UpdateMemoryExplorerFields(r.Context(), edit.sid, id, patch); err != nil {
+		writeExplorerEditError(w, endpoint, err)
 		return
 	}
-	updatedMemory := mem
-	if patch.SummaryJSON != nil {
-		updatedMemory.SummaryJSON = *patch.SummaryJSON
+	updated := mem
+	updated.SummaryJSON = valueOr(patch.SummaryJSON, mem.SummaryJSON)
+	updated.Importance = valueOr(patch.Importance, mem.Importance)
+	updated.PlaceWing = valueOr(patch.PlaceWing, mem.PlaceWing)
+	updated.PlaceRoom = valueOr(patch.PlaceRoom, mem.PlaceRoom)
+	vectorSync := vectorTextUnchanged()
+	if updated.SummaryJSON != mem.SummaryJSON {
+		vectorSync = s.enqueueEditedMemoryVector(r.Context(), edit.sid, updated, changedAt)
 	}
-	if patch.Importance != nil {
-		updatedMemory.Importance = *patch.Importance
-	}
-	if patch.PlaceWing != nil {
-		updatedMemory.PlaceWing = *patch.PlaceWing
-	}
-	if patch.PlaceRoom != nil {
-		updatedMemory.PlaceRoom = *patch.PlaceRoom
-	}
-	vectorSync := map[string]any{
-		"attempted": false,
-		"ok":        true,
-		"reason":    "search_text_unchanged",
-	}
-	if patch.SummaryJSON != nil && updatedMemory.SummaryJSON != mem.SummaryJSON {
-		vectorSync = s.enqueueEditedMemoryVector(r.Context(), sid, updatedMemory, changedAt)
-	}
-	auditWritten := s.saveAuditLogBestEffort(r.Context(), &store.AuditLog{
-		ChatSessionID: sid,
-		EventType:     "manual_edit",
-		TargetType:    "memory",
-		TargetID:      memoryID,
-		Summary:       "Explorer manual memory edit",
-		DetailsJSON: mustCompactJSON(map[string]any{
-			"updated_fields": updatedFields,
-			"updated_values": updatedValues,
-			"previous": map[string]any{
-				"summary_json": mem.SummaryJSON,
-				"importance":   mem.Importance,
-				"archive_wing": mem.PlaceWing,
-				"archive_room": mem.PlaceRoom,
-				"created_at":   mem.CreatedAt,
-			},
-			"changed_at":  changedAt,
-			"vector_sync": vectorSync,
-		}),
-		Source:    "explorer_manual_edit",
-		CreatedAt: changedAt,
-	})
-	status := "ok"
-	if synced, _ := vectorSync["ok"].(bool); !synced {
-		status = "partial_error"
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"status":           status,
-		"source":           s.storeWriteSource(),
-		"mutation_enabled": true,
-		"chat_session_id":  sid,
-		"target_type":      "memory",
-		"target_id":        memoryID,
-		"updated_fields":   updatedFields,
-		"changed_at":       changedAt,
-		"audit_written":    auditWritten,
-		"vector_sync":      vectorSync,
-	})
+	s.answerExplorerChange(w, r, explorerChange{
+		sid: edit.sid, eventType: "manual_edit", targetType: "memory", targetID: id,
+		summary: "Explorer manual memory edit", at: changedAt, vectorField: "vector_sync", vector: vectorSync,
+	}, map[string]any{
+		"updated_fields": edit.updatedFields,
+		"updated_values": edit.updatedValues,
+		"previous": map[string]any{
+			"summary_json": mem.SummaryJSON,
+			"importance":   mem.Importance,
+			"archive_wing": mem.PlaceWing,
+			"archive_room": mem.PlaceRoom,
+			"created_at":   mem.CreatedAt,
+		},
+	}, map[string]any{"updated_fields": edit.updatedFields})
 }
 
 func (s *Server) enqueueEditedMemoryVector(ctx context.Context, sid string, mem store.Memory, changedAt time.Time) map[string]any {
-	documentID := memoryVectorDocumentID(sid, mem)
-	result := map[string]any{
-		"attempted":   false,
-		"ok":          false,
-		"document_id": documentID,
-	}
-	if documentID == "" {
-		result["reason"] = "missing_vector_document_id"
-		return result
-	}
+	search := memorySearchTextFromMemory(mem)
+	text := strings.TrimSpace(search.Text)
+	language := memoryVectorLanguageMetadata(mem)
+	return s.enqueueEditedVector(ctx, "explorer_manual_edit", mem.TurnIndex, changedAt, text != "", vector.VectorDocument{
+		ID:                    memoryVectorDocumentID(sid, mem),
+		Tier:                  "memory",
+		ChatSessionID:         sid,
+		SourceTable:           "memories",
+		SourceRowID:           strconv.FormatInt(mem.ID, 10),
+		SchemaVersion:         "memory.v2",
+		DocumentText:          text,
+		SearchTextPolicy:      extractionFirstNonEmpty(language["search_text_policy"], languageMemorySearchPolicy),
+		RawLanguage:           language["raw_language"],
+		SummaryLanguage:       language["summary_language"],
+		SessionOutputLanguage: language["session_output_language"],
+		AliasCount:            search.AliasCount,
+		Metadata: map[string]any{
+			"index_identity":                  store.MemoryPublicProjectionIndex,
+			"content_fingerprint":             fmt.Sprintf("%x", sha256.Sum256([]byte(text))),
+			"contextualized_embedding_inputs": []string{text},
+			"contextualized_embedding_index":  0,
+		},
+	})
+}
+
+// enqueueEditedVector has the search document of an edited row rewritten, or
+// deleted if the row is not to be found any more, and tells how that went.
+func (s *Server) enqueueEditedVector(ctx context.Context, reason string, turn int, changedAt time.Time, searchable bool, document vector.VectorDocument) map[string]any {
+	result := map[string]any{"attempted": false, "ok": false, "document_id": document.ID}
 	lister, listOK := s.Store.(store.ActiveSourceRevisionLister)
 	outbox, outboxOK := s.Store.(store.MemoryVectorOutboxStore)
 	if !listOK || !outboxOK {
 		result["reason"] = "durable_vector_sync_unavailable"
 		return result
 	}
-	sources, err := lister.ListActiveSourceRevisions(ctx, sid, mem.TurnIndex, mem.TurnIndex)
+	sources, err := lister.ListActiveSourceRevisions(ctx, document.ChatSessionID, turn, turn)
 	if err != nil {
 		result["reason"] = "active_source_revision_read_failed"
 		result["error"] = err.Error()
@@ -193,192 +228,82 @@ func (s *Server) enqueueEditedMemoryVector(ctx context.Context, sid string, mem 
 		result["reason"] = "active_source_revision_not_committed"
 		return result
 	}
-	searchBuild := memorySearchTextFromMemory(mem)
-	documentText := strings.TrimSpace(searchBuild.Text)
-	operation := "upsert"
-	status := "needs_embedding"
-	embeddingReady := false
-	documentJSON := ""
-	if documentText == "" {
-		operation = "delete"
-		status = "pending"
-		embeddingReady = true
-	} else {
-		languageMeta := memoryVectorLanguageMetadata(mem)
-		fingerprint := fmt.Sprintf("%x", sha256.Sum256([]byte(documentText)))
-		document := vector.VectorDocument{
-			ID:                    documentID,
-			Tier:                  "memory",
-			ChatSessionID:         sid,
-			SourceTable:           "memories",
-			SourceRowID:           strconv.FormatInt(mem.ID, 10),
-			SchemaVersion:         "memory.v2",
-			DocumentText:          documentText,
-			SearchTextPolicy:      extractionFirstNonEmpty(languageMeta["search_text_policy"], languageMemorySearchPolicy),
-			RawLanguage:           languageMeta["raw_language"],
-			SummaryLanguage:       languageMeta["summary_language"],
-			SessionOutputLanguage: languageMeta["session_output_language"],
-			AliasCount:            searchBuild.AliasCount,
-			Metadata: map[string]any{
-				"source_revision":                 source.SourceRevision,
-				"source_contract":                 store.MemorySourceRevisionContract,
-				"index_identity":                  store.MemoryPublicProjectionIndex,
-				"content_fingerprint":             fingerprint,
-				"contextualized_embedding_inputs": []string{documentText},
-				"contextualized_embedding_index":  0,
-			},
-		}
-		encoded, err := json.Marshal(document)
-		if err != nil {
-			result["reason"] = "vector_document_encode_failed"
-			result["error"] = err.Error()
-			return result
-		}
-		documentJSON = string(encoded)
+	item := &store.MemoryVectorOutboxItem{
+		ContractVersion:     store.MemoryVectorOutboxContract,
+		Operation:           "delete",
+		ChatSessionID:       document.ChatSessionID,
+		SourceRevision:      source.SourceRevision,
+		DocumentID:          document.ID,
+		EmbeddingReady:      true,
+		RequiredSourceState: "active",
+		Status:              "pending",
+		CreatedAt:           changedAt,
+		UpdatedAt:           changedAt,
 	}
-	operationKey := fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join([]string{
-		"explorer_manual_edit", operation, sid, source.SourceRevision, documentID,
+	if searchable {
+		document.Metadata["source_revision"] = source.SourceRevision
+		document.Metadata["source_contract"] = store.MemorySourceRevisionContract
+		item.Operation = "upsert"
+		item.EmbeddingReady = false
+		item.Status = "needs_embedding"
+		item.DocumentJSON = string(mustJSON(document))
+	}
+	item.OperationKey = fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join([]string{
+		reason, item.Operation, document.ChatSessionID, source.SourceRevision, document.ID,
 		changedAt.UTC().Format(time.RFC3339Nano),
 	}, "\n"))))
 	result["attempted"] = true
-	inserted, err := outbox.EnqueueMemoryVectorOperation(ctx, &store.MemoryVectorOutboxItem{
-		ContractVersion:     store.MemoryVectorOutboxContract,
-		OperationKey:        operationKey,
-		Operation:           operation,
-		ChatSessionID:       sid,
-		SourceRevision:      source.SourceRevision,
-		DocumentID:          documentID,
-		DocumentJSON:        documentJSON,
-		EmbeddingReady:      embeddingReady,
-		RequiredSourceState: "active",
-		Status:              status,
-		CreatedAt:           changedAt,
-		UpdatedAt:           changedAt,
-	})
+	queued, err := outbox.EnqueueMemoryVectorOperation(ctx, item)
 	if err != nil {
 		result["reason"] = "vector_sync_enqueue_failed"
 		result["error"] = err.Error()
 		return result
 	}
 	result["ok"] = true
-	result["queued"] = inserted
-	result["operation"] = operation
+	result["queued"] = queued
+	result["operation"] = item.Operation
 	result["source_revision"] = source.SourceRevision
-	delete(result, "reason")
 	return result
 }
 
 func (s *Server) handlePatchKGTriple(w http.ResponseWriter, r *http.Request) {
-	if !s.usesShadowWriteStore() {
-		writeShadowGuard(w, "PATCH /explorer/kg_triples/{triple_id}")
-		return
-	}
-	mutationStore, ok := s.Store.(store.ExplorerMutationStore)
-	if !ok {
-		writeShadowGuard(w, "PATCH /explorer/kg_triples/{triple_id}")
-		return
-	}
-	tripleID, ok := parseExplorerPathID(w, r, "triple_id")
+	const endpoint = "PATCH /explorer/kg_triples/{triple_id}"
+	rows, id, edit, ok := s.explorerEditTarget(w, r, endpoint, "triple_id")
 	if !ok {
 		return
 	}
-	fields, sid, ok := decodeExplorerPatchRequest(w, r)
+	triple, ok := s.explorerKGTriple(w, r, edit.sid, id)
 	if !ok {
 		return
 	}
-	triple, found, err := s.findKGTripleForExplorerPatch(r.Context(), sid, tripleID)
-	if err != nil {
-		writeInternalError(w, err.Error())
-		return
-	}
-	if !found {
-		writeJSON(w, http.StatusNotFound, map[string]any{"detail": "Not Found"})
-		return
-	}
-
 	patch := store.KGTripleExplorerPatch{}
-	updatedFields := []string{}
-	updatedValues := map[string]any{}
-	for _, key := range []string{"subject", "predicate", "object"} {
-		raw, exists := fields[key]
-		if !exists || isJSONNull(raw) {
-			continue
-		}
-		value, ok := rawStringField(w, raw, key)
-		if !ok {
-			return
-		}
-		switch key {
-		case "subject":
-			patch.Subject = &value
-		case "predicate":
-			patch.Predicate = &value
-		case "object":
-			patch.Object = &value
-		}
-		updatedFields = append(updatedFields, key)
-		updatedValues[key] = value
+	if !edit.readText("subject", &patch.Subject) || !edit.readText("predicate", &patch.Predicate) || !edit.readText("object", &patch.Object) ||
+		!edit.readNumber("valid_from", &patch.ValidFrom) || !edit.readNumber("valid_to", &patch.ValidTo) {
+		return
 	}
-	if raw, exists := fields["valid_from"]; exists {
-		value, ok := rawOptionalIntField(w, raw, "valid_from")
-		if !ok {
-			return
-		}
-		patch.ValidFrom = value
-		updatedFields = append(updatedFields, "valid_from")
-		updatedValues["valid_from"] = optionalIntValueForJSON(value)
-	}
-	if raw, exists := fields["valid_to"]; exists {
-		value, ok := rawOptionalIntField(w, raw, "valid_to")
-		if !ok {
-			return
-		}
-		patch.ValidTo = value
-		updatedFields = append(updatedFields, "valid_to")
-		updatedValues["valid_to"] = optionalIntValueForJSON(value)
-	}
-	if len(updatedFields) == 0 {
+	if len(edit.updatedFields) == 0 {
 		writeBadRequest(w, "no supported KG fields to update")
 		return
 	}
-
 	changedAt := time.Now().UTC()
-	if err := mutationStore.UpdateKGTripleExplorerFields(r.Context(), sid, tripleID, patch); err != nil {
-		writeExplorerEditError(w, "PATCH /explorer/kg_triples/{triple_id}", err)
+	if err := rows.UpdateKGTripleExplorerFields(r.Context(), edit.sid, id, patch); err != nil {
+		writeExplorerEditError(w, endpoint, err)
 		return
 	}
-	auditWritten := s.saveAuditLogBestEffort(r.Context(), &store.AuditLog{
-		ChatSessionID: sid,
-		EventType:     "manual_edit",
-		TargetType:    "kg_triple",
-		TargetID:      tripleID,
-		Summary:       "Explorer manual KG triple edit",
-		DetailsJSON: mustCompactJSON(map[string]any{
-			"updated_fields": updatedFields,
-			"updated_values": updatedValues,
-			"previous": map[string]any{
-				"subject":    triple.Subject,
-				"predicate":  triple.Predicate,
-				"object":     triple.Object,
-				"valid_from": triple.ValidFrom,
-				"valid_to":   triple.ValidTo,
-			},
-			"changed_at": changedAt,
-		}),
-		Source:    "explorer_manual_edit",
-		CreatedAt: changedAt,
-	})
-	writeJSON(w, http.StatusOK, map[string]any{
-		"status":           "ok",
-		"source":           s.storeWriteSource(),
-		"mutation_enabled": true,
-		"chat_session_id":  sid,
-		"target_type":      "kg_triple",
-		"target_id":        tripleID,
-		"updated_fields":   updatedFields,
-		"changed_at":       changedAt,
-		"audit_written":    auditWritten,
-	})
+	s.answerExplorerChange(w, r, explorerChange{
+		sid: edit.sid, eventType: "manual_edit", targetType: "kg_triple", targetID: id,
+		summary: "Explorer manual KG triple edit", at: changedAt,
+	}, map[string]any{
+		"updated_fields": edit.updatedFields,
+		"updated_values": edit.updatedValues,
+		"previous": map[string]any{
+			"subject":    triple.Subject,
+			"predicate":  triple.Predicate,
+			"object":     triple.Object,
+			"valid_from": triple.ValidFrom,
+			"valid_to":   triple.ValidTo,
+		},
+	}, map[string]any{"updated_fields": edit.updatedFields})
 }
 
 func (s *Server) handlePatchEvidenceEdit(w http.ResponseWriter, r *http.Request) {
@@ -403,100 +328,22 @@ func (s *Server) handlePatchEvidenceSupersede(w http.ResponseWriter, r *http.Req
 
 func (s *Server) enqueueEditedDirectEvidenceVector(ctx context.Context, sid string, evidence store.DirectEvidence, changedAt time.Time) map[string]any {
 	documentID := derivedArtifactVectorDocumentID("evidence", sid, evidence.ID)
-	result := map[string]any{
-		"attempted":   false,
-		"ok":          false,
-		"document_id": documentID,
+	turn := max(evidence.TurnAnchor, evidence.SourceTurnEnd)
+	if turn <= 0 {
+		return map[string]any{"attempted": false, "ok": false, "document_id": documentID, "reason": "missing_vector_document_identity"}
 	}
-	turnIndex := maxInt(evidence.TurnAnchor, evidence.SourceTurnEnd)
-	if documentID == "" || turnIndex <= 0 {
-		result["reason"] = "missing_vector_document_identity"
-		return result
-	}
-	lister, listOK := s.Store.(store.ActiveSourceRevisionLister)
-	outbox, outboxOK := s.Store.(store.MemoryVectorOutboxStore)
-	if !listOK || !outboxOK {
-		result["reason"] = "durable_vector_sync_unavailable"
-		return result
-	}
-	sources, err := lister.ListActiveSourceRevisions(ctx, sid, turnIndex, turnIndex)
-	if err != nil {
-		result["reason"] = "active_source_revision_read_failed"
-		result["error"] = err.Error()
-		return result
-	}
-	if len(sources) != 1 {
-		result["reason"] = "active_source_revision_not_unique"
-		result["source_revision_count"] = len(sources)
-		return result
-	}
-	source := sources[0]
-	if source.LifecycleState != "active" || source.DerivedAdmissionState != "committed" {
-		result["reason"] = "active_source_revision_not_committed"
-		return result
-	}
-	documentText := directEvidenceVectorDocumentText(evidence)
-	operation := "upsert"
-	status := "needs_embedding"
-	embeddingReady := false
-	documentJSON := ""
-	if !adminEvidenceVectorEligible(evidence) || documentText == "" {
-		operation = "delete"
-		status = "pending"
-		embeddingReady = true
-	} else {
-		document := vector.VectorDocument{
-			ID:               documentID,
-			Tier:             "evidence",
-			ChatSessionID:    sid,
-			SourceTable:      "direct_evidence_records",
-			SourceRowID:      strconv.FormatInt(evidence.ID, 10),
-			SchemaVersion:    "direct_evidence.v1",
-			DocumentText:     documentText,
-			SearchTextPolicy: "derived_artifact_search_text.v1",
-			Metadata: map[string]any{
-				"source_revision": source.SourceRevision,
-				"source_contract": store.MemorySourceRevisionContract,
-			},
-		}
-		encoded, err := json.Marshal(document)
-		if err != nil {
-			result["reason"] = "vector_document_encode_failed"
-			result["error"] = err.Error()
-			return result
-		}
-		documentJSON = string(encoded)
-	}
-	operationKey := fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join([]string{
-		"explorer_manual_evidence_edit", operation, sid, source.SourceRevision, documentID,
-		changedAt.UTC().Format(time.RFC3339Nano),
-	}, "\n"))))
-	result["attempted"] = true
-	inserted, err := outbox.EnqueueMemoryVectorOperation(ctx, &store.MemoryVectorOutboxItem{
-		ContractVersion:     store.MemoryVectorOutboxContract,
-		OperationKey:        operationKey,
-		Operation:           operation,
-		ChatSessionID:       sid,
-		SourceRevision:      source.SourceRevision,
-		DocumentID:          documentID,
-		DocumentJSON:        documentJSON,
-		EmbeddingReady:      embeddingReady,
-		RequiredSourceState: "active",
-		Status:              status,
-		CreatedAt:           changedAt,
-		UpdatedAt:           changedAt,
+	text := directEvidenceVectorDocumentText(evidence)
+	return s.enqueueEditedVector(ctx, "explorer_manual_evidence_edit", turn, changedAt, text != "" && adminEvidenceVectorEligible(evidence), vector.VectorDocument{
+		ID:               documentID,
+		Tier:             "evidence",
+		ChatSessionID:    sid,
+		SourceTable:      "direct_evidence_records",
+		SourceRowID:      strconv.FormatInt(evidence.ID, 10),
+		SchemaVersion:    "direct_evidence.v1",
+		DocumentText:     text,
+		SearchTextPolicy: "derived_artifact_search_text.v1",
+		Metadata:         map[string]any{},
 	})
-	if err != nil {
-		result["reason"] = "vector_sync_enqueue_failed"
-		result["error"] = err.Error()
-		return result
-	}
-	result["ok"] = true
-	result["queued"] = inserted
-	result["operation"] = operation
-	result["source_revision"] = source.SourceRevision
-	delete(result, "reason")
-	return result
 }
 
 func parseExplorerPathID(w http.ResponseWriter, r *http.Request, name string) (int64, bool) {
@@ -514,17 +361,14 @@ func decodeExplorerPatchRequest(w http.ResponseWriter, r *http.Request) (map[str
 		writeBadRequest(w, err.Error())
 		return nil, "", false
 	}
-	sidRaw, ok := fields["chat_session_id"]
-	if !ok || isJSONNull(sidRaw) {
-		writeBadRequest(w, "chat_session_id is required")
-		return nil, "", false
+	sid := ""
+	if raw, given := fields["chat_session_id"]; given {
+		var ok bool
+		if sid, ok = rawStringField(w, raw, "chat_session_id"); !ok {
+			return nil, "", false
+		}
 	}
-	sid, ok := rawStringField(w, sidRaw, "chat_session_id")
-	if !ok {
-		return nil, "", false
-	}
-	sid = strings.TrimSpace(sid)
-	if sid == "" {
+	if sid = strings.TrimSpace(sid); sid == "" {
 		writeBadRequest(w, "chat_session_id is required")
 		return nil, "", false
 	}
@@ -551,7 +395,7 @@ func rawBoolField(w http.ResponseWriter, raw json.RawMessage, field string) (boo
 
 func rawFloatField(w http.ResponseWriter, raw json.RawMessage, field string) (float64, bool) {
 	var value float64
-	if err := json.Unmarshal(raw, &value); err != nil || math.IsNaN(value) || math.IsInf(value, 0) {
+	if err := json.Unmarshal(raw, &value); err != nil {
 		writeBadRequest(w, field+" must be a finite number")
 		return 0, false
 	}
@@ -580,57 +424,16 @@ func optionalIntValueForJSON(value store.OptionalIntPatch) any {
 }
 
 func isJSONNull(raw json.RawMessage) bool {
-	return strings.EqualFold(strings.TrimSpace(string(raw)), "null")
+	return string(raw) == "null"
 }
 
+// stringFromRawField is the text of a field, "" if it is missing or no text.
 func stringFromRawField(raw json.RawMessage) string {
-	if len(raw) == 0 || isJSONNull(raw) {
-		return ""
-	}
 	var value string
-	if err := json.Unmarshal(raw, &value); err != nil {
+	if json.Unmarshal(raw, &value) != nil {
 		return ""
 	}
 	return value
-}
-
-func (s *Server) findMemoryForExplorerPatch(ctx context.Context, sid string, memoryID int64) (store.Memory, bool, error) {
-	items, err := s.Store.ListMemories(store.WithRowIDs(ctx, []int64{memoryID}), sid, 0, 0)
-	if err != nil {
-		return store.Memory{}, false, err
-	}
-	for _, item := range items {
-		if item.ID == memoryID && item.ChatSessionID == sid {
-			return item, true, nil
-		}
-	}
-	return store.Memory{}, false, nil
-}
-
-func (s *Server) findKGTripleForExplorerPatch(ctx context.Context, sid string, tripleID int64) (store.KGTriple, bool, error) {
-	items, err := s.Store.ListKGTriples(store.WithRowIDs(ctx, []int64{tripleID}), sid)
-	if err != nil {
-		return store.KGTriple{}, false, err
-	}
-	for _, item := range items {
-		if item.ID == tripleID && item.ChatSessionID == sid {
-			return item, true, nil
-		}
-	}
-	return store.KGTriple{}, false, nil
-}
-
-func (s *Server) findEvidenceForExplorerPatch(ctx context.Context, sid string, recordID int64) (store.DirectEvidence, bool, error) {
-	items, err := s.Store.ListEvidence(store.WithRowIDs(ctx, []int64{recordID}), sid)
-	if err != nil {
-		return store.DirectEvidence{}, false, err
-	}
-	for _, item := range items {
-		if item.ID == recordID && item.ChatSessionID == sid {
-			return item, true, nil
-		}
-	}
-	return store.DirectEvidence{}, false, nil
 }
 
 type explorerRegenerateMemoryRequest struct {
@@ -664,277 +467,124 @@ func (s *Server) handleDeleteKGTriplePost(w http.ResponseWriter, r *http.Request
 	s.handleDeleteKGTripleMutation(w, r, "POST /explorer/kg_triples/{triple_id}/delete")
 }
 
-func (s *Server) handleDeleteMemoryMutation(w http.ResponseWriter, r *http.Request, endpoint string) {
-	if !s.usesShadowWriteStore() {
+// explorerDeleteTarget reads which row of which session a request deletes. If
+// ok is false it has answered with what is wrong.
+func (s *Server) explorerDeleteTarget(w http.ResponseWriter, r *http.Request, endpoint, idName string) (rows store.ExplorerMutationStore, id int64, sid string, ok bool) {
+	rows, ok = s.Store.(store.ExplorerMutationStore)
+	if !ok || !s.usesShadowWriteStore() {
 		writeShadowGuard(w, endpoint)
-		return
+		return nil, 0, "", false
 	}
-	mutationStore, ok := s.Store.(store.ExplorerMutationStore)
-	if !ok {
-		writeShadowGuard(w, endpoint)
-		return
+	if id, ok = parseExplorerPathID(w, r, idName); !ok {
+		return nil, 0, "", false
 	}
-	memoryID, ok := parseExplorerPathID(w, r, "memory_id")
-	if !ok {
-		return
-	}
-	sid := strings.TrimSpace(r.URL.Query().Get("chat_session_id"))
-	if sid == "" {
+	if sid = strings.TrimSpace(r.URL.Query().Get("chat_session_id")); sid == "" {
 		writeBadRequest(w, "chat_session_id is required")
-		return
+		return nil, 0, "", false
 	}
-	mem, found, err := s.findMemoryForExplorerPatch(r.Context(), sid, memoryID)
-	if err != nil {
-		writeInternalError(w, err.Error())
-		return
-	}
-	if !found {
-		writeJSON(w, http.StatusNotFound, map[string]any{"detail": "Not Found"})
-		return
-	}
+	return rows, id, sid, true
+}
 
-	changedAt := time.Now().UTC()
-	if err := mutationStore.DeleteMemoryByID(r.Context(), sid, memoryID); err != nil {
-		if errors.Is(err, store.ErrNotEnabled) {
-			writeShadowGuard(w, endpoint)
-			return
-		}
-		writeInternalError(w, err.Error())
+func (s *Server) handleDeleteMemoryMutation(w http.ResponseWriter, r *http.Request, endpoint string) {
+	rows, id, sid, ok := s.explorerDeleteTarget(w, r, endpoint, "memory_id")
+	if !ok {
 		return
 	}
-	vectorCleanup := s.deleteMemoryVectorDocument(r.Context(), sid, mem)
-	auditWritten := s.saveAuditLogBestEffort(r.Context(), &store.AuditLog{
-		ChatSessionID: sid,
-		EventType:     "manual_delete",
-		TargetType:    "memory",
-		TargetID:      memoryID,
-		Summary:       "Explorer manual memory delete",
-		DetailsJSON: mustCompactJSON(map[string]any{
-			"previous": map[string]any{
-				"turn_index":    mem.TurnIndex,
-				"summary_json":  mem.SummaryJSON,
-				"importance":    mem.Importance,
-				"archive_wing":  mem.PlaceWing,
-				"archive_room":  mem.PlaceRoom,
-				"created_at":    mem.CreatedAt,
-				"evidence":      mem.Evidence,
-				"embedding_set": strings.TrimSpace(mem.Embedding) != "",
-			},
-			"changed_at":     changedAt,
-			"vector_cleanup": vectorCleanup,
-		}),
-		Source:    "explorer_manual_delete",
-		CreatedAt: changedAt,
-	})
-	status := "ok"
-	if ok, _ := vectorCleanup["ok"].(bool); !ok {
-		status = "partial_error"
+	mem, ok := s.explorerMemory(w, r, sid, id)
+	if !ok {
+		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"status":           status,
-		"source":           s.storeWriteSource(),
-		"mutation_enabled": true,
-		"chat_session_id":  sid,
-		"target_type":      "memory",
-		"target_id":        memoryID,
-		"deleted":          true,
-		"changed_at":       changedAt,
-		"audit_written":    auditWritten,
-		"vector_cleanup":   vectorCleanup,
-	})
+	changedAt := time.Now().UTC()
+	if err := rows.DeleteMemoryByID(r.Context(), sid, id); err != nil {
+		writeExplorerEditError(w, endpoint, err)
+		return
+	}
+	s.answerExplorerChange(w, r, explorerChange{
+		sid: sid, eventType: "manual_delete", targetType: "memory", targetID: id,
+		summary: "Explorer manual memory delete", at: changedAt,
+		vectorField: "vector_cleanup", vector: s.deleteMemoryVectorDocument(r.Context(), sid, mem),
+	}, map[string]any{
+		"previous": map[string]any{
+			"turn_index":    mem.TurnIndex,
+			"summary_json":  mem.SummaryJSON,
+			"importance":    mem.Importance,
+			"archive_wing":  mem.PlaceWing,
+			"archive_room":  mem.PlaceRoom,
+			"created_at":    mem.CreatedAt,
+			"evidence":      mem.Evidence,
+			"embedding_set": strings.TrimSpace(mem.Embedding) != "",
+		},
+	}, map[string]any{"deleted": true})
 }
 
 func (s *Server) deleteMemoryVectorDocument(ctx context.Context, sid string, mem store.Memory) map[string]any {
-	docID := memoryVectorDocumentID(sid, mem)
-	cleanup := map[string]any{
-		"attempted":   false,
-		"ok":          true,
-		"document_id": docID,
-	}
-	if docID == "" {
-		cleanup["skipped_reason"] = "missing_vector_document_id"
-		return cleanup
-	}
-	if s.Vector == nil {
-		cleanup["skipped_reason"] = "vector_store_not_configured"
-		return cleanup
-	}
-	if strings.TrimSpace(s.Cfg.ChromaEndpoint) == "" {
-		cleanup["skipped_reason"] = "chromadb_endpoint_not_configured"
-		return cleanup
-	}
-	deleter, ok := s.Vector.(vector.DocumentDeleter)
-	if !ok {
-		cleanup["ok"] = false
-		cleanup["skipped_reason"] = "vector_store_does_not_support_document_delete"
-		return cleanup
-	}
-	cleanup["attempted"] = true
-	if err := deleter.DeleteDocuments(ctx, []string{docID}); err != nil {
-		if errors.Is(err, vector.ErrNotEnabled) {
-			cleanup["warning"] = "vector_store_not_enabled"
-			cleanup["deleted_ids"] = 0
-			return cleanup
-		}
-		cleanup["ok"] = false
-		cleanup["error"] = err.Error()
-		cleanup["deleted_ids"] = 0
-		return cleanup
-	}
-	cleanup["deleted_ids"] = 1
+	id := memoryVectorDocumentID(sid, mem)
+	cleanup := s.deleteVectorDocumentsBestEffort(ctx, []string{id})
+	delete(cleanup, "document_ids")
+	cleanup["document_id"] = id
 	return cleanup
 }
 
 func (s *Server) handleDeleteDirectEvidenceMutation(w http.ResponseWriter, r *http.Request, endpoint string) {
-	if !s.usesShadowWriteStore() {
-		writeShadowGuard(w, endpoint)
-		return
-	}
-	mutationStore, ok := s.Store.(store.ExplorerMutationStore)
-	if !ok {
-		writeShadowGuard(w, endpoint)
-		return
-	}
-	recordID, ok := parseExplorerPathID(w, r, "record_id")
+	rows, id, sid, ok := s.explorerDeleteTarget(w, r, endpoint, "record_id")
 	if !ok {
 		return
 	}
-	sid := strings.TrimSpace(r.URL.Query().Get("chat_session_id"))
-	if sid == "" {
-		writeBadRequest(w, "chat_session_id is required")
+	evidence, ok := s.explorerEvidence(w, r, sid, id)
+	if !ok {
 		return
 	}
-	evidence, found, err := s.findEvidenceForExplorerPatch(r.Context(), sid, recordID)
-	if err != nil {
-		writeInternalError(w, err.Error())
-		return
-	}
-	if !found {
-		writeJSON(w, http.StatusNotFound, map[string]any{"detail": "Not Found"})
-		return
-	}
-
 	changedAt := time.Now().UTC()
-	if err := mutationStore.DeleteDirectEvidenceByID(r.Context(), sid, recordID); err != nil {
-		if errors.Is(err, store.ErrNotEnabled) {
-			writeShadowGuard(w, endpoint)
-			return
-		}
-		writeInternalError(w, err.Error())
+	if err := rows.DeleteDirectEvidenceByID(r.Context(), sid, id); err != nil {
+		writeExplorerEditError(w, endpoint, err)
 		return
 	}
-	vectorCleanup := s.deleteDerivedArtifactVectorDocuments(r.Context(), sid, "evidence", recordID)
-	auditWritten := s.saveAuditLogBestEffort(r.Context(), &store.AuditLog{
-		ChatSessionID: sid,
-		EventType:     "manual_delete",
-		TargetType:    "direct_evidence",
-		TargetID:      recordID,
-		Summary:       "Explorer manual direct evidence delete",
-		DetailsJSON: mustCompactJSON(map[string]any{
-			"previous": map[string]any{
-				"evidence_kind":        evidence.EvidenceKind,
-				"evidence_text":        evidence.EvidenceText,
-				"archive_state":        evidence.ArchiveState,
-				"capture_verification": evidence.CaptureVerification,
-				"committed_gate":       evidence.CommittedGate,
-				"tombstoned":           evidence.Tombstoned,
-				"turn_anchor":          evidence.TurnAnchor,
-				"source_turn_start":    evidence.SourceTurnStart,
-				"source_turn_end":      evidence.SourceTurnEnd,
-				"created_at":           evidence.CreatedAt,
-			},
-			"changed_at":     changedAt,
-			"vector_cleanup": vectorCleanup,
-		}),
-		Source:    "explorer_manual_delete",
-		CreatedAt: changedAt,
-	})
-	status := "ok"
-	if ok, _ := vectorCleanup["ok"].(bool); !ok {
-		status = "partial_error"
-	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"status":           status,
-		"source":           s.storeWriteSource(),
-		"mutation_enabled": true,
-		"chat_session_id":  sid,
-		"target_type":      "direct_evidence",
-		"target_id":        recordID,
-		"deleted":          true,
-		"changed_at":       changedAt,
-		"audit_written":    auditWritten,
-		"vector_cleanup":   vectorCleanup,
-	})
+	s.answerExplorerChange(w, r, explorerChange{
+		sid: sid, eventType: "manual_delete", targetType: "direct_evidence", targetID: id,
+		summary: "Explorer manual direct evidence delete", at: changedAt,
+		vectorField: "vector_cleanup", vector: s.deleteDerivedArtifactVectorDocuments(r.Context(), sid, "evidence", id),
+	}, map[string]any{
+		"previous": map[string]any{
+			"evidence_kind":        evidence.EvidenceKind,
+			"evidence_text":        evidence.EvidenceText,
+			"archive_state":        evidence.ArchiveState,
+			"capture_verification": evidence.CaptureVerification,
+			"committed_gate":       evidence.CommittedGate,
+			"tombstoned":           evidence.Tombstoned,
+			"turn_anchor":          evidence.TurnAnchor,
+			"source_turn_start":    evidence.SourceTurnStart,
+			"source_turn_end":      evidence.SourceTurnEnd,
+			"created_at":           evidence.CreatedAt,
+		},
+	}, map[string]any{"deleted": true})
 }
 
 func (s *Server) handleDeleteKGTripleMutation(w http.ResponseWriter, r *http.Request, endpoint string) {
-	if !s.usesShadowWriteStore() {
-		writeShadowGuard(w, endpoint)
-		return
-	}
-	mutationStore, ok := s.Store.(store.ExplorerMutationStore)
-	if !ok {
-		writeShadowGuard(w, endpoint)
-		return
-	}
-	tripleID, ok := parseExplorerPathID(w, r, "triple_id")
+	rows, id, sid, ok := s.explorerDeleteTarget(w, r, endpoint, "triple_id")
 	if !ok {
 		return
 	}
-	sid := strings.TrimSpace(r.URL.Query().Get("chat_session_id"))
-	if sid == "" {
-		writeBadRequest(w, "chat_session_id is required")
+	triple, ok := s.explorerKGTriple(w, r, sid, id)
+	if !ok {
 		return
 	}
-	triple, found, err := s.findKGTripleForExplorerPatch(r.Context(), sid, tripleID)
-	if err != nil {
-		writeInternalError(w, err.Error())
-		return
-	}
-	if !found {
-		writeJSON(w, http.StatusNotFound, map[string]any{"detail": "Not Found"})
-		return
-	}
-
 	changedAt := time.Now().UTC()
-	if err := mutationStore.DeleteKGTripleByID(r.Context(), sid, tripleID); err != nil {
-		if errors.Is(err, store.ErrNotEnabled) {
-			writeShadowGuard(w, endpoint)
-			return
-		}
-		writeInternalError(w, err.Error())
+	if err := rows.DeleteKGTripleByID(r.Context(), sid, id); err != nil {
+		writeExplorerEditError(w, endpoint, err)
 		return
 	}
-	auditWritten := s.saveAuditLogBestEffort(r.Context(), &store.AuditLog{
-		ChatSessionID: sid,
-		EventType:     "manual_delete",
-		TargetType:    "kg_triple",
-		TargetID:      tripleID,
-		Summary:       "Explorer manual KG triple delete",
-		DetailsJSON: mustCompactJSON(map[string]any{
-			"previous": map[string]any{
-				"subject":     triple.Subject,
-				"predicate":   triple.Predicate,
-				"object":      triple.Object,
-				"valid_from":  triple.ValidFrom,
-				"valid_to":    triple.ValidTo,
-				"source_turn": triple.SourceTurn,
-				"created_at":  triple.CreatedAt,
-			},
-			"changed_at": changedAt,
-		}),
-		Source:    "explorer_manual_delete",
-		CreatedAt: changedAt,
-	})
-	writeJSON(w, http.StatusOK, map[string]any{
-		"status":           "ok",
-		"source":           s.storeWriteSource(),
-		"mutation_enabled": true,
-		"chat_session_id":  sid,
-		"target_type":      "kg_triple",
-		"target_id":        tripleID,
-		"deleted":          true,
-		"changed_at":       changedAt,
-		"audit_written":    auditWritten,
-	})
+	s.answerExplorerChange(w, r, explorerChange{
+		sid: sid, eventType: "manual_delete", targetType: "kg_triple", targetID: id,
+		summary: "Explorer manual KG triple delete", at: changedAt,
+	}, map[string]any{
+		"previous": map[string]any{
+			"subject":     triple.Subject,
+			"predicate":   triple.Predicate,
+			"object":      triple.Object,
+			"valid_from":  triple.ValidFrom,
+			"valid_to":    triple.ValidTo,
+			"source_turn": triple.SourceTurn,
+			"created_at":  triple.CreatedAt,
+		},
+	}, map[string]any{"deleted": true})
 }

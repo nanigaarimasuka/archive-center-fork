@@ -1,14 +1,17 @@
 package httpapi
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"math"
 	"net/http"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/risulongmemory/archive-center-go/internal/store"
 )
@@ -130,221 +133,170 @@ func pythonTextPreview(value string, limit int) string {
 	return value
 }
 
+// explorerPage is the part of a list that is asked for.
+func explorerPage(r *http.Request) (limit, offset int) {
+	limit, _ = strconv.Atoi(r.URL.Query().Get("limit"))
+	offset, _ = strconv.Atoi(r.URL.Query().Get("offset"))
+	if limit <= 0 {
+		limit = 30
+	}
+	return limit, max(offset, 0)
+}
+
+func pageRows[T any](rows []T, limit, offset int) []T {
+	start := min(offset, len(rows))
+	return rows[start : start+min(limit, len(rows)-start)]
+}
+
+// newestFirst compares two rows of a list that shows the newest at the top.
+func newestFirst(aCreated, bCreated time.Time, aID, bID int64) int {
+	return cmp.Or(bCreated.Compare(aCreated), cmp.Compare(bID, aID))
+}
+
+// notKept drops the error of a store that does not keep such rows: it has none.
+func notKept(err error) error {
+	if errors.Is(err, store.ErrNotEnabled) {
+		return nil
+	}
+	return err
+}
+
 func (s *Server) handleExplorerMemories(w http.ResponseWriter, r *http.Request) {
 	sid := r.URL.Query().Get("chat_session_id")
 	fromTurn, _ := strconv.Atoi(r.URL.Query().Get("from_turn"))
 	toTurn, _ := strconv.Atoi(r.URL.Query().Get("to_turn"))
-	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
-	if limit <= 0 {
-		limit = 30
+	limit, offset := explorerPage(r)
+	scope := explorerHistoryScope(r.Context(), s.Store, sid, fromTurn, toTurn)
+	list := func(ctx context.Context) ([]store.Memory, error) {
+		return listExplorerHistoryMemories(ctx, s.Store, scope.Segments)
 	}
-	if offset < 0 {
-		offset = 0
+	importedOnly := r.URL.Query().Get("source") == "hypamemory"
+	ctx := r.Context()
+	if !importedOnly {
+		ctx = store.WithRowOutline(ctx)
 	}
-
-	historyScope := explorerHistoryScope(r.Context(), s.Store, sid, fromTurn, toTurn)
-	items := []any{}
-	total := 0
-
-	if s.Store != nil {
-		listMemories := func(ctx context.Context) ([]store.Memory, error) {
-			return listExplorerHistoryMemories(ctx, s.Store, historyScope.Segments)
-		}
-		importedOnly := r.URL.Query().Get("source") == "hypamemory"
-		listCtx := r.Context()
-		if !importedOnly {
-			listCtx = store.WithRowOutline(listCtx)
-		}
-		memories, err := listMemories(listCtx)
-		if err != nil && !errors.Is(err, store.ErrNotEnabled) {
+	memories, err := list(ctx)
+	if err = notKept(err); err != nil {
+		writeInternalError(w, err.Error())
+		return
+	}
+	if importedOnly {
+		memories = slices.DeleteFunc(memories, func(memory store.Memory) bool {
+			summary := parseJSONMap(memory.SummaryJSON)
+			return summary["hypamemory_import"] == nil && summary["hypamemory_import_score"] == nil
+		})
+	}
+	slices.SortStableFunc(memories, func(a, b store.Memory) int {
+		return cmp.Or(cmp.Compare(b.TurnIndex, a.TurnIndex), newestFirst(a.CreatedAt, b.CreatedAt, a.ID, b.ID))
+	})
+	page := pageRows(memories, limit, offset)
+	if !importedOnly {
+		if page, err = loadPageRows(r.Context(), page, func(m store.Memory) int64 { return m.ID }, list); err != nil {
 			writeInternalError(w, err.Error())
 			return
 		}
-		if err == nil {
-			if importedOnly {
-				imported := make([]store.Memory, 0, len(memories))
-				for _, memory := range memories {
-					var summary map[string]any
-					_ = json.Unmarshal([]byte(memory.SummaryJSON), &summary)
-					if summary["hypamemory_import"] != nil || summary["hypamemory_import_score"] != nil {
-						imported = append(imported, memory)
-					}
-				}
-				memories = imported
-			}
-			sort.SliceStable(memories, func(i, j int) bool {
-				if memories[i].TurnIndex != memories[j].TurnIndex {
-					return memories[i].TurnIndex > memories[j].TurnIndex
-				}
-				if memories[i].CreatedAt.Equal(memories[j].CreatedAt) {
-					return memories[i].ID > memories[j].ID
-				}
-				return memories[i].CreatedAt.After(memories[j].CreatedAt)
-			})
-			total = len(memories)
-			start := offset
-			if start > len(memories) {
-				start = len(memories)
-			}
-			end := start + limit
-			if end > len(memories) {
-				end = len(memories)
-			}
-			page := memories[start:end]
-			if !importedOnly {
-				page, err = loadPageRows(r.Context(), page, func(m store.Memory) int64 { return m.ID }, listMemories)
-				if err != nil {
-					writeInternalError(w, err.Error())
-					return
-				}
-			}
-			for _, m := range page {
-				var summary map[string]any
-				_ = json.Unmarshal([]byte(m.SummaryJSON), &summary)
-				importSource := mapFromAny(summary["hypamemory_import"])
-				embeddingModel := strings.TrimSpace(m.EmbeddingModel)
-				if !hasEmbeddingValues(m.Embedding) {
-					embeddingModel = ""
-				}
-				switch strings.ToLower(embeddingModel) {
-				case "perspective_scoped_typed_delivery", "not_configured":
-					embeddingModel = ""
-				}
-				items = append(items, explorerHistoryItem(map[string]any{
-					"id":                     m.ID,
-					"chat_session_id":        m.ChatSessionID,
-					"source_turn":            m.TurnIndex,
-					"summary_json":           m.SummaryJSON,
-					"summary_preview":        memorySummaryPreview(m.SummaryJSON),
-					"hypamemory_import":      importSource,
-					"importance":             m.Importance,
-					"emotional_intensity":    nullableFloatZero(m.EmotionalIntensity),
-					"narrative_significance": nullableFloatZero(m.NarrativeSignificance),
-					"emotional_boost":        nullableFloatZero(m.EmotionalBoost),
-					"evidence":               m.Evidence,
-					"archive_wing":           m.PlaceWing,
-					"archive_room":           m.PlaceRoom,
-					"embedding_model":        embeddingModel,
-					"created_at":             formatKSTTime(m.CreatedAt),
-				}, sid, m.ChatSessionID))
-			}
-		}
 	}
+	items := []any{}
+	for _, m := range page {
+		items = append(items, explorerHistoryItem(memoryExplorerItem(m), sid, m.ChatSessionID))
+	}
+	writeExplorerPage(w, items, len(memories), limit, offset, map[string]any{"history_scope": prepareTurnHistoryScopeTrace(scope)})
+}
 
-	writeJSON(w, http.StatusOK, map[string]any{
-		"status":        "ok",
-		"items":         items,
-		"total":         total,
-		"has_more":      offset+len(items) < total,
-		"limit":         limit,
-		"offset":        offset,
-		"history_scope": prepareTurnHistoryScopeTrace(historyScope),
-	})
+func memoryExplorerItem(m store.Memory) map[string]any {
+	embeddingModel := strings.TrimSpace(m.EmbeddingModel)
+	switch strings.ToLower(embeddingModel) {
+	case "perspective_scoped_typed_delivery", "not_configured":
+		embeddingModel = ""
+	}
+	if !hasEmbeddingValues(m.Embedding) {
+		embeddingModel = ""
+	}
+	return map[string]any{
+		"id":                     m.ID,
+		"chat_session_id":        m.ChatSessionID,
+		"source_turn":            m.TurnIndex,
+		"summary_json":           m.SummaryJSON,
+		"summary_preview":        memorySummaryPreview(m.SummaryJSON),
+		"hypamemory_import":      mapFromAny(parseJSONMap(m.SummaryJSON)["hypamemory_import"]),
+		"importance":             m.Importance,
+		"emotional_intensity":    nullableFloatZero(m.EmotionalIntensity),
+		"narrative_significance": nullableFloatZero(m.NarrativeSignificance),
+		"emotional_boost":        nullableFloatZero(m.EmotionalBoost),
+		"evidence":               m.Evidence,
+		"archive_wing":           m.PlaceWing,
+		"archive_room":           m.PlaceRoom,
+		"embedding_model":        embeddingModel,
+		"created_at":             formatKSTTime(m.CreatedAt),
+	}
+}
+
+// writeExplorerPage answers with a page of a list that has total rows.
+func writeExplorerPage(w http.ResponseWriter, items []any, total, limit, offset int, more map[string]any) {
+	answer := map[string]any{
+		"status":   "ok",
+		"items":    items,
+		"total":    total,
+		"has_more": offset+len(items) < total,
+		"limit":    limit,
+		"offset":   offset,
+	}
+	maps.Copy(answer, more)
+	writeJSON(w, http.StatusOK, answer)
 }
 
 func (s *Server) handleExplorerDirectEvidence(w http.ResponseWriter, r *http.Request) {
 	sid := r.URL.Query().Get("chat_session_id")
-	historyScope := explorerHistoryScope(r.Context(), s.Store, sid, 0, 0)
-	limitStr := r.URL.Query().Get("limit")
-	offsetStr := r.URL.Query().Get("offset")
-	limit := 30
-	offset := 0
-	if v, err := strconv.Atoi(limitStr); err == nil && v > 0 {
-		limit = v
+	limit, offset := explorerPage(r)
+	scope := explorerHistoryScope(r.Context(), s.Store, sid, 0, 0)
+	list := func(ctx context.Context) ([]store.DirectEvidence, error) {
+		return listExplorerHistoryEvidence(ctx, s.Store, scope.Segments)
 	}
-	if v, err := strconv.Atoi(offsetStr); err == nil && v >= 0 {
-		offset = v
+	evidence, err := list(store.WithRowOutline(r.Context()))
+	if err = notKept(err); err != nil {
+		writeInternalError(w, err.Error())
+		return
 	}
-
-	items := []any{}
-	total := 0
-	latestTurnIndex := 0
+	slices.SortStableFunc(evidence, func(a, b store.DirectEvidence) int {
+		return newestFirst(a.CreatedAt, b.CreatedAt, a.ID, b.ID)
+	})
+	page, err := loadPageRows(r.Context(), pageRows(evidence, limit, offset), func(e store.DirectEvidence) int64 { return e.ID }, list)
+	if err != nil {
+		writeInternalError(w, err.Error())
+		return
+	}
 	stateCounts := map[string]int{}
-	auditRows := []store.AuditLog{}
-
-	if s.Store != nil {
-		listEvidence := func(ctx context.Context) ([]store.DirectEvidence, error) {
-			return listExplorerHistoryEvidence(ctx, s.Store, historyScope.Segments)
-		}
-		evidence, err := listEvidence(store.WithRowOutline(r.Context()))
-		if err != nil && !errors.Is(err, store.ErrNotEnabled) {
+	items := []any{}
+	for _, e := range page {
+		item := directEvidenceExplorerItem(e)
+		stateCounts[item["archive_bucket"].(string)]++
+		items = append(items, explorerHistoryItem(item, sid, e.ChatSessionID))
+	}
+	var latestTurn any
+	audits := []store.AuditLog{}
+	if sid != "" {
+		logs, err := listPrepareTurnHistoryChatLogs(store.WithRowOutline(r.Context()), s.Store, scope.Segments)
+		if err = notKept(err); err != nil {
 			writeInternalError(w, err.Error())
 			return
 		}
-		if err == nil {
-			sort.SliceStable(evidence, func(i, j int) bool {
-				if evidence[i].CreatedAt.Equal(evidence[j].CreatedAt) {
-					return evidence[i].ID > evidence[j].ID
-				}
-				return evidence[i].CreatedAt.After(evidence[j].CreatedAt)
-			})
-			total = len(evidence)
-
-			if sid != "" {
-				logs, logErr := listPrepareTurnHistoryChatLogs(store.WithRowOutline(r.Context()), s.Store, historyScope.Segments)
-				if logErr == nil {
-					for _, l := range logs {
-						if l.TurnIndex > latestTurnIndex {
-							latestTurnIndex = l.TurnIndex
-						}
-					}
-				}
-			}
-			start := offset
-			if start > len(evidence) {
-				start = len(evidence)
-			}
-			end := start + limit
-			if end > len(evidence) {
-				end = len(evidence)
-			}
-			page, err := loadPageRows(r.Context(), evidence[start:end], func(e store.DirectEvidence) int64 { return e.ID }, listEvidence)
-			if err != nil {
-				writeInternalError(w, err.Error())
-				return
-			}
-			for _, e := range page {
-				bucket := directEvidenceArchiveBucket(
-					normalizeDirectEvidenceArchiveState(e.ArchiveState),
-					normalizeDirectEvidenceCaptureVerification(e.CaptureVerification),
-					e.RepairNeeded,
-				)
-				stateCounts[bucket]++
-				items = append(items, explorerHistoryItem(directEvidenceExplorerItem(e, latestTurnIndex), sid, e.ChatSessionID))
-			}
+		latest := 0
+		for _, log := range logs {
+			latest = max(latest, log.TurnIndex)
 		}
-
-		if sid != "" {
-			audits, auditErr := s.Store.ListAuditLogs(store.WithAuditDetailsOf(r.Context(), directEvidenceCostEvents...), sid, "", 0)
-			if auditErr != nil && !errors.Is(auditErr, store.ErrNotEnabled) {
-				writeInternalError(w, auditErr.Error())
-				return
-			}
-			if auditErr == nil {
-				auditRows = audits
-			}
+		latestTurn = nullablePositiveInt(latest)
+		audits, err = s.Store.ListAuditLogs(store.WithAuditDetailsOf(r.Context(), directEvidenceCostEvents...), sid, "", 0)
+		if err = notKept(err); err != nil {
+			writeInternalError(w, err.Error())
+			return
 		}
 	}
-
-	stateCountsAny := directEvidenceStateCounts(stateCounts)
-	var latestTurn any
-	if latestTurnIndex > 0 {
-		latestTurn = latestTurnIndex
-	}
-
-	writeJSON(w, http.StatusOK, map[string]any{
-		"status":            "ok",
-		"items":             items,
-		"total":             total,
-		"has_more":          total > offset+len(items),
-		"limit":             limit,
-		"offset":            offset,
+	writeExplorerPage(w, items, len(evidence), limit, offset, map[string]any{
 		"latest_turn_index": latestTurn,
 		"state_contract":    directEvidenceStateContract(),
-		"state_counts":      stateCountsAny,
-		"cost_measurement":  directEvidenceCostMeasurement(stateCounts, auditRows),
-		"history_scope":     prepareTurnHistoryScopeTrace(historyScope),
+		"state_counts":      directEvidenceStateCounts(stateCounts),
+		"cost_measurement":  directEvidenceCostMeasurement(stateCounts, audits),
+		"history_scope":     prepareTurnHistoryScopeTrace(scope),
 	})
 }
 
@@ -414,13 +366,7 @@ func directEvidenceCostMeasurement(stateCounts map[string]int, auditRows []store
 		},
 	}
 
-	if len(auditRows) == 0 {
-		return measurement
-	}
-
-	sort.SliceStable(auditRows, func(i, j int) bool {
-		return auditRows[i].ID > auditRows[j].ID
-	})
+	slices.SortStableFunc(auditRows, func(a, b store.AuditLog) int { return cmp.Compare(b.ID, a.ID) })
 	writeLatencies := []float64{}
 	writeInserted := []float64{}
 	writeSkipped := []float64{}
@@ -439,19 +385,16 @@ func directEvidenceCostMeasurement(stateCounts map[string]int, auditRows []store
 			if strings.TrimSpace(stringFromAny(details["surface"])) != "direct_evidence" {
 				continue
 			}
-			trace, _ := details["trace"].(map[string]any)
-			latency := floatFromAny(trace["elapsed_ms"])
-			writeLatencies = append(writeLatencies, latency)
+			trace := mapFromAny(details["trace"])
+			writeLatencies = append(writeLatencies, floatFromAny(trace["elapsed_ms"]))
 			writeInserted = append(writeInserted, floatFromAny(trace["inserted"]))
 			writeSkipped = append(writeSkipped, floatFromAny(trace["skipped"]))
 			writeChars = append(writeChars, floatFromAny(trace["write_chars"]))
 		case "direct_evidence_review":
-			details := parseJSONMap(row.DetailsJSON)
-			cost, _ := details["cost_measurement"].(map[string]any)
+			cost := mapFromAny(parseJSONMap(row.DetailsJSON)["cost_measurement"])
 			reviewLatencies = append(reviewLatencies, floatFromAny(cost["latency_ms"]))
 		case "direct_evidence_revalidate":
-			details := parseJSONMap(row.DetailsJSON)
-			cost, _ := details["cost_measurement"].(map[string]any)
+			cost := mapFromAny(parseJSONMap(row.DetailsJSON)["cost_measurement"])
 			revalidateLatencies = append(revalidateLatencies, floatFromAny(cost["latency_ms"]))
 		}
 	}
@@ -468,7 +411,7 @@ func directEvidenceCostMeasurement(stateCounts map[string]int, auditRows []store
 		}
 	}
 
-	repairQueue, _ := measurement["repair_queue"].(map[string]any)
+	repairQueue := mapFromAny(measurement["repair_queue"])
 	if len(reviewLatencies) > 0 {
 		repairQueue["review_sample_count"] = len(reviewLatencies)
 		repairQueue["avg_review_latency_ms"] = safeMeanFloat(reviewLatencies)
@@ -478,7 +421,6 @@ func directEvidenceCostMeasurement(stateCounts map[string]int, auditRows []store
 		repairQueue["avg_revalidate_latency_ms"] = safeMeanFloat(revalidateLatencies)
 		repairQueue["last_revalidate_latency_ms"] = safeRoundFloat(revalidateLatencies[0])
 	}
-	measurement["repair_queue"] = repairQueue
 	return measurement
 }
 
@@ -519,10 +461,8 @@ func safeRoundFloat(v float64) float64 {
 	return math.Round(v*1000) / 1000
 }
 
+// safeMeanFloat is the mean of values, of which there is at least one.
 func safeMeanFloat(values []float64) float64 {
-	if len(values) == 0 {
-		return 0
-	}
 	total := 0.0
 	for _, v := range values {
 		total += v
@@ -530,26 +470,22 @@ func safeMeanFloat(values []float64) float64 {
 	return safeRoundFloat(total / float64(len(values)))
 }
 
+// safeP95Float is what 95 % of the values, of which there is at least one, do
+// not exceed.
 func safeP95Float(values []float64) float64 {
-	if len(values) == 0 {
-		return 0
-	}
-	sortedValues := append([]float64(nil), values...)
-	sort.Float64s(sortedValues)
-	idx := int(float64(len(sortedValues)-1) * 0.95)
-	return safeRoundFloat(sortedValues[idx])
+	sorted := slices.Sorted(slices.Values(values))
+	return safeRoundFloat(sorted[int(float64(len(sorted)-1)*0.95)])
 }
 
-func directEvidenceExplorerItem(e store.DirectEvidence, latestTurnIndex int) map[string]any {
+// directEvidenceExplorerItem shows one evidence. It is kept by lifecycle and
+// lineage: its age never deletes it or takes it out of use, so nothing expires.
+func directEvidenceExplorerItem(e store.DirectEvidence) map[string]any {
 	sourceIDs := parseJSONList(e.SourceMessageIDsJSON)
 	lineage := parseJSONMap(e.LineageJSON)
 	normalizedArchiveState := normalizeDirectEvidenceArchiveState(e.ArchiveState)
 	normalizedCaptureVerification := normalizeDirectEvidenceCaptureVerification(e.CaptureVerification)
 	normalizedCommittedGate := resolveDirectEvidenceCommittedGate(normalizedCaptureVerification, e.RepairNeeded, e.CommittedGate)
 	retentionTier := directEvidenceRetentionTier(normalizedArchiveState, normalizedCaptureVerification, e.RepairNeeded, e.CommittedGate, e.Tombstoned, lineage)
-	retentionTTL := directEvidenceRetentionTTL(normalizedArchiveState, retentionTier, e.Tombstoned)
-	retentionExpired := directEvidenceRetentionExpired(e.SourceTurnEnd, latestTurnIndex, retentionTTL)
-	tombstoneRetained := directEvidenceTombstoneRetained(e.Tombstoned, e.SourceTurnEnd, latestTurnIndex)
 	conflictResolution := directEvidenceConflictResolution(e, lineage, normalizedArchiveState, normalizedCaptureVerification, normalizedCommittedGate, retentionTier)
 	return map[string]any{
 		"id":                                 e.ID,
@@ -577,13 +513,13 @@ func directEvidenceExplorerItem(e store.DirectEvidence, latestTurnIndex int) map
 		"tombstoned":                         e.Tombstoned,
 		"superseded_by_id":                   nullableInt64(e.SupersededByID),
 		"excluded_from_current_truth":        e.Tombstoned || e.SupersededByID > 0,
-		"tombstone_retained_in_window":       tombstoneRetained,
-		"tombstone_retention_expired":        e.Tombstoned && !tombstoneRetained,
+		"tombstone_retained_in_window":       e.Tombstoned,
+		"tombstone_retention_expired":        false,
 		"retention_policy_version":           "ea1l.v1",
 		"retention_importance_tier":          retentionTier,
-		"retention_ttl_turns":                retentionTTL,
-		"retention_expired":                  retentionExpired,
-		"retention_blocked_from_consumption": retentionExpired,
+		"retention_ttl_turns":                0,
+		"retention_expired":                  false,
+		"retention_blocked_from_consumption": false,
 		"conflict_resolution_policy_version": "ea1h.v1",
 		"conflict_confidence_policy_version": "ea1i.v1",
 		"conflict_resolution":                conflictResolution,
@@ -592,15 +528,8 @@ func directEvidenceExplorerItem(e store.DirectEvidence, latestTurnIndex int) map
 }
 
 func parseJSONList(raw string) []any {
-	text := strings.TrimSpace(raw)
-	if text == "" {
-		return []any{}
-	}
 	var out []any
-	if err := json.Unmarshal([]byte(text), &out); err != nil {
-		return []any{}
-	}
-	if out == nil {
+	if json.Unmarshal([]byte(raw), &out) != nil || out == nil {
 		return []any{}
 	}
 	return out
@@ -621,10 +550,7 @@ func parseJSONMap(raw string) map[string]any {
 }
 
 func normalizeDirectEvidenceArchiveState(value string) string {
-	v := strings.TrimSpace(strings.ToLower(value))
-	switch v {
-	case "verified_direct", "previous_archive", "repair_queue", "pending_capture":
-		return v
+	switch v := strings.TrimSpace(strings.ToLower(value)); v {
 	case "committed", "direct_evidence", "verified":
 		return "verified_direct"
 	case "":
@@ -635,15 +561,7 @@ func normalizeDirectEvidenceArchiveState(value string) string {
 }
 
 func normalizeDirectEvidenceCaptureVerification(value string) string {
-	v := strings.TrimSpace(strings.ToLower(value))
-	switch v {
-	case "verified", "rejected", "needs_review", "pending":
-		return v
-	case "":
-		return "pending"
-	default:
-		return v
-	}
+	return cmp.Or(strings.TrimSpace(strings.ToLower(value)), "pending")
 }
 
 func resolveDirectEvidenceCommittedGate(captureVerification string, repairNeeded bool, committedGate string) any {
@@ -680,29 +598,19 @@ func directEvidenceRetentionTier(archiveState, captureVerification string, repai
 			return "critical"
 		}
 	}
-	normalizedGate := resolveDirectEvidenceCommittedGate(captureVerification, repairNeeded, committedGate)
-	if gateStr, ok := normalizedGate.(string); ok && gateStr == "manual" {
+	if strings.TrimSpace(committedGate) == "manual" {
 		return "high"
 	}
 	if tombstoned {
 		return "low"
 	}
 	if archiveState == "verified_direct" && captureVerification == "verified" && !repairNeeded {
-		if gateStr, ok := normalizedGate.(string); ok && gateStr == "manual" {
-			return "high"
-		}
 		return "medium"
 	}
 	if archiveState == "previous_archive" {
 		return "medium"
 	}
 	return "low"
-}
-
-func directEvidenceRetentionTTL(archiveState, tier string, tombstoned bool) int {
-	// Direct evidence is retained by lifecycle and lineage. Turn age is not a
-	// deletion or consumption criterion in an ultra-long session.
-	return 0
 }
 
 func directEvidenceConflictResolution(e store.DirectEvidence, lineage map[string]any, archiveState, captureVerification string, committedGate any, retentionTier string) map[string]any {
@@ -736,14 +644,9 @@ func directEvidenceConflictResolution(e store.DirectEvidence, lineage map[string
 func directEvidenceConflictConfidence(lineage map[string]any, captureVerification string, repairNeeded bool) float64 {
 	for _, key := range []string{"conflict_confidence", "confidence", "score"} {
 		if value, ok := lineage[key]; ok {
-			n := floatFromAny(value)
-			if n > 0 {
-				if n > 1 {
-					n = n / 100
-				}
-				if n > 1 {
-					n = 1
-				}
+			if n := floatFromAny(value); n > 1 { // in percent
+				return min(n/100, 1)
+			} else if n > 0 {
 				return n
 			}
 		}
@@ -832,23 +735,9 @@ func directEvidenceConflictRoute(e store.DirectEvidence, captureVerification, cl
 	}
 }
 
-func directEvidenceRetentionExpired(sourceTurnEnd, latestTurnIndex, ttl int) bool {
-	if sourceTurnEnd <= 0 || latestTurnIndex <= 0 || ttl <= 0 {
-		return false
-	}
-	return latestTurnIndex-sourceTurnEnd > ttl
-}
-
-func directEvidenceTombstoneRetained(tombstoned bool, sourceTurnEnd, latestTurnIndex int) bool {
-	return tombstoned
-}
-
 func sortKGTriplesForPython(triples []store.KGTriple) {
-	sort.SliceStable(triples, func(i, j int) bool {
-		if triples[i].CreatedAt.Equal(triples[j].CreatedAt) {
-			return triples[i].ID > triples[j].ID
-		}
-		return triples[i].CreatedAt.After(triples[j].CreatedAt)
+	slices.SortStableFunc(triples, func(a, b store.KGTriple) int {
+		return newestFirst(a.CreatedAt, b.CreatedAt, a.ID, b.ID)
 	})
 }
 
@@ -874,108 +763,52 @@ func nonEmptyStrings(items []string) []string {
 			out = append(out, item)
 		}
 	}
-	if len(out) > 30 {
-		return out[:30]
-	}
-	return out
+	return out[:min(len(out), 30)]
 }
 
 func (s *Server) handleExplorerKGTriples(w http.ResponseWriter, r *http.Request) {
 	sid := r.URL.Query().Get("chat_session_id")
-	historyScope := explorerHistoryScope(r.Context(), s.Store, sid, 0, 0)
-	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
-	if limit <= 0 {
-		limit = 30
+	limit, offset := explorerPage(r)
+	scope := explorerHistoryScope(r.Context(), s.Store, sid, 0, 0)
+	triples, err := listExplorerHistoryKGTriples(r.Context(), s.Store, scope.Segments)
+	if err = notKept(err); err != nil {
+		writeInternalError(w, err.Error())
+		return
 	}
-	if offset < 0 {
-		offset = 0
-	}
-
+	sortKGTriplesForPython(triples)
 	items := []any{}
-	total := 0
+	for _, t := range s.canonicalizeCharacterKGTriplesForRead(r.Context(), sid, pageRows(triples, limit, offset)) {
+		items = append(items, explorerHistoryItem(kgTripleExplorerItem(t), sid, t.ChatSessionID))
+	}
+	writeExplorerPage(w, items, len(triples), limit, offset, map[string]any{"history_scope": prepareTurnHistoryScopeTrace(scope)})
+}
 
-	if s.Store != nil {
-		triples, err := listExplorerHistoryKGTriples(r.Context(), s.Store, historyScope.Segments)
-		if err != nil && !errors.Is(err, store.ErrNotEnabled) {
+// writeExplorerSummaries answers with a page of a session's summaries. list is
+// asked for one more than the page needs, so that it shows if there are more.
+func writeExplorerSummaries(w http.ResponseWriter, r *http.Request, list func(sid string, limit int) ([]any, error)) {
+	limit, offset := explorerPage(r)
+	limit = min(limit, 100)
+	items := []any{}
+	if sid := r.URL.Query().Get("chat_session_id"); sid != "" {
+		var err error
+		if items, err = list(sid, offset+limit+1); err != nil {
 			writeInternalError(w, err.Error())
 			return
 		}
-		if err == nil {
-			sortKGTriplesForPython(triples)
-			total = len(triples)
-			start := offset
-			if start > len(triples) {
-				start = len(triples)
-			}
-			end := start + limit
-			if end > len(triples) {
-				end = len(triples)
-			}
-			page := s.canonicalizeCharacterKGTriplesForRead(r.Context(), sid, triples[start:end])
-			for _, t := range page {
-				items = append(items, explorerHistoryItem(kgTripleExplorerItem(t), sid, t.ChatSessionID))
-			}
-		}
 	}
-
-	writeJSON(w, http.StatusOK, map[string]any{
-		"status":        "ok",
-		"items":         items,
-		"total":         total,
-		"has_more":      offset+len(items) < total,
-		"limit":         limit,
-		"offset":        offset,
-		"history_scope": prepareTurnHistoryScopeTrace(historyScope),
-	})
+	writeExplorerPage(w, pageRows(items, limit, offset), len(items), limit, offset, nil)
 }
 
-func explorerHierarchyPageParams(r *http.Request) (int, int) {
-	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	offset, _ := strconv.Atoi(r.URL.Query().Get("offset"))
-	if limit <= 0 {
-		limit = 30
+// explorerItems shows the rows that were read, none if they are not kept.
+func explorerItems[T any](rows []T, err error, show func(T) map[string]any) ([]any, error) {
+	items := []any{}
+	if err != nil {
+		return items, notKept(err)
 	}
-	if limit > 100 {
-		limit = 100
+	for _, row := range rows {
+		items = append(items, show(row))
 	}
-	if offset < 0 {
-		offset = 0
-	}
-	return limit, offset
-}
-
-func explorerHierarchyFetchLimit(limit, offset int) int {
-	fetchLimit := limit + offset + 1
-	if fetchLimit < limit {
-		fetchLimit = limit
-	}
-	if fetchLimit > 100 {
-		fetchLimit = 100
-	}
-	return fetchLimit
-}
-
-func writeExplorerHierarchyItems(w http.ResponseWriter, limit, offset int, items []any) {
-	total := len(items)
-	start := offset
-	if start > len(items) {
-		start = len(items)
-	}
-	end := start + limit
-	if end > len(items) {
-		end = len(items)
-	}
-	page := items[start:end]
-
-	writeJSON(w, http.StatusOK, map[string]any{
-		"status":   "ok",
-		"items":    page,
-		"total":    total,
-		"limit":    limit,
-		"offset":   offset,
-		"has_more": offset+len(page) < total,
-	})
+	return items, nil
 }
 
 func chapterSummaryExplorerItem(ch store.ChapterSummary, source string) map[string]any {
@@ -1042,100 +875,46 @@ func sagaDigestExplorerItem(saga store.SagaDigest) map[string]any {
 }
 
 func (s *Server) handleExplorerChapterSummaries(w http.ResponseWriter, r *http.Request) {
-	sid := r.URL.Query().Get("chat_session_id")
-	limit, offset := explorerHierarchyPageParams(r)
-	if sid == "" {
-		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "items": []any{}, "total": 0, "limit": limit, "offset": offset, "has_more": false})
-		return
-	}
-
-	items := []any{}
-
-	if s.Store != nil {
-		if chapterStore, ok := s.Store.(store.ChapterSummaryStore); ok {
-			chapters, err := chapterStore.SearchChapterSummaries(r.Context(), sid, "", 0, 0, explorerHierarchyFetchLimit(limit, offset))
-			if err != nil && !errors.Is(err, store.ErrNotEnabled) {
-				writeInternalError(w, err.Error())
-				return
-			}
-			if err == nil {
-				for _, ch := range chapters {
-					items = append(items, chapterSummaryExplorerItem(ch, "chapter_summary"))
-				}
+	writeExplorerSummaries(w, r, func(sid string, limit int) ([]any, error) {
+		if chapters, ok := s.Store.(store.ChapterSummaryStore); ok {
+			rows, err := chapters.SearchChapterSummaries(r.Context(), sid, "", 0, 0, limit)
+			items, err := explorerItems(rows, err, func(ch store.ChapterSummary) map[string]any {
+				return chapterSummaryExplorerItem(ch, "chapter_summary")
+			})
+			if len(items) > 0 || err != nil {
+				return items, err
 			}
 		}
-
-		if len(items) == 0 {
-			pack, err := s.Store.GetResumePack(r.Context(), sid, "resume")
-			if err != nil && !errors.Is(err, store.ErrNotEnabled) {
-				writeInternalError(w, err.Error())
-				return
-			}
-			if err == nil && pack != nil && pack.Chapter != nil {
-				ch := pack.Chapter
-				if ch.ChatSessionID == "" {
-					ch.ChatSessionID = sid
-				}
-				items = append(items, chapterSummaryExplorerItem(*ch, "resume_pack_chapter"))
-			}
+		pack, err := s.Store.GetResumePack(r.Context(), sid, "resume")
+		if err != nil || pack == nil || pack.Chapter == nil {
+			return []any{}, notKept(err)
 		}
-	}
-
-	writeExplorerHierarchyItems(w, limit, offset, items)
+		chapter := *pack.Chapter
+		chapter.ChatSessionID = cmp.Or(chapter.ChatSessionID, sid)
+		return []any{chapterSummaryExplorerItem(chapter, "resume_pack_chapter")}, nil
+	})
 }
 
 func (s *Server) handleExplorerArcSummaries(w http.ResponseWriter, r *http.Request) {
-	sid := r.URL.Query().Get("chat_session_id")
-	limit, offset := explorerHierarchyPageParams(r)
-	if sid == "" {
-		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "items": []any{}, "total": 0, "limit": limit, "offset": offset, "has_more": false})
-		return
-	}
-
-	items := []any{}
-	if s.Store != nil {
-		if arcStore, ok := s.Store.(store.ArcSummaryStore); ok {
-			arcs, err := arcStore.ListArcSummaries(r.Context(), sid, r.URL.Query().Get("status"), explorerHierarchyFetchLimit(limit, offset))
-			if err != nil && !errors.Is(err, store.ErrNotEnabled) {
-				writeInternalError(w, err.Error())
-				return
-			}
-			if err == nil {
-				for _, arc := range arcs {
-					items = append(items, arcSummaryExplorerItem(arc))
-				}
-			}
+	writeExplorerSummaries(w, r, func(sid string, limit int) ([]any, error) {
+		arcs, ok := s.Store.(store.ArcSummaryStore)
+		if !ok {
+			return []any{}, nil
 		}
-	}
-
-	writeExplorerHierarchyItems(w, limit, offset, items)
+		rows, err := arcs.ListArcSummaries(r.Context(), sid, r.URL.Query().Get("status"), limit)
+		return explorerItems(rows, err, arcSummaryExplorerItem)
+	})
 }
 
 func (s *Server) handleExplorerSagaDigests(w http.ResponseWriter, r *http.Request) {
-	sid := r.URL.Query().Get("chat_session_id")
-	limit, offset := explorerHierarchyPageParams(r)
-	if sid == "" {
-		writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "items": []any{}, "total": 0, "limit": limit, "offset": offset, "has_more": false})
-		return
-	}
-
-	items := []any{}
-	if s.Store != nil {
-		if sagaStore, ok := s.Store.(store.SagaDigestStore); ok {
-			sagas, err := sagaStore.ListSagaDigests(r.Context(), sid, explorerHierarchyFetchLimit(limit, offset))
-			if err != nil && !errors.Is(err, store.ErrNotEnabled) {
-				writeInternalError(w, err.Error())
-				return
-			}
-			if err == nil {
-				for _, saga := range sagas {
-					items = append(items, sagaDigestExplorerItem(saga))
-				}
-			}
+	writeExplorerSummaries(w, r, func(sid string, limit int) ([]any, error) {
+		sagas, ok := s.Store.(store.SagaDigestStore)
+		if !ok {
+			return []any{}, nil
 		}
-	}
-
-	writeExplorerHierarchyItems(w, limit, offset, items)
+		rows, err := sagas.ListSagaDigests(r.Context(), sid, limit)
+		return explorerItems(rows, err, sagaDigestExplorerItem)
+	})
 }
 
 func (s *Server) handleExplorerGet404(w http.ResponseWriter, r *http.Request) {
@@ -1145,29 +924,26 @@ func (s *Server) handleExplorerGet404(w http.ResponseWriter, r *http.Request) {
 }
 
 func memorySummaryPreview(raw string) string {
-	if strings.TrimSpace(raw) == "" {
-		return ""
-	}
 	var parsed map[string]any
-	if err := json.Unmarshal([]byte(raw), &parsed); err == nil {
-		parts := []string{}
-		for _, key := range []string{"turn_summary", "summary", "scene_summary", "core_meaning", "emotional_shift"} {
-			value := strings.TrimSpace(jsonValueString(parsed[key]))
-			if key == "turn_summary" {
-				value = normalizeCriticTurnSummary(parsed[key])
-			} else if looksLikeStructuredCriticPayloadText(value) {
-				value = ""
-			}
-			if value != "" {
-				parts = append(parts, truncatePlainForPreview(value, 80))
-			}
-		}
-		if len(parts) > 0 {
-			return strings.Join(parts, " | ")
-		}
-		return truncatePlainForPreview(pythonishJSONPreview(raw), 120)
+	if json.Unmarshal([]byte(raw), &parsed) != nil {
+		return truncatePlainForPreview(raw, 120)
 	}
-	return truncatePlainForPreview(raw, 120)
+	parts := []string{}
+	for _, key := range []string{"turn_summary", "summary", "scene_summary", "core_meaning", "emotional_shift"} {
+		value := strings.TrimSpace(jsonValueString(parsed[key]))
+		if key == "turn_summary" {
+			value = normalizeCriticTurnSummary(parsed[key])
+		} else if looksLikeStructuredCriticPayloadText(value) {
+			value = ""
+		}
+		if value != "" {
+			parts = append(parts, truncatePlainForPreview(value, 80))
+		}
+	}
+	if len(parts) > 0 {
+		return strings.Join(parts, " | ")
+	}
+	return truncatePlainForPreview(pythonishJSONPreview(strings.TrimSpace(raw)), 120)
 }
 
 func nullableFloatZero(v float64) any {
@@ -1184,107 +960,45 @@ func jsonValueString(value any) string {
 	if text, ok := value.(string); ok {
 		return text
 	}
-	b, err := json.Marshal(value)
-	if err != nil {
-		return ""
-	}
-	return string(b)
+	return string(mustJSON(value))
 }
 
+// pythonishJSONPreview writes valid JSON the way Python prints it, with plain
+// letters in place of escapes.
 func pythonishJSONPreview(raw string) string {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return raw
-	}
-	runes := []rune(raw)
+	const spaces = " \t\r\n"
 	var b strings.Builder
 	b.Grow(len(raw) + 16)
-	skipOuterWhitespace := false
-	for i := 0; i < len(runes); {
-		r := runes[i]
-		if r == '"' {
-			content, next := readJSONStringPreviewToken(runes, i)
-			lookahead := next
-			for lookahead < len(runes) && isJSONPreviewWhitespace(runes[lookahead]) {
-				lookahead++
+	for raw != "" {
+		first := raw[0]
+		if first != '"' {
+			b.WriteByte(first)
+			raw = raw[1:]
+			if first == ':' || first == ',' {
+				b.WriteByte(' ')
+				raw = strings.TrimLeft(raw, spaces)
 			}
-			quote := '\''
-			if lookahead >= len(runes) || runes[lookahead] != ':' {
-				if strings.ContainsRune(content, '\'') && !strings.ContainsRune(content, '"') {
-					quote = '"'
-				}
-			}
-			b.WriteRune(quote)
-			b.WriteString(content)
-			b.WriteRune(quote)
-			i = next
-			skipOuterWhitespace = false
 			continue
 		}
-		if skipOuterWhitespace && isJSONPreviewWhitespace(r) {
-			i++
-			continue
+		end := 1
+		for raw[end] != '"' {
+			if raw[end] == '\\' {
+				end++
+			}
+			end++
 		}
-		skipOuterWhitespace = false
-		switch r {
-		case ':':
-			b.WriteString(": ")
-			skipOuterWhitespace = true
-		case ',':
-			b.WriteString(", ")
-			skipOuterWhitespace = true
-		default:
-			b.WriteRune(r)
+		var content string
+		_ = json.Unmarshal([]byte(raw[:end+1]), &content)
+		raw = raw[end+1:]
+		quote := byte('\'')
+		if !strings.HasPrefix(strings.TrimLeft(raw, spaces), ":") && strings.Contains(content, "'") && !strings.Contains(content, `"`) {
+			quote = '"'
 		}
-		i++
+		b.WriteByte(quote)
+		b.WriteString(content)
+		b.WriteByte(quote)
 	}
 	return b.String()
-}
-
-func readJSONStringPreviewToken(runes []rune, start int) (string, int) {
-	var b strings.Builder
-	escaped := false
-	for i := start + 1; i < len(runes); i++ {
-		r := runes[i]
-		if escaped {
-			switch r {
-			case '"', '\\', '/':
-				b.WriteRune(r)
-			case 'b':
-				b.WriteRune('\b')
-			case 'f':
-				b.WriteRune('\f')
-			case 'n':
-				b.WriteRune('\n')
-			case 'r':
-				b.WriteRune('\r')
-			case 't':
-				b.WriteRune('\t')
-			default:
-				b.WriteRune(r)
-			}
-			escaped = false
-			continue
-		}
-		if r == '\\' {
-			escaped = true
-			continue
-		}
-		if r == '"' {
-			return b.String(), i + 1
-		}
-		b.WriteRune(r)
-	}
-	return b.String(), len(runes)
-}
-
-func isJSONPreviewWhitespace(r rune) bool {
-	switch r {
-	case ' ', '\t', '\r', '\n':
-		return true
-	default:
-		return false
-	}
 }
 
 func truncatePlainForPreview(value string, limit int) string {
@@ -1298,9 +1012,8 @@ func truncatePlainForPreview(value string, limit int) string {
 
 func truncateForPreview(value string, limit int) string {
 	value = strings.TrimSpace(value)
-	runes := []rune(value)
-	if len(runes) <= limit {
-		return value
+	if cut := truncatePlainForPreview(value, limit); cut != value {
+		return cut + "..."
 	}
-	return string(runes[:limit]) + "..."
+	return value
 }
