@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/risulongmemory/archive-center-go/internal/config"
@@ -116,19 +117,30 @@ func (f *referenceVectorTestStore) Count(context.Context, string) (int, error) {
 }
 func (f *referenceVectorTestStore) Close(context.Context) error { return nil }
 
+// referenceVectorEmbeddingServer takes one text or several in a request, and
+// counts the texts.
 func referenceVectorEmbeddingServer(t *testing.T) (*httptest.Server, *int) {
 	t.Helper()
-	calls := 0
+	texts := 0
+	var mu sync.Mutex
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		calls++
 		var payload map[string]any
 		_ = json.NewDecoder(r.Body).Decode(&payload)
-		input := fmt.Sprint(payload["input"])
-		first := float64(len(input)%7 + 1)
+		inputs, ok := payload["input"].([]any)
+		if !ok {
+			inputs = []any{payload["input"]}
+		}
+		mu.Lock()
+		texts += len(inputs)
+		mu.Unlock()
+		data := make([]any, len(inputs))
+		for i, input := range inputs {
+			data[i] = map[string]any{"index": i, "embedding": []int{len(fmt.Sprint(input))%7 + 1, 1}}
+		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprintf(w, `{"model":"embed-reference","data":[{"embedding":[%v,1]}]}`, first)
+		_ = json.NewEncoder(w).Encode(map[string]any{"model": "embed-reference", "data": data})
 	}))
-	return server, &calls
+	return server, &texts
 }
 
 func referenceVectorFixtureStore() *referenceLibraryHTTPStore {
@@ -173,6 +185,9 @@ func TestReferenceVectorReindexIndexesOnlyApprovedMaterialAndDeletesStaleAfterUp
 		t.Fatalf("embedding calls=%d upserted=%d, want approved 3 only", *calls, len(vectorStore.upserted))
 	}
 	for _, doc := range vectorStore.upserted {
+		if want := float32(len(doc.DocumentText)%7 + 1); doc.Embedding[0] != want {
+			t.Fatalf("%s has the vector of another text: %v, want %v", doc.ID, doc.Embedding, want)
+		}
 		if strings.Contains(doc.DocumentText, "pending") || doc.Metadata["review_status"] != "approved" {
 			t.Fatalf("unapproved material indexed: %#v", doc)
 		}
@@ -203,6 +218,7 @@ func TestReferenceVoyageContextKeepsIndependentMaterialsSeparateAndGroupsSharedS
 		EntityType: "location", CanonicalName: "Unprovenanced Annex", DescriptionText: "A separately entered place.", ReviewStatus: "approved",
 	})
 	documents := [][]string{}
+	var documentsMu sync.Mutex
 	embeddingServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var payload map[string]any
 		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
@@ -219,7 +235,9 @@ func TestReferenceVoyageContextKeepsIndependentMaterialsSeparateAndGroupsSharedS
 			chunks[index] = fmt.Sprint(chunk)
 			rows[index] = map[string]any{"index": index, "embedding": []float64{float64(index + 1), 0.5}}
 		}
+		documentsMu.Lock()
 		documents = append(documents, chunks)
+		documentsMu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"data":  []any{map[string]any{"index": 0, "data": rows}},
