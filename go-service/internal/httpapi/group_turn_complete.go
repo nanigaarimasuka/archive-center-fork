@@ -515,7 +515,7 @@ func completeTurnRemoveTaggedBlocks(text, tagName string) string {
 	if tag == "" || strings.TrimSpace(text) == "" {
 		return text
 	}
-	re := regexp.MustCompile(`(?is)<\s*` + regexp.QuoteMeta(tag) + `\b[^>]*>.*?<\s*/\s*` + regexp.QuoteMeta(tag) + `\s*>`)
+	re := keptPattern(`(?is)<\s*` + regexp.QuoteMeta(tag) + `\b[^>]*>.*?<\s*/\s*` + regexp.QuoteMeta(tag) + `\s*>`)
 	return strings.TrimSpace(re.ReplaceAllString(text, ""))
 }
 

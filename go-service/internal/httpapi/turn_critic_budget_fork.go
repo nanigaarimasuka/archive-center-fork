@@ -7,7 +7,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"sync"
 	"unicode/utf8"
 
 	"github.com/risulongmemory/archive-center-go/internal/store"
@@ -490,17 +489,9 @@ func (p *prepareTurnRequestPreparation) similarityTo(query string) func(string) 
 	return scorer
 }
 
-var completeTurnTaggedBlockPatterns sync.Map // tag -> *regexp.Regexp
-
-// completeTurnTaggedBlockPattern matches <tag …>content</tag>. The few tags
-// are looked for in every reply, so their patterns are kept.
+// completeTurnTaggedBlockPattern matches <tag …>content</tag>.
 func completeTurnTaggedBlockPattern(tag string) *regexp.Regexp {
-	if pattern, ok := completeTurnTaggedBlockPatterns.Load(tag); ok {
-		return pattern.(*regexp.Regexp)
-	}
-	pattern := regexp.MustCompile(`(?is)<\s*` + regexp.QuoteMeta(tag) + `\b[^>]*>(.*?)<\s*/\s*` + regexp.QuoteMeta(tag) + `\s*>`)
-	completeTurnTaggedBlockPatterns.Store(tag, pattern)
-	return pattern
+	return keptPattern(`(?is)<\s*` + regexp.QuoteMeta(tag) + `\b[^>]*>(.*?)<\s*/\s*` + regexp.QuoteMeta(tag) + `\s*>`)
 }
 
 // completeTurnLogsWithUserInput lists the turns that have this user input, all

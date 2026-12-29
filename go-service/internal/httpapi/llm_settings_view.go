@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"math"
 	"net/http"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -89,7 +88,7 @@ func resolveLLMSettingsControls(provider, preset, model, endpoint string) llmRea
 	// The legacy transport also recognizes loose custom GLM aliases such as
 	// "glmfoo". The UI did not infer a toggle from those aliases. Preserve that
 	// distinction instead of silently adding a thinking field to host requests.
-	if family == "glm" && !regexp.MustCompile(`(^|/)glm[-_]`).MatchString(model) {
+	if family == "glm" && !keptPattern(`(^|/)glm[-_]`).MatchString(model) {
 		family = proxyReasoningFamily(provider, preset, "", "")
 	}
 	makeControls := func(key string, options []string) llmReasoningControls {
@@ -116,7 +115,7 @@ func resolveLLMSettingsControls(provider, preset, model, endpoint string) llmRea
 		}
 	}
 	gptOptions := []string{}
-	if regexp.MustCompile(`(^|/)o[134](?:$|[-_:])`).MatchString(model) {
+	if keptPattern(`(^|/)o[134](?:$|[-_:])`).MatchString(model) {
 		gptOptions = []string{"none", "low", "medium", "high"}
 	} else {
 		for _, value := range []string{"none", "minimal", "low", "medium", "high", "xhigh", "max"} {
@@ -126,7 +125,7 @@ func resolveLLMSettingsControls(provider, preset, model, endpoint string) llmRea
 		}
 	}
 	deepseekOptions := []string{"none", "low", "high", "max"}
-	if transport == "neuralwatt" && regexp.MustCompile(`deepseek[-_]?v4(?:$|[-_:]).*flash`).MatchString(model) {
+	if transport == "neuralwatt" && keptPattern(`deepseek[-_]?v4(?:$|[-_:]).*flash`).MatchString(model) {
 		deepseekOptions = []string{"none", "high", "max"}
 	}
 	if transport == "ollama" && family != "none" {

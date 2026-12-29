@@ -975,7 +975,7 @@ func proxyCriticTopLevelJSONSchema() map[string]any {
 }
 
 func proxyGetCopilotToken(ctx context.Context, apiKey string) (string, int, error) {
-	source := regexp.MustCompile(`[^\x20-\x7E]`).ReplaceAllString(strings.TrimSpace(apiKey), "")
+	source := keptPattern(`[^\x20-\x7E]`).ReplaceAllString(strings.TrimSpace(apiKey), "")
 	if source == "" {
 		return "", http.StatusBadRequest, fmt.Errorf("Copilot token is required")
 	}
@@ -1878,19 +1878,19 @@ func proxyNormalizeGeminiEndpoint(endpoint, model, action string) string {
 	if base == "" {
 		base = "https://generativelanguage.googleapis.com/v1beta"
 	}
-	if !regexp.MustCompile(`(?i)generativelanguage\.googleapis\.com`).MatchString(base) {
-		if regexp.MustCompile(`:[a-zA-Z]+$`).MatchString(base) {
+	if !keptPattern(`(?i)generativelanguage\.googleapis\.com`).MatchString(base) {
+		if keptPattern(`:[a-zA-Z]+$`).MatchString(base) {
 			return base
 		}
 		return base + "/models/" + strings.TrimSpace(model) + ":" + action
 	}
-	if !regexp.MustCompile(`(?i)/v[0-9][^/]*$`).MatchString(base) && !regexp.MustCompile(`(?i)/v[0-9][^/]*/models/`).MatchString(base) {
+	if !keptPattern(`(?i)/v[0-9][^/]*$`).MatchString(base) && !keptPattern(`(?i)/v[0-9][^/]*/models/`).MatchString(base) {
 		base += "/v1beta"
 	}
-	if regexp.MustCompile(`(?i):` + regexp.QuoteMeta(action) + `$`).MatchString(base) {
+	if keptPattern(`(?i):` + regexp.QuoteMeta(action) + `$`).MatchString(base) {
 		return base
 	}
-	if regexp.MustCompile(`(?i)/models/[^/:]+$`).MatchString(base) {
+	if keptPattern(`(?i)/models/[^/:]+$`).MatchString(base) {
 		return base + ":" + action
 	}
 	if strings.Contains(base, "/models/") {
@@ -1953,32 +1953,32 @@ func proxyIsGLMLike(model, endpoint, provider string) bool {
 	model = strings.ToLower(strings.TrimSpace(model))
 	endpoint = strings.ToLower(strings.TrimSpace(endpoint))
 	provider = strings.ToLower(strings.TrimSpace(provider))
-	return regexp.MustCompile(`^glm[-\d.]`).MatchString(model) ||
-		regexp.MustCompile(`(?:open\.)?bigmodel\.cn|zhipu`).MatchString(endpoint) ||
+	return keptPattern(`^glm[-\d.]`).MatchString(model) ||
+		keptPattern(`(?:open\.)?bigmodel\.cn|zhipu`).MatchString(endpoint) ||
 		(provider == "custom" && strings.HasPrefix(model, "glm"))
 }
 
 func proxyReasoningFamily(provider, preset, model, endpoint string) string {
 	modelName := strings.ToLower(strings.TrimSpace(model))
-	if regexp.MustCompile(`(^|/)deepseek[-_]?(?:v4(?:\.1)?|flash)($|[-_:])`).MatchString(modelName) {
+	if keptPattern(`(^|/)deepseek[-_]?(?:v4(?:\.1)?|flash)($|[-_:])`).MatchString(modelName) {
 		return "deepseek_v4"
 	}
-	if regexp.MustCompile(`(^|/)kimi[-_]k2[._-][56]($|[-_:])`).MatchString(modelName) {
+	if keptPattern(`(^|/)kimi[-_]k2[._-][56]($|[-_:])`).MatchString(modelName) {
 		return "kimi_toggle"
 	}
-	if regexp.MustCompile(`(^|/)kimi[-_]k2[._-]7[-_]code($|[-_:])`).MatchString(modelName) {
+	if keptPattern(`(^|/)kimi[-_]k2[._-]7[-_]code($|[-_:])`).MatchString(modelName) {
 		return "kimi_always"
 	}
-	if regexp.MustCompile(`(^|/)kimi[-_]k3($|[-_:])`).MatchString(modelName) {
+	if keptPattern(`(^|/)kimi[-_]k3($|[-_:])`).MatchString(modelName) {
 		return "kimi_effort"
 	}
-	if regexp.MustCompile(`(^|/)gemini[-_]`).MatchString(modelName) {
+	if keptPattern(`(^|/)gemini[-_]`).MatchString(modelName) {
 		return "gemini"
 	}
-	if regexp.MustCompile(`(^|/)glm[-_]`).MatchString(modelName) {
+	if keptPattern(`(^|/)glm[-_]`).MatchString(modelName) {
 		return "glm"
 	}
-	if regexp.MustCompile(`(^|/)claude[-_]`).MatchString(modelName) {
+	if keptPattern(`(^|/)claude[-_]`).MatchString(modelName) {
 		return "claude"
 	}
 	if proxyOpenAIReasoningModel(modelName) {
@@ -2008,7 +2008,7 @@ func proxyReasoningFamily(provider, preset, model, endpoint string) string {
 
 func proxyGLMSupportsReasoningEffort(model string) bool {
 	normalized := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(model)), "_", "-")
-	match := regexp.MustCompile(`(?:^|/)glm-?(\d+)(?:[.-](\d+))?(?:$|[-_:])`).FindStringSubmatch(normalized)
+	match := keptPattern(`(?:^|/)glm-?(\d+)(?:[.-](\d+))?(?:$|[-_:])`).FindStringSubmatch(normalized)
 	if len(match) == 0 {
 		return false
 	}
@@ -2023,7 +2023,7 @@ func proxyGLMSupportsReasoningEffort(model string) bool {
 // Version-specific contracts verified against the official model documentation.
 // Do not infer future versions' thinking controls from a major version alone.
 func proxyGLMRequiresThinking(model string) bool {
-	return regexp.MustCompile(`(?i)(^|/)glm[-_]5[._-]3($|[-_:])`).MatchString(strings.TrimSpace(model))
+	return keptPattern(`(?i)(^|/)glm[-_]5[._-]3($|[-_:])`).MatchString(strings.TrimSpace(model))
 }
 
 func proxyGLMRequiredEffort(effort string) string {
@@ -2057,7 +2057,7 @@ func proxyGeminiThinkingMode(model string) string {
 	if strings.Contains(model, "gemini-2.5") {
 		return "budget"
 	}
-	if regexp.MustCompile(`gemini-3(?:\D|$)`).MatchString(model) {
+	if keptPattern(`gemini-3(?:\D|$)`).MatchString(model) {
 		return "level"
 	}
 	return "none"
@@ -2074,7 +2074,7 @@ func proxyGeminiThinkingLevel(model, level string) string {
 		// low/high only
 	case strings.Contains(model, "gemini-3.1-pro"), strings.Contains(model, "gemini-3.7-flash"), strings.Contains(model, "gemini-3.8-flash"):
 		allowed["medium"] = true
-	case regexp.MustCompile(`gemini-3(?:\.5|\.6)?-(?:flash|flash-lite)`).MatchString(model):
+	case keptPattern(`gemini-3(?:\.5|\.6)?-(?:flash|flash-lite)`).MatchString(model):
 		allowed["minimal"] = true
 		allowed["medium"] = true
 	}
@@ -2086,7 +2086,7 @@ func proxyGeminiThinkingLevel(model, level string) string {
 
 func proxyClaudeThinkingMode(model string) string {
 	model = strings.NewReplacer(".", "-", "_", "-").Replace(strings.ToLower(strings.TrimSpace(model)))
-	match := regexp.MustCompile(`claude(?:-[a-z]+)*-(\d+)(?:-(\d{1,2})(?:-|$))?`).FindStringSubmatch(model)
+	match := keptPattern(`claude(?:-[a-z]+)*-(\d+)(?:-(\d{1,2})(?:-|$))?`).FindStringSubmatch(model)
 	if len(match) == 0 {
 		return "none"
 	}
@@ -2119,18 +2119,18 @@ func proxyClaudeAdaptiveEffort(effort string) string {
 
 func proxyOpenAIReasoningModel(model string) bool {
 	model = strings.ToLower(strings.TrimSpace(model))
-	return regexp.MustCompile(`(^|/)(?:gpt[-_]?5(?:$|[-_.:])|o[134](?:$|[-_:]))`).MatchString(model)
+	return keptPattern(`(^|/)(?:gpt[-_]?5(?:$|[-_.:])|o[134](?:$|[-_:]))`).MatchString(model)
 }
 
 func proxyOllamaThinkingModel(model string) bool {
 	model = strings.ToLower(strings.TrimSpace(model))
-	return regexp.MustCompile(`(^|/)(?:gpt[-_]?oss|qwen3|deepseek[-_]?r1|deepseek[-_]?v3\.1)(?:$|[-_:])`).MatchString(model)
+	return keptPattern(`(^|/)(?:gpt[-_]?oss|qwen3|deepseek[-_]?r1|deepseek[-_]?v3\.1)(?:$|[-_:])`).MatchString(model)
 }
 
 func proxyOpenAICompatibleReasoningEffort(model, effort string) string {
 	effort = strings.ToLower(strings.TrimSpace(effort))
 	normalizedModel := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(model)), "_", "-")
-	if regexp.MustCompile(`(^|/)gpt-?5\.6(?:$|[-_:])`).MatchString(normalizedModel) {
+	if keptPattern(`(^|/)gpt-?5\.6(?:$|[-_:])`).MatchString(normalizedModel) {
 		switch effort {
 		case "none", "low", "medium", "high", "xhigh", "max":
 			return effort
@@ -2138,7 +2138,7 @@ func proxyOpenAICompatibleReasoningEffort(model, effort string) string {
 			return ""
 		}
 	}
-	if regexp.MustCompile(`(^|/)gpt-?5\.(?:2|5)(?:$|[-_:])`).MatchString(normalizedModel) {
+	if keptPattern(`(^|/)gpt-?5\.(?:2|5)(?:$|[-_:])`).MatchString(normalizedModel) {
 		switch effort {
 		case "none", "low", "medium", "high", "xhigh":
 			return effort
@@ -2146,7 +2146,7 @@ func proxyOpenAICompatibleReasoningEffort(model, effort string) string {
 			return ""
 		}
 	}
-	if regexp.MustCompile(`(^|/)gpt-?5(?:$|[-_:])`).MatchString(normalizedModel) {
+	if keptPattern(`(^|/)gpt-?5(?:$|[-_:])`).MatchString(normalizedModel) {
 		switch effort {
 		case "minimal", "low", "medium", "high":
 			return effort
@@ -2154,7 +2154,7 @@ func proxyOpenAICompatibleReasoningEffort(model, effort string) string {
 			return ""
 		}
 	}
-	if !regexp.MustCompile(`(^|/)o[134](?:$|[-_:])`).MatchString(normalizedModel) {
+	if !keptPattern(`(^|/)o[134](?:$|[-_:])`).MatchString(normalizedModel) {
 		return ""
 	}
 	switch effort {

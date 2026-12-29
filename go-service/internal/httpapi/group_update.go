@@ -510,7 +510,7 @@ func assetMatchesPlatform(name, platform string) bool {
 
 func comparableAssetName(name string) string {
 	lower := strings.ToLower(strings.TrimSpace(name))
-	normalized := regexp.MustCompile(`[^a-z0-9]+`).ReplaceAllString(lower, " ")
+	normalized := keptPattern(`[^a-z0-9]+`).ReplaceAllString(lower, " ")
 	return strings.Join(strings.Fields(normalized), " ")
 }
 
@@ -752,7 +752,7 @@ func writePendingPackageUpdate(path string, pending pendingPackageUpdate) error 
 }
 
 func isSafeGitHubRepo(repo string) bool {
-	return regexp.MustCompile(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`).MatchString(strings.TrimSpace(repo))
+	return keptPattern(`^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$`).MatchString(strings.TrimSpace(repo))
 }
 
 func detectUpdatePlatform(goos, goarch string) string {
@@ -907,7 +907,7 @@ func parseVersion(version string) ([3]int, string) {
 	parts := strings.Split(clean, ".")
 	var out [3]int
 	for i := 0; i < len(parts) && i < 3; i++ {
-		n, _ := strconv.Atoi(regexp.MustCompile(`[^0-9]`).ReplaceAllString(parts[i], ""))
+		n, _ := strconv.Atoi(keptPattern(`[^0-9]`).ReplaceAllString(parts[i], ""))
 		out[i] = n
 	}
 	return out, strings.ToLower(pre)
@@ -970,7 +970,7 @@ func sanitizeAssetFileName(name string) string {
 }
 
 func sanitizePathSegment(value string) string {
-	s := regexp.MustCompile(`[^A-Za-z0-9_.-]+`).ReplaceAllString(strings.TrimSpace(value), "_")
+	s := keptPattern(`[^A-Za-z0-9_.-]+`).ReplaceAllString(strings.TrimSpace(value), "_")
 	return strings.Trim(s, "._-")
 }
 
