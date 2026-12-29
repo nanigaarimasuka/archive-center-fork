@@ -1,12 +1,14 @@
 package httpapi
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -368,6 +370,73 @@ func newTurnWorkflowHUDStages() []turnWorkflowHUDStage {
 	return stages
 }
 
+// change lets one request's entry be changed and, if apply says that it was,
+// tells whoever watches it.
+func (l *turnWorkflowHUDLedger) change(requestID string, apply func(entry *turnWorkflowHUDEntry, now time.Time) bool) {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	entry, now := l.entries[strings.TrimSpace(requestID)], time.Now().UTC()
+	if entry != nil && apply(entry, now) {
+		l.touchLocked(entry, now)
+	}
+}
+
+// end closes a stage; one that never began took no time.
+func (stage *turnWorkflowHUDStage) end(status, reasonCode string, now time.Time) {
+	if stage.StartedAt == nil {
+		stage.StartedAt = timePtr(now)
+	}
+	stage.Status, stage.ReasonCode, stage.EndedAt = status, strings.TrimSpace(reasonCode), timePtr(now)
+	stage.DurationMS = max(0, now.Sub(*stage.StartedAt).Milliseconds())
+}
+
+// endCurrent closes a stage and shows it as the current one. A stage that is
+// not known changes nothing.
+func (entry *turnWorkflowHUDEntry) endCurrent(stageKey, status, reasonCode string, now time.Time) *turnWorkflowHUDStage {
+	index := turnWorkflowHUDStageIndex(entry.view.Stages, stageKey)
+	if index < 0 {
+		return nil
+	}
+	stage := &entry.view.Stages[index]
+	stage.end(status, reasonCode, now)
+	entry.view.CurrentStage = cloneTurnWorkflowHUDStage(stage)
+	return stage
+}
+
+// tellOutcome sets how the request stands, for the processing and the result.
+func (entry *turnWorkflowHUDEntry) tellOutcome(status, disposition, reasonCode, detail, severity string) {
+	for _, key := range []string{"backend_processing", "finality"} {
+		setTurnWorkflowHUDFactValue(&entry.view, turnWorkflowHUDFact{
+			Key: key, Owner: "go_backend", Scope: "current_request",
+			Status: status, Disposition: disposition, ReasonCode: reasonCode, Detail: detail, Severity: severity,
+		})
+	}
+}
+
+// warnOnce adds a notice unless the same one is there for that stage.
+func (entry *turnWorkflowHUDEntry) warnOnce(code, messageKey, stageKey string) bool {
+	notice := turnWorkflowHUDNotice{
+		Code: strings.TrimSpace(code), MessageKey: strings.TrimSpace(messageKey), StageKey: strings.TrimSpace(stageKey),
+	}
+	if turnWorkflowHUDTerminal(entry.view.Status) || slices.ContainsFunc(entry.view.Warnings, func(existing turnWorkflowHUDNotice) bool {
+		return existing.Code == notice.Code && existing.StageKey == notice.StageKey
+	}) {
+		return false
+	}
+	entry.view.Warnings = append(entry.view.Warnings, notice)
+	return true
+}
+
+// leaveLocked ends that this request is the session's active one.
+func (l *turnWorkflowHUDLedger) leaveLocked(entry *turnWorkflowHUDEntry) {
+	if l.activeBySession[entry.view.ChatSessionID] == entry.view.RequestID {
+		delete(l.activeBySession, entry.view.ChatSessionID)
+	}
+}
+
 func (l *turnWorkflowHUDLedger) begin(requestID, sessionID string, logicalTurn int) *turnWorkflowHUDViewModel {
 	return l.beginWithFinalizationTiming(requestID, sessionID, logicalTurn, false)
 }
@@ -398,14 +467,10 @@ func (l *turnWorkflowHUDLedger) beginWithFinalizationTiming(requestID, sessionID
 		snapshot := cloneTurnWorkflowHUDView(existing.view)
 		return &snapshot
 	}
-	if previousID := l.activeBySession[sessionID]; previousID != "" && previousID != requestID {
-		if previous := l.entries[previousID]; previous != nil && !turnWorkflowHUDTerminal(previous.view.Status) {
-			if !previous.finalizesAtNextUserInput {
-				l.invalidateLocked(previous, "superseded_by_new_request", now)
-			}
-		}
+	if previous := l.entries[l.activeBySession[sessionID]]; previous != nil && !previous.finalizesAtNextUserInput {
+		l.invalidateLocked(previous, "superseded_by_new_request", now)
 	}
-	l.ensureCapacityLocked(now)
+	l.ensureCapacityLocked()
 	l.dropEndedHistoriesLocked()
 	stages := newTurnWorkflowHUDStages()
 	stages[0].Status = "running"
@@ -458,116 +523,64 @@ func (l *turnWorkflowHUDLedger) beginWithFinalizationTiming(requestID, sessionID
 // canonical turn was corrected during persistence. Display that estimate without
 // claiming its retry slot; only complete-turn's resolved turn owns that slot.
 func (l *turnWorkflowHUDLedger) setEstimatedLogicalTurn(requestID string, logicalTurn int) {
-	if l == nil || logicalTurn <= 0 {
-		return
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	entry := l.entries[strings.TrimSpace(requestID)]
-	if entry == nil || entry.attemptKey != "" || entry.view.LogicalTurn == logicalTurn {
-		return
-	}
-	entry.view.LogicalTurn = logicalTurn
-	entry.view.BackendTurn = logicalTurn
-	syncTurnWorkflowHUDAlignment(&entry.view)
-	l.touchLocked(entry, time.Now().UTC())
+	l.change(requestID, func(entry *turnWorkflowHUDEntry, _ time.Time) bool {
+		if logicalTurn <= 0 || entry.attemptKey != "" || entry.view.LogicalTurn == logicalTurn {
+			return false
+		}
+		entry.view.BackendTurn = logicalTurn
+		syncTurnWorkflowHUDAlignment(&entry.view)
+		return true
+	})
 }
 
 func (l *turnWorkflowHUDLedger) setLogicalTurn(requestID string, logicalTurn int) {
-	if l == nil || logicalTurn <= 0 {
-		return
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	entry := l.entries[strings.TrimSpace(requestID)]
-	if entry == nil {
-		return
-	}
-	if entry.view.LogicalTurn == logicalTurn && entry.attemptKey != "" {
-		return
-	}
-	now := time.Now().UTC()
-	key := turnWorkflowHUDAttemptKey(entry.view.ChatSessionID, logicalTurn)
-	if entry.attemptKey != "" && entry.attemptKey != key {
+	l.change(requestID, func(entry *turnWorkflowHUDEntry, now time.Time) bool {
+		key := turnWorkflowHUDAttemptKey(entry.view.ChatSessionID, logicalTurn)
+		if logicalTurn <= 0 || entry.attemptKey == key {
+			return false
+		}
 		// The prepare estimate is only HUD bookkeeping. Complete-turn supplies
 		// the existing canonical owner's resolved turn, including rerolls.
-		if l.latestByTurn[entry.attemptKey] == entry.view.RequestID {
+		if entry.attemptKey != "" && l.latestByTurn[entry.attemptKey] == entry.view.RequestID {
 			delete(l.latestByTurn, entry.attemptKey)
-			if l.attemptByTurn[entry.attemptKey] == entry.view.Attempt {
-				l.attemptByTurn[entry.attemptKey]--
-			}
+			l.attemptByTurn[entry.attemptKey]--
 		}
 		entry.attemptKey = ""
-	}
-	entry.view.LogicalTurn = logicalTurn
-	entry.view.BackendTurn = logicalTurn
-	syncTurnWorkflowHUDAlignment(&entry.view)
-	latest := l.entries[l.latestByTurn[key]]
-	if entry.view.Status == "invalidated" || (latest != nil && latest.creationSequence > entry.creationSequence) {
-		// A delayed HUD correction must not supersede a newer request. This
-		// updates presentation only; recovery retains its bound source revision.
-		entry.attemptKey = key
-		l.touchLocked(entry, now)
-		return
-	}
-	l.resolveAttemptLocked(entry, now)
-	l.touchLocked(entry, now)
+		entry.view.BackendTurn = logicalTurn
+		syncTurnWorkflowHUDAlignment(&entry.view)
+		latest := l.entries[l.latestByTurn[key]]
+		if entry.view.Status == "invalidated" || (latest != nil && latest.creationSequence > entry.creationSequence) {
+			// A delayed HUD correction must not supersede a newer request. This
+			// updates presentation only; recovery retains its bound source revision.
+			entry.attemptKey = key
+		} else {
+			l.resolveAttemptLocked(entry, now)
+		}
+		return true
+	})
 }
 
 func (l *turnWorkflowHUDLedger) setHostTurn(requestID string, hostTurn int, observed bool) {
-	if l == nil {
-		return
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	entry := l.entries[strings.TrimSpace(requestID)]
-	if entry == nil {
-		return
-	}
-	if observed && hostTurn > 0 {
-		entry.view.HostTurn = hostTurn
-	} else {
+	l.change(requestID, func(entry *turnWorkflowHUDEntry, _ time.Time) bool {
 		entry.view.HostTurn = 0
-	}
-	syncTurnWorkflowHUDAlignment(&entry.view)
-	l.touchLocked(entry, time.Now().UTC())
+		if observed {
+			entry.view.HostTurn = max(0, hostTurn)
+		}
+		syncTurnWorkflowHUDAlignment(&entry.view)
+		return true
+	})
 }
 
 func (l *turnWorkflowHUDLedger) setFact(requestID string, fact turnWorkflowHUDFact) {
-	if l == nil || strings.TrimSpace(fact.Key) == "" {
-		return
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	entry := l.entries[strings.TrimSpace(requestID)]
-	if entry == nil {
-		return
-	}
-	for _, existing := range entry.view.Facts {
-		if existing.Key == fact.Key && turnWorkflowHUDFactsEqual(existing, fact) {
-			return
+	l.change(requestID, func(entry *turnWorkflowHUDEntry, _ time.Time) bool {
+		if strings.TrimSpace(fact.Key) == "" || slices.ContainsFunc(entry.view.Facts, func(existing turnWorkflowHUDFact) bool {
+			return reflect.DeepEqual(existing, fact)
+		}) {
+			return false
 		}
-	}
-	setTurnWorkflowHUDFactValue(&entry.view, fact)
-	syncTurnWorkflowHUDPresentation(&entry.view)
-	l.touchLocked(entry, time.Now().UTC())
-}
-
-func turnWorkflowHUDFactsEqual(left, right turnWorkflowHUDFact) bool {
-	if left.Key != right.Key ||
-		left.Owner != right.Owner ||
-		left.Scope != right.Scope ||
-		left.Status != right.Status ||
-		left.Disposition != right.Disposition ||
-		left.ReasonCode != right.ReasonCode ||
-		left.Detail != right.Detail ||
-		left.Severity != right.Severity {
-		return false
-	}
-	if left.Count == nil || right.Count == nil {
-		return left.Count == nil && right.Count == nil
-	}
-	return *left.Count == *right.Count
+		setTurnWorkflowHUDFactValue(&entry.view, fact)
+		return true
+	})
 }
 
 func (l *turnWorkflowHUDLedger) setPersistenceFacts(
@@ -579,9 +592,6 @@ func (l *turnWorkflowHUDLedger) setPersistenceFacts(
 	vectorStatus string,
 	vectorCount int,
 ) {
-	if l == nil {
-		return
-	}
 	for _, fact := range []turnWorkflowHUDFact{
 		turnWorkflowHUDPersistenceFact("raw_persistence", "canonical_store", rawStatus, rawCount),
 		turnWorkflowHUDPersistenceFact("derived_memory", "canonical_store", derivedStatus, derivedCount),
@@ -595,192 +605,101 @@ func (l *turnWorkflowHUDLedger) setPersistenceFailureDetail(
 	requestID, key, reasonCode, detail string,
 	committedCount int,
 ) {
-	if l == nil {
-		return
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	entry := l.entries[strings.TrimSpace(requestID)]
-	if entry == nil {
-		return
-	}
-	for index := range entry.view.Facts {
-		fact := &entry.view.Facts[index]
-		if fact.Key != strings.TrimSpace(key) {
-			continue
+	l.change(requestID, func(entry *turnWorkflowHUDEntry, _ time.Time) bool {
+		for index := range entry.view.Facts {
+			if fact := &entry.view.Facts[index]; fact.Key == key {
+				fact.Status, fact.Disposition, fact.Severity = "failed", "dropped", turnWorkflowHUDSeverityError
+				fact.ReasonCode, fact.Detail = strings.TrimSpace(reasonCode), strings.TrimSpace(detail)
+				fact.Count = intValuePtr(max(0, committedCount))
+				return true
+			}
 		}
-		fact.Status = "failed"
-		fact.Disposition = "dropped"
-		fact.ReasonCode = strings.TrimSpace(reasonCode)
-		fact.Detail = strings.TrimSpace(detail)
-		fact.Severity = turnWorkflowHUDSeverityError
-		fact.Count = intValuePtr(maxInt(0, committedCount))
-		break
-	}
-	syncTurnWorkflowHUDPresentation(&entry.view)
-	l.touchLocked(entry, time.Now().UTC())
+		return false
+	})
 }
 
 func (l *turnWorkflowHUDLedger) addNotice(requestID, code, messageKey, stageKey string) {
-	if l == nil {
-		return
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	entry := l.entries[strings.TrimSpace(requestID)]
-	if entry == nil || turnWorkflowHUDTerminal(entry.view.Status) {
-		return
-	}
-	notice := turnWorkflowHUDNotice{
-		Code: strings.TrimSpace(code), MessageKey: strings.TrimSpace(messageKey), StageKey: strings.TrimSpace(stageKey),
-	}
-	for _, existing := range entry.view.Warnings {
-		if existing.Code == notice.Code && existing.StageKey == notice.StageKey {
-			return
-		}
-	}
-	entry.view.Warnings = append(entry.view.Warnings, notice)
-	l.touchLocked(entry, time.Now().UTC())
+	l.change(requestID, func(entry *turnWorkflowHUDEntry, _ time.Time) bool {
+		return entry.warnOnce(code, messageKey, stageKey)
+	})
 }
 
 func (l *turnWorkflowHUDLedger) startStage(requestID, stageKey string) {
-	if l == nil {
-		return
-	}
-	var observed *turnWorkflowHUDStage
+	var observed turnWorkflowHUDStage
 	var turn int
-	defer func() {
-		if observed != nil {
-			slog.Debug("turn stage started", "request_id", requestID, "turn_index", turn, "stage", stageKey, "status", observed.Status)
+	l.change(requestID, func(entry *turnWorkflowHUDEntry, now time.Time) bool {
+		target := turnWorkflowHUDStageIndex(entry.view.Stages, stageKey)
+		if target < 0 || turnWorkflowHUDTerminal(entry.view.Status) || entry.view.Status == "recovering" {
+			return false
 		}
-	}()
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	entry := l.entries[strings.TrimSpace(requestID)]
-	if entry == nil || turnWorkflowHUDTerminal(entry.view.Status) || entry.view.Status == "recovering" {
-		return
-	}
-	now := time.Now().UTC()
-	target := turnWorkflowHUDStageIndex(entry.view.Stages, stageKey)
-	if target < 0 {
-		return
-	}
-	for index := range entry.view.Stages {
-		stage := &entry.view.Stages[index]
-		if stage.Status == "running" && index != target {
-			stage.Status = "succeeded"
-			stage.EndedAt = timePtr(now)
-			stage.DurationMS = turnWorkflowHUDDurationMS(stage.StartedAt, stage.EndedAt)
+		for index := range entry.view.Stages {
+			if stage := &entry.view.Stages[index]; stage.Status == "running" && index != target {
+				stage.end("succeeded", stage.ReasonCode, now)
+			}
 		}
-	}
-	stage := &entry.view.Stages[target]
-	if stage.Status == "pending" {
-		stage.Status = "running"
-		stage.StartedAt = timePtr(now)
-		stage.EndedAt = nil
-		stage.DurationMS = 0
-		stage.ReasonCode = ""
-	}
-	entry.view.Status = "running"
-	entry.view.CurrentStage = cloneTurnWorkflowHUDStage(stage)
-	l.touchLocked(entry, now)
-	if slog.Default().Enabled(context.Background(), slog.LevelDebug) {
-		value := *stage
-		observed, turn = &value, entry.view.LogicalTurn
+		stage := &entry.view.Stages[target]
+		if stage.Status == "pending" {
+			stage.Status, stage.StartedAt = "running", timePtr(now)
+		}
+		entry.view.Status = "running"
+		entry.view.CurrentStage = cloneTurnWorkflowHUDStage(stage)
+		observed, turn = *stage, entry.view.LogicalTurn
+		return true
+	})
+	if observed.Key != "" {
+		slog.Debug("turn stage started", "request_id", requestID, "turn_index", turn, "stage", stageKey, "status", observed.Status)
 	}
 }
 
 func (l *turnWorkflowHUDLedger) finishStage(requestID, stageKey, status, reasonCode string) {
-	if l == nil {
-		return
-	}
-	var observed *turnWorkflowHUDStage
-	var turn int
-	defer func() {
-		if observed != nil {
-			slog.Debug("turn stage finished", "request_id", requestID, "turn_index", turn, "stage", stageKey,
-				"status", observed.Status, "reason", observed.ReasonCode, "duration_ms", observed.DurationMS)
-		}
-	}()
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	entry := l.entries[strings.TrimSpace(requestID)]
-	if entry == nil || turnWorkflowHUDTerminal(entry.view.Status) {
-		return
-	}
-	index := turnWorkflowHUDStageIndex(entry.view.Stages, stageKey)
-	if index < 0 {
-		return
-	}
-	now := time.Now().UTC()
-	stage := &entry.view.Stages[index]
-	if stage.StartedAt == nil {
-		stage.StartedAt = timePtr(now)
-	}
 	switch status {
 	case "succeeded", "skipped", "failed", "invalidated":
-		stage.Status = status
 	default:
-		stage.Status = "succeeded"
+		status = "succeeded"
 	}
-	stage.ReasonCode = strings.TrimSpace(reasonCode)
-	stage.EndedAt = timePtr(now)
-	stage.DurationMS = turnWorkflowHUDDurationMS(stage.StartedAt, stage.EndedAt)
-	entry.view.CurrentStage = cloneTurnWorkflowHUDStage(stage)
-	l.touchLocked(entry, now)
-	if slog.Default().Enabled(context.Background(), slog.LevelDebug) {
-		value := *stage
-		observed, turn = &value, entry.view.LogicalTurn
+	var observed turnWorkflowHUDStage
+	var turn int
+	l.change(requestID, func(entry *turnWorkflowHUDEntry, now time.Time) bool {
+		if turnWorkflowHUDTerminal(entry.view.Status) {
+			return false
+		}
+		stage := entry.endCurrent(stageKey, status, reasonCode, now)
+		if stage == nil {
+			return false
+		}
+		observed, turn = *stage, entry.view.LogicalTurn
+		return true
+	})
+	if observed.Key != "" {
+		slog.Debug("turn stage finished", "request_id", requestID, "turn_index", turn, "stage", stageKey,
+			"status", observed.Status, "reason", observed.ReasonCode, "duration_ms", observed.DurationMS)
 	}
 }
 
 func (l *turnWorkflowHUDLedger) addWarning(requestID, code, messageKey, stageKey string) {
-	if l == nil {
-		return
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	entry := l.entries[strings.TrimSpace(requestID)]
-	if entry == nil || turnWorkflowHUDTerminal(entry.view.Status) {
-		return
-	}
-	notice := turnWorkflowHUDNotice{
-		Code: strings.TrimSpace(code), MessageKey: strings.TrimSpace(messageKey), StageKey: strings.TrimSpace(stageKey),
-	}
-	for _, existing := range entry.view.Warnings {
-		if existing.Code == notice.Code && existing.StageKey == notice.StageKey {
-			return
+	l.change(requestID, func(entry *turnWorkflowHUDEntry, _ time.Time) bool {
+		if !entry.warnOnce(code, messageKey, stageKey) {
+			return false
 		}
-	}
-	entry.view.Warnings = append(entry.view.Warnings, notice)
-	entry.view.Severity = turnWorkflowHUDSeverityWarning
-	l.touchLocked(entry, time.Now().UTC())
+		entry.view.Severity = turnWorkflowHUDSeverityWarning
+		return true
+	})
 }
 
 func (l *turnWorkflowHUDLedger) awaitFinal(requestID string) {
-	if l == nil {
-		return
-	}
 	l.startStage(requestID, turnWorkflowStageAwaitFinal)
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	entry := l.entries[strings.TrimSpace(requestID)]
-	if entry == nil || turnWorkflowHUDTerminal(entry.view.Status) {
-		return
-	}
-	entry.view.Status = "awaiting_final_output"
-	setTurnWorkflowHUDFactValue(&entry.view, turnWorkflowHUDFact{
-		Key: "finality", Owner: "go_backend", Scope: "current_request",
-		Status: "awaiting_final_output", Disposition: "deferred", ReasonCode: "awaiting_risu_host_final", Severity: turnWorkflowHUDSeverityNotice,
+	l.change(requestID, func(entry *turnWorkflowHUDEntry, _ time.Time) bool {
+		if turnWorkflowHUDTerminal(entry.view.Status) || entry.view.Status == "recovering" {
+			return false
+		}
+		entry.view.Status = "awaiting_final_output"
+		entry.tellOutcome("awaiting_final_output", "deferred", "awaiting_risu_host_final", "", turnWorkflowHUDSeverityNotice)
+		setTurnWorkflowHUDFactValue(&entry.view, turnWorkflowHUDFact{
+			Key: "backend_processing", Owner: "go_backend", Scope: "current_request",
+			Status: "waiting", Disposition: "deferred", ReasonCode: "awaiting_risu_host_final", Severity: turnWorkflowHUDSeverityNotice,
+		})
+		return true
 	})
-	setTurnWorkflowHUDFactValue(&entry.view, turnWorkflowHUDFact{
-		Key: "backend_processing", Owner: "go_backend", Scope: "current_request",
-		Status: "waiting", Disposition: "deferred", ReasonCode: "awaiting_risu_host_final", Severity: turnWorkflowHUDSeverityNotice,
-	})
-	if entry.view.Severity == turnWorkflowHUDSeverityNormal {
-		entry.view.Severity = turnWorkflowHUDSeverityNotice
-	}
-	l.touchLocked(entry, time.Now().UTC())
 }
 
 func (l *turnWorkflowHUDLedger) fail(requestID, code, messageKey, stageKey string, retryable bool) {
@@ -792,80 +711,35 @@ func (l *turnWorkflowHUDLedger) failWithDetails(
 	retryable bool,
 	details []turnWorkflowHUDDetail,
 ) {
-	if l == nil {
-		return
-	}
-	var observed bool
+	code = strings.TrimSpace(code)
 	var turn int
 	var status string
-	defer func() {
-		if observed {
-			slog.Warn("turn workflow stopped", "request_id", requestID, "turn", turn, "status", status, "stage", stageKey, "reason", code)
+	l.change(requestID, func(entry *turnWorkflowHUDEntry, now time.Time) bool {
+		if entry.view.Status == "failed" || entry.view.Status == "invalidated" {
+			return false
 		}
-	}()
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	entry := l.entries[strings.TrimSpace(requestID)]
-	if entry == nil || entry.view.Status == "failed" || entry.view.Status == "invalidated" {
-		return
-	}
-	reprocessingQueued := turnWorkflowHUDDetailMatches(details, "reprocessing", "queued")
-	now := time.Now().UTC()
-	index := turnWorkflowHUDStageIndex(entry.view.Stages, stageKey)
-	if index >= 0 {
-		stage := &entry.view.Stages[index]
-		if stage.StartedAt == nil {
-			stage.StartedAt = timePtr(now)
+		entry.endCurrent(stageKey, "failed", code, now)
+		disposition := "dropped"
+		entry.view.Status, entry.view.Severity, entry.view.EndedAt = "failed", turnWorkflowHUDSeverityError, timePtr(now)
+		if turnWorkflowHUDDetailMatches(details, "reprocessing", "queued") {
+			disposition = "deferred"
+			entry.view.Status, entry.view.Severity, entry.view.EndedAt = "recovering", turnWorkflowHUDSeverityWarning, nil
+		} else {
+			l.leaveLocked(entry)
 		}
-		stage.Status = "failed"
-		stage.ReasonCode = strings.TrimSpace(code)
-		stage.EndedAt = timePtr(now)
-		stage.DurationMS = turnWorkflowHUDDurationMS(stage.StartedAt, stage.EndedAt)
-		entry.view.CurrentStage = cloneTurnWorkflowHUDStage(stage)
-	}
-	entry.view.Status = "failed"
-	entry.view.Severity = turnWorkflowHUDSeverityError
-	processingStatus := "failed"
-	processingDisposition := "dropped"
-	processingReason := strings.TrimSpace(code)
-	processingSeverity := turnWorkflowHUDSeverityError
-	if reprocessingQueued {
-		entry.view.Status = "recovering"
-		entry.view.Severity = turnWorkflowHUDSeverityWarning
-		processingStatus = "recovering"
-		processingDisposition = "deferred"
-		processingSeverity = turnWorkflowHUDSeverityWarning
-	}
-	failureDetail := turnWorkflowHUDDetailsText(details)
-	setTurnWorkflowHUDFactValue(&entry.view, turnWorkflowHUDFact{
-		Key: "backend_processing", Owner: "go_backend", Scope: "current_request",
-		Status: processingStatus, Disposition: processingDisposition, ReasonCode: processingReason, Detail: failureDetail, Severity: processingSeverity,
+		entry.tellOutcome(entry.view.Status, disposition, code, turnWorkflowHUDDetailsText(details), entry.view.Severity)
+		entry.view.Error = &turnWorkflowHUDError{
+			Code: code, MessageKey: strings.TrimSpace(messageKey), StageKey: strings.TrimSpace(stageKey),
+			Retryable: retryable, PreservedCounts: slices.Clone(entry.view.Counts),
+			Details:         slices.Clone(details),
+			RecoveryActions: turnWorkflowHUDRecoveryActions(code, entry.view.ChatSessionID, entry.view.LogicalTurn, details),
+		}
+		turn, status = entry.view.LogicalTurn, entry.view.Status
+		return true
 	})
-	setTurnWorkflowHUDFactValue(&entry.view, turnWorkflowHUDFact{
-		Key: "finality", Owner: "go_backend", Scope: "current_request",
-		Status: processingStatus, Disposition: processingDisposition, ReasonCode: processingReason, Detail: failureDetail, Severity: processingSeverity,
-	})
-	if reprocessingQueued {
-		entry.view.EndedAt = nil
-	} else {
-		entry.view.EndedAt = timePtr(now)
+	if status != "" {
+		slog.Warn("turn workflow stopped", "request_id", requestID, "turn", turn, "status", status, "stage", stageKey, "reason", code)
 	}
-	entry.view.Error = &turnWorkflowHUDError{
-		Code: strings.TrimSpace(code), MessageKey: strings.TrimSpace(messageKey), StageKey: strings.TrimSpace(stageKey),
-		Retryable: retryable, PreservedCounts: cloneTurnWorkflowHUDCounts(entry.view.Counts),
-		Details: cloneTurnWorkflowHUDDetails(details),
-		RecoveryActions: turnWorkflowHUDRecoveryActions(
-			code,
-			entry.view.ChatSessionID,
-			entry.view.LogicalTurn,
-			details,
-		),
-	}
-	if !reprocessingQueued && l.activeBySession[entry.view.ChatSessionID] == entry.view.RequestID {
-		delete(l.activeBySession, entry.view.ChatSessionID)
-	}
-	l.touchLocked(entry, now)
-	observed, turn, status = true, entry.view.LogicalTurn, entry.view.Status
 }
 
 func turnWorkflowHUDRecoveryActions(
@@ -874,8 +748,7 @@ func turnWorkflowHUDRecoveryActions(
 	logicalTurn int,
 	details []turnWorkflowHUDDetail,
 ) []turnWorkflowHUDRecoveryAction {
-	if strings.TrimSpace(code) == "" ||
-		strings.TrimSpace(chatSessionID) == "" || logicalTurn <= 0 ||
+	if code == "" || chatSessionID == "" || logicalTurn <= 0 ||
 		!turnWorkflowHUDDetailMatches(details, "reprocessing", "queued") {
 		return nil
 	}
@@ -892,14 +765,9 @@ func turnWorkflowHUDRecoveryActions(
 }
 
 func turnWorkflowHUDDetailMatches(details []turnWorkflowHUDDetail, key, value string) bool {
-	key = strings.TrimSpace(key)
-	value = strings.TrimSpace(value)
-	for _, detail := range details {
-		if strings.TrimSpace(detail.Key) == key && strings.TrimSpace(detail.Value) == value {
-			return true
-		}
-	}
-	return false
+	return slices.ContainsFunc(details, func(detail turnWorkflowHUDDetail) bool {
+		return strings.TrimSpace(detail.Key) == key && strings.TrimSpace(detail.Value) == value
+	})
 }
 
 func (l *turnWorkflowHUDLedger) bindRecoveryTarget(
@@ -937,121 +805,80 @@ func (l *turnWorkflowHUDLedger) recoveryTarget(requestID string) (turnWorkflowHU
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	entry := l.entries[strings.TrimSpace(requestID)]
-	if entry == nil {
+	if entry == nil || entry.recoveryTarget == (turnWorkflowHUDRecoveryTarget{}) {
 		return turnWorkflowHUDRecoveryTarget{}, false
 	}
-	target := entry.recoveryTarget
-	if strings.TrimSpace(target.ChatSessionID) == "" || target.LogicalTurn <= 0 ||
-		strings.TrimSpace(target.SourceRevision) == "" {
-		return turnWorkflowHUDRecoveryTarget{}, false
-	}
-	return target, true
+	return entry.recoveryTarget, true
 }
 
 func (l *turnWorkflowHUDLedger) setRecoveryActionStatus(
 	requestID, actionID, status, statusMessageKey string,
-) (turnWorkflowHUDViewModel, bool) {
-	if l == nil {
-		return turnWorkflowHUDViewModel{}, false
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	entry := l.entries[strings.TrimSpace(requestID)]
-	if entry == nil || entry.view.Error == nil {
-		return turnWorkflowHUDViewModel{}, false
-	}
-	now := time.Now().UTC()
-	normalizedStatus := strings.TrimSpace(status)
-	for index := range entry.view.Error.RecoveryActions {
+) (view turnWorkflowHUDViewModel, found bool) {
+	status = strings.TrimSpace(status)
+	l.change(requestID, func(entry *turnWorkflowHUDEntry, now time.Time) bool {
+		if entry.view.Error == nil {
+			return false
+		}
+		index := slices.IndexFunc(entry.view.Error.RecoveryActions, func(action turnWorkflowHUDRecoveryAction) bool {
+			return action.ID == strings.TrimSpace(actionID)
+		})
+		if index < 0 {
+			return false
+		}
 		action := &entry.view.Error.RecoveryActions[index]
-		if action.ID != strings.TrimSpace(actionID) {
-			continue
-		}
-		action.Status = normalizedStatus
-		action.StatusMessageKey = strings.TrimSpace(statusMessageKey)
-		if normalizedStatus == "requested" || normalizedStatus == "running" {
-			entry.view.Status = "recovering"
-			entry.view.Severity = turnWorkflowHUDSeverityWarning
-			entry.view.EndedAt = nil
-			if stageKey := strings.TrimSpace(entry.view.Error.StageKey); stageKey != "" {
-				if stageIndex := turnWorkflowHUDStageIndex(entry.view.Stages, stageKey); stageIndex >= 0 {
-					stage := &entry.view.Stages[stageIndex]
-					stage.Status = "running"
-					stage.ReasonCode = "critic_reprocessing_running"
-					stage.StartedAt = timePtr(now)
-					stage.EndedAt = nil
-					stage.DurationMS = 0
-					entry.view.CurrentStage = cloneTurnWorkflowHUDStage(stage)
-				}
+		action.Status, action.StatusMessageKey = status, strings.TrimSpace(statusMessageKey)
+		if status == "requested" || status == "running" {
+			entry.view.Status, entry.view.Severity, entry.view.EndedAt = "recovering", turnWorkflowHUDSeverityWarning, nil
+			if stageIndex := turnWorkflowHUDStageIndex(entry.view.Stages, entry.view.Error.StageKey); stageIndex >= 0 {
+				stage := &entry.view.Stages[stageIndex]
+				stage.Status, stage.ReasonCode = "running", "critic_reprocessing_running"
+				stage.StartedAt, stage.EndedAt, stage.DurationMS = timePtr(now), nil, 0
+				entry.view.CurrentStage = cloneTurnWorkflowHUDStage(stage)
 			}
-			setTurnWorkflowHUDFactValue(&entry.view, turnWorkflowHUDFact{
-				Key: "backend_processing", Owner: "go_backend", Scope: "current_request",
-				Status: "recovering", Disposition: "deferred", ReasonCode: "critic_reprocessing_running", Severity: turnWorkflowHUDSeverityWarning,
-			})
-			setTurnWorkflowHUDFactValue(&entry.view, turnWorkflowHUDFact{
-				Key: "finality", Owner: "go_backend", Scope: "current_request",
-				Status: "recovering", Disposition: "deferred", ReasonCode: "critic_reprocessing_running", Severity: turnWorkflowHUDSeverityWarning,
-			})
-			if entry.view.ChatSessionID != "" {
-				l.activeBySession[entry.view.ChatSessionID] = entry.view.RequestID
-			}
+			entry.tellOutcome("recovering", "deferred", "critic_reprocessing_running", "", turnWorkflowHUDSeverityWarning)
+			l.activeBySession[entry.view.ChatSessionID] = entry.view.RequestID
 		}
-		l.touchLocked(entry, now)
-		return cloneTurnWorkflowHUDView(entry.view), true
+		found = true
+		return true
+	})
+	if found {
+		return l.snapshot(requestID)
 	}
-	return turnWorkflowHUDViewModel{}, false
+	return view, false
 }
 
 func (l *turnWorkflowHUDLedger) invalidate(requestID, reasonCode string) {
-	if l == nil {
-		return
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	entry := l.entries[strings.TrimSpace(requestID)]
-	if entry == nil || turnWorkflowHUDTerminal(entry.view.Status) {
-		return
-	}
-	l.invalidateLocked(entry, reasonCode, time.Now().UTC())
+	l.change(requestID, func(entry *turnWorkflowHUDEntry, now time.Time) bool {
+		l.invalidateLocked(entry, reasonCode, now)
+		return false // It has told so itself.
+	})
 }
 
 func (l *turnWorkflowHUDLedger) setCounts(requestID string, values map[string]int) {
-	if l == nil || len(values) == 0 {
-		return
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	entry := l.entries[strings.TrimSpace(requestID)]
-	if entry == nil {
-		return
-	}
-	setTurnWorkflowHUDCountValues(&entry.view, values)
-	l.touchLocked(entry, time.Now().UTC())
+	l.change(requestID, func(entry *turnWorkflowHUDEntry, _ time.Time) bool {
+		setTurnWorkflowHUDCountValues(&entry.view, values)
+		return len(values) > 0
+	})
 }
 
 func setTurnWorkflowHUDCountValues(view *turnWorkflowHUDViewModel, values map[string]int) {
-	if view == nil {
-		return
-	}
-	total := 0
+	total, sum := 0, -1
 	for index := range view.Counts {
 		count := &view.Counts[index]
 		if count.Key == "total_committed" {
+			sum = index
 			continue
 		}
 		if value, ok := values[count.Key]; ok {
-			if value < 0 {
-				value = 0
-			}
-			count.Value = value
+			count.Value = max(0, value)
 		}
 		total += count.Value
 	}
-	if index := turnWorkflowHUDCountIndex(view.Counts, "total_committed"); index >= 0 {
-		view.Counts[index].Value = total
+	if sum >= 0 {
+		view.Counts[sum].Value = total
 	}
 	if view.Error != nil {
-		view.Error.PreservedCounts = cloneTurnWorkflowHUDCounts(view.Counts)
+		view.Error.PreservedCounts = slices.Clone(view.Counts)
 	}
 }
 
@@ -1103,25 +930,16 @@ func (l *turnWorkflowHUDLedger) updateRecoveryResultWithAttempt(
 	retryAfter time.Time,
 	providerDetails []turnWorkflowHUDDetail,
 ) bool {
-	if l == nil {
-		return false
-	}
-	chatSessionID = strings.TrimSpace(chatSessionID)
-	sourceRevision = strings.TrimSpace(sourceRevision)
-	state = strings.TrimSpace(state)
-	if chatSessionID == "" || logicalTurn <= 0 || sourceRevision == "" {
+	target := turnWorkflowHUDRecoveryTarget{strings.TrimSpace(chatSessionID), logicalTurn, strings.TrimSpace(sourceRevision)}
+	state, failure = strings.TrimSpace(state), strings.TrimSpace(failure)
+	if l == nil || !slices.Contains([]string{"completed", "skipped_ooc", "retryable", "terminal", "stale_rejected"}, state) {
 		return false
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	var matched *turnWorkflowHUDEntry
 	for _, entry := range l.entries {
-		if entry == nil || entry.recoveryTarget.ChatSessionID != chatSessionID ||
-			entry.recoveryTarget.LogicalTurn != logicalTurn ||
-			entry.recoveryTarget.SourceRevision != sourceRevision {
-			continue
-		}
-		if matched == nil || entry.view.UpdatedAt.After(matched.view.UpdatedAt) {
+		if entry.recoveryTarget == target && (matched == nil || entry.sequence > matched.sequence) {
 			matched = entry
 		}
 	}
@@ -1129,100 +947,58 @@ func (l *turnWorkflowHUDLedger) updateRecoveryResultWithAttempt(
 		return false
 	}
 	now := time.Now().UTC()
-	if matched.view.Error == nil {
-		matched.view.Error = &turnWorkflowHUDError{
-			MessageKey: "turn_hud.error.critic_llm_failed",
-			StageKey:   turnWorkflowStageCriticLLM,
-		}
-	}
-	if attempt > 0 {
-		setTurnWorkflowHUDErrorDetail(matched.view.Error, "retry_attempt", strconv.Itoa(attempt))
-	}
-	if maxAttempts > 0 {
-		setTurnWorkflowHUDErrorDetail(matched.view.Error, "retry_max_attempts", strconv.Itoa(maxAttempts))
-	}
-	if !retryAfter.IsZero() {
-		setTurnWorkflowHUDErrorDetail(matched.view.Error, "next_retry_at", retryAfter.UTC().Format(time.RFC3339Nano))
-	}
-	for _, detail := range providerDetails {
-		setTurnWorkflowHUDErrorDetail(matched.view.Error, detail.Key, detail.Value)
-	}
-	switch state {
-	case "completed", "skipped_ooc":
-		setTurnWorkflowHUDCountValues(&matched.view, turnWorkflowHUDCountsFromArtifactSave(saveResult))
+	view := &matched.view
+	if state == "completed" || state == "skipped_ooc" {
+		setTurnWorkflowHUDCountValues(view, turnWorkflowHUDCountsFromArtifactSave(saveResult))
 		for _, stageKey := range []string{turnWorkflowStageCriticLLM, turnWorkflowStageDerivedPersist, turnWorkflowStageComplete} {
-			if index := turnWorkflowHUDStageIndex(matched.view.Stages, stageKey); index >= 0 {
-				stage := &matched.view.Stages[index]
-				if stage.StartedAt == nil {
-					stage.StartedAt = timePtr(now)
-				}
-				stage.Status = "succeeded"
-				stage.ReasonCode = "critic_reprocessing_completed"
-				stage.EndedAt = timePtr(now)
-				stage.DurationMS = turnWorkflowHUDDurationMS(stage.StartedAt, stage.EndedAt)
-				matched.view.CurrentStage = cloneTurnWorkflowHUDStage(stage)
-			}
+			matched.endCurrent(stageKey, "succeeded", "critic_reprocessing_completed", now)
 		}
-		matched.view.Error = nil
-		matched.view.Status = "completed"
-		matched.view.Severity = turnWorkflowHUDSeverityNotice
-		matched.view.DisplayMode = "notice"
-		matched.view.TitleKey = "turn_hud.recovery.completed_title"
-		matched.view.MessageKey = "turn_hud.recovery.completed"
-		matched.view.NoticeCode = "CRITIC_REPROCESSING_COMPLETED"
-		matched.view.NoticeKind = "recovery"
-		matched.view.EndedAt = timePtr(now)
-		setTurnWorkflowHUDFactValue(&matched.view, turnWorkflowHUDFact{
-			Key: "backend_processing", Owner: "go_backend", Scope: "current_request",
-			Status: "completed", Disposition: "delivered", ReasonCode: "critic_reprocessing_completed", Severity: turnWorkflowHUDSeverityNotice,
-		})
-		setTurnWorkflowHUDFactValue(&matched.view, turnWorkflowHUDFact{
+		view.Error = nil
+		view.Status, view.Severity, view.EndedAt = "completed", turnWorkflowHUDSeverityNotice, timePtr(now)
+		view.DisplayMode, view.NoticeKind, view.NoticeCode = "notice", "recovery", "CRITIC_REPROCESSING_COMPLETED"
+		view.TitleKey, view.MessageKey = "turn_hud.recovery.completed_title", "turn_hud.recovery.completed"
+		matched.tellOutcome("completed", "delivered", "critic_reprocessing_completed", "", turnWorkflowHUDSeverityNotice)
+		setTurnWorkflowHUDFactValue(view, turnWorkflowHUDFact{
 			Key: "finality", Owner: "go_backend", Scope: "current_request",
 			Status: "accepted", Disposition: "delivered", ReasonCode: "critic_reprocessing_completed", Severity: turnWorkflowHUDSeverityNotice,
 		})
-		if l.activeBySession[chatSessionID] == matched.view.RequestID {
-			delete(l.activeBySession, chatSessionID)
-		}
-	case "retryable":
-		matched.view.Error.Code = strings.TrimSpace(failure)
-		matched.view.Error.Retryable = true
-		setTurnWorkflowHUDErrorDetail(matched.view.Error, "retry_state", "scheduled")
-		for index := range matched.view.Error.RecoveryActions {
-			matched.view.Error.RecoveryActions[index].Status = "running"
-			matched.view.Error.RecoveryActions[index].StatusMessageKey = "turn_hud.recovery.running"
-		}
-		matched.view.Status = "recovering"
-		matched.view.Severity = turnWorkflowHUDSeverityWarning
-		matched.view.EndedAt = nil
-	case "terminal", "stale_rejected":
-		matched.view.Status = "failed"
-		matched.view.Severity = turnWorkflowHUDSeverityError
-		matched.view.EndedAt = timePtr(now)
-		if matched.view.Error == nil {
-			matched.view.Error = &turnWorkflowHUDError{MessageKey: "turn_hud.error.critic_llm_failed", StageKey: turnWorkflowStageCriticLLM}
-		}
-		if strings.TrimSpace(failure) != "" {
-			matched.view.Error.Code = strings.TrimSpace(failure)
-		}
-		if state == "terminal" && (strings.HasPrefix(strings.TrimSpace(failure), criticRetryLimitReached) ||
-			strings.HasPrefix(strings.TrimSpace(failure), criticRetryLimitUnconfigured)) {
-			setTurnWorkflowHUDErrorDetail(matched.view.Error, "retry_state", "exhausted")
-		}
-		matched.view.Error.Retryable = state != "stale_rejected"
-		for index := range matched.view.Error.RecoveryActions {
-			if state == "stale_rejected" {
-				matched.view.Error.RecoveryActions[index].Status = "failed"
-				matched.view.Error.RecoveryActions[index].StatusMessageKey = "turn_hud.recovery.request_failed"
-				continue
-			}
-			matched.view.Error.RecoveryActions[index].Status = "available"
-			matched.view.Error.RecoveryActions[index].StatusMessageKey = ""
-		}
-		if l.activeBySession[chatSessionID] == matched.view.RequestID {
-			delete(l.activeBySession, chatSessionID)
-		}
-	default:
-		return false
+		l.leaveLocked(matched)
+		l.touchLocked(matched, now)
+		return true
+	}
+	// A request is only recovering with the error that it recovers from.
+	if attempt > 0 {
+		setTurnWorkflowHUDErrorDetail(view.Error, "retry_attempt", strconv.Itoa(attempt))
+	}
+	if maxAttempts > 0 {
+		setTurnWorkflowHUDErrorDetail(view.Error, "retry_max_attempts", strconv.Itoa(maxAttempts))
+	}
+	if !retryAfter.IsZero() {
+		setTurnWorkflowHUDErrorDetail(view.Error, "next_retry_at", retryAfter.UTC().Format(time.RFC3339Nano))
+	}
+	for _, detail := range providerDetails {
+		setTurnWorkflowHUDErrorDetail(view.Error, detail.Key, detail.Value)
+	}
+	if state == "retryable" || failure != "" {
+		view.Error.Code = failure
+	}
+	view.Error.Retryable = state != "stale_rejected"
+	action, message := "available", ""
+	switch {
+	case state == "retryable":
+		setTurnWorkflowHUDErrorDetail(view.Error, "retry_state", "scheduled")
+		action, message = "running", "turn_hud.recovery.running"
+	case state == "stale_rejected":
+		action, message = "failed", "turn_hud.recovery.request_failed"
+	case strings.HasPrefix(failure, criticRetryLimitReached) || strings.HasPrefix(failure, criticRetryLimitUnconfigured):
+		setTurnWorkflowHUDErrorDetail(view.Error, "retry_state", "exhausted")
+	}
+	for index := range view.Error.RecoveryActions {
+		view.Error.RecoveryActions[index].Status, view.Error.RecoveryActions[index].StatusMessageKey = action, message
+	}
+	if state != "retryable" {
+		view.Status, view.Severity, view.EndedAt = "failed", turnWorkflowHUDSeverityError, timePtr(now)
+		l.leaveLocked(matched)
 	}
 	l.touchLocked(matched, now)
 	return true
@@ -1234,15 +1010,9 @@ func criticProviderHUDDetails(criticTrace map[string]any) []turnWorkflowHUDDetai
 	details := make([]turnWorkflowHUDDetail, 0, 12)
 	appendString := func(key string, sources ...map[string]any) {
 		for _, source := range sources {
-			if source == nil {
-				continue
-			}
-			if value, ok := source[key]; ok {
-				text := strings.TrimSpace(extractionStringFromAny(value))
-				if text != "" {
-					details = append(details, turnWorkflowHUDDetail{Key: key, Value: truncateRunes(text, 1000)})
-					return
-				}
+			if text := stringFromMap(source, key); text != "" {
+				details = append(details, turnWorkflowHUDDetail{Key: key, Value: truncateRunes(text, 1000)})
+				return
 			}
 		}
 	}
@@ -1262,7 +1032,7 @@ func criticProviderHUDDetails(criticTrace map[string]any) []turnWorkflowHUDDetai
 }
 
 func setTurnWorkflowHUDErrorDetail(hudError *turnWorkflowHUDError, key, value string) {
-	if hudError == nil || strings.TrimSpace(key) == "" || strings.TrimSpace(value) == "" {
+	if strings.TrimSpace(key) == "" || strings.TrimSpace(value) == "" {
 		return
 	}
 	for index := range hudError.Details {
@@ -1275,88 +1045,53 @@ func setTurnWorkflowHUDErrorDetail(hudError *turnWorkflowHUDError, key, value st
 }
 
 func (l *turnWorkflowHUDLedger) setMemorySelection(requestID string, selection turnWorkflowHUDMemorySelection) {
-	if l == nil {
-		return
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	entry := l.entries[strings.TrimSpace(requestID)]
-	if entry == nil {
-		return
-	}
-	copyValue := cloneTurnWorkflowHUDMemorySelection(&selection)
-	entry.view.MemorySelection = copyValue
-	l.touchLocked(entry, time.Now().UTC())
+	l.change(requestID, func(entry *turnWorkflowHUDEntry, _ time.Time) bool {
+		entry.view.MemorySelection = cloneTurnWorkflowHUDMemorySelection(selection)
+		return true
+	})
 }
 
 func (l *turnWorkflowHUDLedger) recordPreprocessingCall(requestID, role string, call turnWorkflowHUDPreprocessingCall, selectionSource ...string) {
-	if l == nil || requestID == "" {
-		return
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	entry := l.entries[requestID]
-	if entry == nil {
-		return
-	}
-	index := -1
-	for i := range entry.view.Preprocessing {
-		if entry.view.Preprocessing[i].Role == role {
-			index = i
-			break
-		}
-	}
-	if index < 0 {
-		entry.view.Preprocessing = append(entry.view.Preprocessing, turnWorkflowHUDPreprocessingRole{Role: role, LabelKey: "turn_hud.preprocessing." + role})
-		index = len(entry.view.Preprocessing) - 1
-	}
-	item := &entry.view.Preprocessing[index]
-	call.SharedRoles = append([]string(nil), call.SharedRoles...)
-	if len(selectionSource) > 0 {
-		item.SelectionSource = selectionSource[0]
-	}
-	replaced := false
-	for i := range item.Calls {
-		if item.Calls[i].Round == call.Round {
-			item.Calls[i] = call
-			replaced = true
-			break
-		}
-	}
-	if !replaced {
-		item.Calls = append(item.Calls, call)
-	}
-	item.DurationMS = 0
-	for _, attempt := range item.Calls {
-		item.DurationMS += attempt.DurationMS
-	}
-	// Concurrent completions must not change the five roles' display order.
-	order := func(role string) int {
-		for i, key := range multiAgentRoles {
-			if key == role {
-				return i
+	call.SharedRoles = slices.Clone(call.SharedRoles)
+	l.change(requestID, func(entry *turnWorkflowHUDEntry, _ time.Time) bool {
+		// Concurrent completions must not change the five roles' display order.
+		order := func(role string) int {
+			if index := slices.Index(multiAgentRoles, role); index >= 0 {
+				return index
 			}
+			return len(multiAgentRoles)
 		}
-		return len(multiAgentRoles)
-	}
-	sort.SliceStable(entry.view.Preprocessing, func(i, j int) bool {
-		return order(entry.view.Preprocessing[i].Role) < order(entry.view.Preprocessing[j].Role)
+		roles := &entry.view.Preprocessing
+		index := slices.IndexFunc(*roles, func(item turnWorkflowHUDPreprocessingRole) bool { return item.Role == role })
+		if index < 0 {
+			index = 0
+			for index < len(*roles) && order((*roles)[index].Role) <= order(role) {
+				index++
+			}
+			*roles = slices.Insert(*roles, index, turnWorkflowHUDPreprocessingRole{Role: role, LabelKey: "turn_hud.preprocessing." + role})
+		}
+		item := &(*roles)[index]
+		if len(selectionSource) > 0 {
+			item.SelectionSource = selectionSource[0]
+		}
+		if round := slices.IndexFunc(item.Calls, func(existing turnWorkflowHUDPreprocessingCall) bool { return existing.Round == call.Round }); round >= 0 {
+			item.Calls[round] = call
+		} else {
+			item.Calls = append(item.Calls, call)
+		}
+		item.DurationMS = 0
+		for _, attempt := range item.Calls {
+			item.DurationMS += attempt.DurationMS
+		}
+		return true
 	})
-	l.touchLocked(entry, time.Now().UTC())
 }
 
 func (l *turnWorkflowHUDLedger) recordPreprocessingSearch(requestID string, search turnWorkflowHUDPreprocessingSearch) {
-	if l == nil || requestID == "" {
-		return
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	entry := l.entries[requestID]
-	if entry == nil {
-		return
-	}
-	entry.view.PreprocessingSearch = cloneTurnWorkflowHUDPreprocessingSearch(&search)
-	l.touchLocked(entry, time.Now().UTC())
+	l.change(requestID, func(entry *turnWorkflowHUDEntry, _ time.Time) bool {
+		entry.view.PreprocessingSearch = cloneTurnWorkflowHUDPreprocessingSearch(&search)
+		return true
+	})
 }
 
 func (l *turnWorkflowHUDLedger) complete(requestID string) {
@@ -1364,96 +1099,53 @@ func (l *turnWorkflowHUDLedger) complete(requestID string) {
 }
 
 func (l *turnWorkflowHUDLedger) completeWithNotice(requestID, titleKey, messageKey, noticeCode string) {
-	if l == nil {
-		return
-	}
-	var observed bool
+	titleKey, messageKey, noticeCode = strings.TrimSpace(titleKey), strings.TrimSpace(messageKey), strings.TrimSpace(noticeCode)
 	var turn int
 	var status string
-	defer func() {
-		if observed {
-			slog.Info("turn workflow completed", "request_id", requestID, "turn", turn, "status", status, "notice", noticeCode)
+	l.change(requestID, func(entry *turnWorkflowHUDEntry, now time.Time) bool {
+		view := &entry.view
+		if view.Status == "failed" || view.Status == "invalidated" || view.Status == "recovering" {
+			return false
 		}
-	}()
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	entry := l.entries[strings.TrimSpace(requestID)]
-	if entry == nil || entry.view.Status == "failed" || entry.view.Status == "invalidated" || entry.view.Status == "recovering" {
-		return
-	}
-	if strings.TrimSpace(titleKey) != "" || strings.TrimSpace(messageKey) != "" || strings.TrimSpace(noticeCode) != "" {
-		entry.view.DisplayMode = "notice"
-		entry.view.TitleKey = strings.TrimSpace(titleKey)
-		entry.view.MessageKey = strings.TrimSpace(messageKey)
-		entry.view.NoticeCode = strings.TrimSpace(noticeCode)
-		entry.view.NoticeKind = turnWorkflowHUDNoticeKind(noticeCode)
-		if entry.view.NoticeKind == "ooc" {
-			entry.view.PresentationTone = "attention"
+		if titleKey+messageKey+noticeCode != "" {
+			view.DisplayMode, view.TitleKey, view.MessageKey = "notice", titleKey, messageKey
+			view.NoticeCode, view.NoticeKind = noticeCode, turnWorkflowHUDNoticeKind(noticeCode)
+			if view.NoticeKind == "ooc" {
+				view.PresentationTone = "attention"
+			}
 		}
-		if entry.view.Severity == turnWorkflowHUDSeverityNormal {
-			entry.view.Severity = turnWorkflowHUDSeverityNotice
+		for index := range view.Stages {
+			if stage := &view.Stages[index]; stage.Status == "running" {
+				stage.end("succeeded", stage.ReasonCode, now)
+			}
 		}
-	}
-	now := time.Now().UTC()
-	for index := range entry.view.Stages {
-		stage := &entry.view.Stages[index]
-		if stage.Status == "running" {
-			stage.Status = "succeeded"
-			stage.EndedAt = timePtr(now)
-			stage.DurationMS = turnWorkflowHUDDurationMS(stage.StartedAt, stage.EndedAt)
+		entry.endCurrent(turnWorkflowStageComplete, "succeeded", "", now)
+		priorSeverity := view.Severity
+		entry.tellOutcome("completed", "delivered", "workflow_completed", "", turnWorkflowHUDSeverityNormal)
+		finality := turnWorkflowHUDFact{
+			Key: "finality", Owner: "go_backend", Scope: "current_request",
+			Status: "accepted", Disposition: "delivered", ReasonCode: "active_final_accepted", Severity: turnWorkflowHUDSeverityNormal,
 		}
-	}
-	index := turnWorkflowHUDStageIndex(entry.view.Stages, turnWorkflowStageComplete)
-	if index >= 0 {
-		stage := &entry.view.Stages[index]
-		if stage.StartedAt == nil {
-			stage.StartedAt = timePtr(now)
+		switch view.NoticeKind {
+		case "ooc":
+			finality.Status, finality.Disposition, finality.ReasonCode = "cancelled", "dropped", "ooc_input_cancelled"
+			finality.Severity = turnWorkflowHUDSeverityNotice
+		case "duplicate":
+			finality.Status, finality.Disposition, finality.ReasonCode = "existing_preserved", "dropped", strings.ToLower(view.NoticeCode)
+			finality.Severity = higherTurnWorkflowHUDSeverity(priorSeverity, turnWorkflowHUDSeverityNotice)
 		}
-		stage.Status = "succeeded"
-		stage.EndedAt = timePtr(now)
-		stage.DurationMS = turnWorkflowHUDDurationMS(stage.StartedAt, stage.EndedAt)
-		entry.view.CurrentStage = cloneTurnWorkflowHUDStage(stage)
-	}
-	priorSeverity := normalizeTurnWorkflowHUDSeverity(entry.view.Severity)
-	setTurnWorkflowHUDFactValue(&entry.view, turnWorkflowHUDFact{
-		Key: "backend_processing", Owner: "go_backend", Scope: "current_request",
-		Status: "completed", Disposition: "delivered", ReasonCode: "workflow_completed", Severity: turnWorkflowHUDSeverityNormal,
+		setTurnWorkflowHUDFactValue(view, finality)
+		view.Status, view.Severity, view.EndedAt = "completed", turnWorkflowHUDCompletionSeverity(*view, priorSeverity), timePtr(now)
+		if view.Severity == turnWorkflowHUDSeverityWarning {
+			view.Status = "completed_with_warning"
+		}
+		l.leaveLocked(entry)
+		turn, status = view.LogicalTurn, view.Status
+		return true
 	})
-	finalityStatus := "accepted"
-	finalityDisposition := "delivered"
-	finalityReason := "active_final_accepted"
-	finalitySeverity := turnWorkflowHUDSeverityNormal
-	switch entry.view.NoticeKind {
-	case "ooc":
-		finalityStatus = "cancelled"
-		finalityDisposition = "dropped"
-		finalityReason = "ooc_input_cancelled"
-		finalitySeverity = turnWorkflowHUDSeverityNotice
-	case "duplicate":
-		finalityStatus = "existing_preserved"
-		finalityDisposition = "dropped"
-		finalityReason = strings.ToLower(strings.TrimSpace(entry.view.NoticeCode))
-		finalitySeverity = normalizeTurnWorkflowHUDSeverity(entry.view.Severity)
-		if finalitySeverity == turnWorkflowHUDSeverityNormal {
-			finalitySeverity = turnWorkflowHUDSeverityNotice
-		}
+	if status != "" {
+		slog.Info("turn workflow completed", "request_id", requestID, "turn", turn, "status", status, "notice", noticeCode)
 	}
-	setTurnWorkflowHUDFactValue(&entry.view, turnWorkflowHUDFact{
-		Key: "finality", Owner: "go_backend", Scope: "current_request",
-		Status: finalityStatus, Disposition: finalityDisposition, ReasonCode: finalityReason, Severity: finalitySeverity,
-	})
-	completionSeverity := turnWorkflowHUDCompletionSeverity(entry.view, priorSeverity)
-	entry.view.Status = "completed"
-	entry.view.Severity = completionSeverity
-	if completionSeverity == turnWorkflowHUDSeverityWarning {
-		entry.view.Status = "completed_with_warning"
-	}
-	entry.view.EndedAt = timePtr(now)
-	if l.activeBySession[entry.view.ChatSessionID] == entry.view.RequestID {
-		delete(l.activeBySession, entry.view.ChatSessionID)
-	}
-	l.touchLocked(entry, now)
-	observed, turn, status = true, entry.view.LogicalTurn, entry.view.Status
 }
 
 func (l *turnWorkflowHUDLedger) snapshot(requestID string) (turnWorkflowHUDViewModel, bool) {
@@ -1470,9 +1162,6 @@ func (l *turnWorkflowHUDLedger) snapshot(requestID string) (turnWorkflowHUDViewM
 }
 
 func (s *Server) turnWorkflowHUDSnapshot(requestID string) any {
-	if s == nil || s.TurnWorkflows == nil || strings.TrimSpace(requestID) == "" {
-		return nil
-	}
 	view, ok := s.TurnWorkflows.snapshot(requestID)
 	if !ok {
 		return nil
@@ -1484,9 +1173,6 @@ func (l *turnWorkflowHUDLedger) waitSnapshot(ctx context.Context, requestID stri
 	if l == nil {
 		return turnWorkflowHUDViewModel{}, false
 	}
-	if wait < 0 {
-		wait = 0
-	}
 	deadline := time.NewTimer(wait)
 	defer deadline.Stop()
 	for {
@@ -1496,7 +1182,7 @@ func (l *turnWorkflowHUDLedger) waitSnapshot(ctx context.Context, requestID stri
 			l.mu.Unlock()
 			return turnWorkflowHUDViewModel{}, false
 		}
-		if entry.view.Revision > afterRevision || wait == 0 || turnWorkflowHUDTerminal(entry.view.Status) {
+		if entry.view.Revision > afterRevision || wait <= 0 || turnWorkflowHUDTerminal(entry.view.Status) {
 			snapshot := cloneTurnWorkflowHUDView(entry.view)
 			l.mu.Unlock()
 			return snapshot, true
@@ -1519,12 +1205,9 @@ func (l *turnWorkflowHUDLedger) streamSnapshots(
 	afterRevision int64,
 	emit func(turnWorkflowHUDViewModel) error,
 ) (bool, error) {
-	if l == nil || emit == nil {
-		return false, nil
-	}
 	requestID = strings.TrimSpace(requestID)
 	var entry *turnWorkflowHUDEntry
-	for entry == nil {
+	for {
 		l.mu.Lock()
 		entry = l.entries[requestID]
 		entryAdded := l.entryAdded
@@ -1547,7 +1230,9 @@ func (l *turnWorkflowHUDLedger) streamSnapshots(
 			}
 		}
 		changed := entry.changed
-		terminal := turnWorkflowHUDTerminal(entry.view.Status)
+		// Nothing more comes for a request that has ended, nor for an entry
+		// that made room or was replaced by another one of the same request.
+		ended := turnWorkflowHUDTerminal(entry.view.Status) || l.entries[requestID] != entry
 		l.mu.Unlock()
 
 		for _, snapshot := range pending {
@@ -1559,7 +1244,7 @@ func (l *turnWorkflowHUDLedger) streamSnapshots(
 				return true, nil
 			}
 		}
-		if terminal {
+		if ended {
 			return true, nil
 		}
 		select {
@@ -1586,16 +1271,12 @@ func (l *turnWorkflowHUDLedger) advanceSequenceLocked(entry *turnWorkflowHUDEntr
 }
 
 func (l *turnWorkflowHUDLedger) invalidateLocked(entry *turnWorkflowHUDEntry, reasonCode string, now time.Time) {
-	if entry == nil || turnWorkflowHUDTerminal(entry.view.Status) {
+	if turnWorkflowHUDTerminal(entry.view.Status) {
 		return
 	}
 	for index := range entry.view.Stages {
-		stage := &entry.view.Stages[index]
-		if stage.Status == "running" {
-			stage.Status = "invalidated"
-			stage.ReasonCode = strings.TrimSpace(reasonCode)
-			stage.EndedAt = timePtr(now)
-			stage.DurationMS = turnWorkflowHUDDurationMS(stage.StartedAt, stage.EndedAt)
+		if stage := &entry.view.Stages[index]; stage.Status == "running" {
+			stage.end("invalidated", reasonCode, now)
 			entry.view.CurrentStage = cloneTurnWorkflowHUDStage(stage)
 		}
 	}
@@ -1606,19 +1287,17 @@ func (l *turnWorkflowHUDLedger) invalidateLocked(entry *turnWorkflowHUDEntry, re
 		Status: "invalidated", Disposition: "dropped", ReasonCode: strings.TrimSpace(reasonCode), Severity: turnWorkflowHUDSeverityWarning,
 	})
 	entry.view.EndedAt = timePtr(now)
-	if l.activeBySession[entry.view.ChatSessionID] == entry.view.RequestID {
-		delete(l.activeBySession, entry.view.ChatSessionID)
-	}
+	l.leaveLocked(entry)
 	l.touchLocked(entry, now)
 }
 
 func (l *turnWorkflowHUDLedger) resolveAttemptLocked(entry *turnWorkflowHUDEntry, now time.Time) {
-	if entry == nil || entry.view.LogicalTurn <= 0 || entry.attemptKey != "" {
+	if entry.view.LogicalTurn <= 0 {
 		return
 	}
 	key := turnWorkflowHUDAttemptKey(entry.view.ChatSessionID, entry.view.LogicalTurn)
-	if previousID := l.latestByTurn[key]; previousID != "" && previousID != entry.view.RequestID {
-		l.supersedeAttemptLocked(l.entries[previousID], "superseded_by_new_attempt", now)
+	if previous := l.entries[l.latestByTurn[key]]; previous != nil && previous.view.Status != "invalidated" {
+		l.supersedeAttemptLocked(previous, "superseded_by_new_attempt", now)
 	}
 	l.attemptByTurn[key]++
 	entry.attemptKey = key
@@ -1627,39 +1306,13 @@ func (l *turnWorkflowHUDLedger) resolveAttemptLocked(entry *turnWorkflowHUDEntry
 }
 
 func (l *turnWorkflowHUDLedger) supersedeAttemptLocked(entry *turnWorkflowHUDEntry, reasonCode string, now time.Time) {
-	if entry == nil || entry.view.Status == "invalidated" {
-		return
+	if stage := entry.view.CurrentStage; stage != nil { // A mere notice has none.
+		entry.endCurrent(stage.Key, "invalidated", reasonCode, now)
 	}
-	stageIndex := -1
-	if entry.view.CurrentStage != nil {
-		stageIndex = turnWorkflowHUDStageIndex(entry.view.Stages, entry.view.CurrentStage.Key)
-	}
-	if stageIndex >= 0 {
-		stage := &entry.view.Stages[stageIndex]
-		if stage.StartedAt == nil {
-			stage.StartedAt = timePtr(now)
-		}
-		stage.Status = "invalidated"
-		stage.ReasonCode = strings.TrimSpace(reasonCode)
-		stage.EndedAt = timePtr(now)
-		stage.DurationMS = turnWorkflowHUDDurationMS(stage.StartedAt, stage.EndedAt)
-		entry.view.CurrentStage = cloneTurnWorkflowHUDStage(stage)
-	}
-	entry.view.Status = "invalidated"
-	entry.view.Severity = turnWorkflowHUDSeverityWarning
+	entry.view.Status, entry.view.Severity, entry.view.EndedAt = "invalidated", turnWorkflowHUDSeverityWarning, timePtr(now)
 	entry.view.Error = nil
-	setTurnWorkflowHUDFactValue(&entry.view, turnWorkflowHUDFact{
-		Key: "backend_processing", Owner: "go_backend", Scope: "current_request",
-		Status: "invalidated", Disposition: "dropped", ReasonCode: strings.TrimSpace(reasonCode), Severity: turnWorkflowHUDSeverityWarning,
-	})
-	setTurnWorkflowHUDFactValue(&entry.view, turnWorkflowHUDFact{
-		Key: "finality", Owner: "go_backend", Scope: "current_request",
-		Status: "invalidated", Disposition: "dropped", ReasonCode: strings.TrimSpace(reasonCode), Severity: turnWorkflowHUDSeverityWarning,
-	})
-	entry.view.EndedAt = timePtr(now)
-	if l.activeBySession[entry.view.ChatSessionID] == entry.view.RequestID {
-		delete(l.activeBySession, entry.view.ChatSessionID)
-	}
+	entry.tellOutcome("invalidated", "dropped", reasonCode, "", turnWorkflowHUDSeverityWarning)
+	l.leaveLocked(entry)
 	l.touchLocked(entry, now)
 }
 
@@ -1667,44 +1320,29 @@ func turnWorkflowHUDAttemptKey(sessionID string, logicalTurn int) string {
 	return strings.TrimSpace(sessionID) + "\x00" + strconv.Itoa(logicalTurn)
 }
 
-func (l *turnWorkflowHUDLedger) ensureCapacityLocked(now time.Time) {
+// ensureCapacityLocked makes room for one more: the oldest that has ended
+// goes, or the oldest of all if none has.
+func (l *turnWorkflowHUDLedger) ensureCapacityLocked() {
 	for len(l.entries) >= l.maxEntries {
-		oldestID := ""
-		var oldestSequence uint64
+		oldestID, oldest := "", (*turnWorkflowHUDEntry)(nil)
 		for requestID, entry := range l.entries {
-			if !turnWorkflowHUDTerminal(entry.view.Status) {
+			if oldest == nil {
+				oldestID, oldest = requestID, entry
 				continue
 			}
-			if oldestID == "" || entry.sequence < oldestSequence {
-				oldestID = requestID
-				oldestSequence = entry.sequence
+			ended, oldestEnded := turnWorkflowHUDTerminal(entry.view.Status), turnWorkflowHUDTerminal(oldest.view.Status)
+			if (ended && !oldestEnded) || (ended == oldestEnded && entry.sequence < oldest.sequence) {
+				oldestID, oldest = requestID, entry
 			}
 		}
-		if oldestID == "" {
-			for requestID, entry := range l.entries {
-				if oldestID == "" || entry.sequence < oldestSequence {
-					oldestID = requestID
-					oldestSequence = entry.sequence
-				}
-			}
-		}
-		if oldestID == "" {
-			return
-		}
-		l.deleteEntryLocked(oldestID)
+		l.deleteEntryLocked(oldestID, oldest)
 	}
 }
 
-func (l *turnWorkflowHUDLedger) deleteEntryLocked(requestID string) {
-	entry := l.entries[requestID]
-	if entry == nil {
-		return
-	}
+func (l *turnWorkflowHUDLedger) deleteEntryLocked(requestID string, entry *turnWorkflowHUDEntry) {
 	close(entry.changed)
 	delete(l.entries, requestID)
-	if l.activeBySession[entry.view.ChatSessionID] == requestID {
-		delete(l.activeBySession, entry.view.ChatSessionID)
-	}
+	l.leaveLocked(entry)
 	if entry.attemptKey != "" && l.latestByTurn[entry.attemptKey] == requestID {
 		delete(l.latestByTurn, entry.attemptKey)
 		delete(l.attemptByTurn, entry.attemptKey)
@@ -1734,9 +1372,6 @@ func normalizeTurnWorkflowHUDSeverity(value string) string {
 }
 
 func syncTurnWorkflowHUDPresentation(view *turnWorkflowHUDViewModel) {
-	if view == nil {
-		return
-	}
 	view.Severity = normalizeTurnWorkflowHUDSeverity(view.Severity)
 	switch {
 	case view.Status == "recovering":
@@ -1751,17 +1386,13 @@ func syncTurnWorkflowHUDPresentation(view *turnWorkflowHUDViewModel) {
 }
 
 func syncTurnWorkflowHUDAlignment(view *turnWorkflowHUDViewModel) {
-	if view == nil {
-		return
-	}
 	view.LogicalTurn = view.BackendTurn
 	alignment := turnWorkflowHUDTurnAlignment{
 		HostTurn: view.HostTurn, BackendTurn: view.BackendTurn,
-		State: "unobserved", ReasonCode: "turn_alignment_observation_incomplete",
+		State: "unobserved", ReasonCode: "host_turn_unobserved",
 	}
 	switch {
 	case view.HostTurn <= 0:
-		alignment.ReasonCode = "host_turn_unobserved"
 	case view.BackendTurn <= 0:
 		alignment.ReasonCode = "backend_turn_unobserved"
 	case view.HostTurn == view.BackendTurn:
@@ -1778,22 +1409,10 @@ func syncTurnWorkflowHUDAlignment(view *turnWorkflowHUDViewModel) {
 }
 
 func setTurnWorkflowHUDFactValue(view *turnWorkflowHUDViewModel, fact turnWorkflowHUDFact) {
-	if view == nil {
-		return
-	}
 	fact.Key = strings.TrimSpace(fact.Key)
-	if fact.Key == "" {
-		return
-	}
-	if strings.TrimSpace(fact.Owner) == "" {
-		fact.Owner = "go_backend"
-	}
-	if strings.TrimSpace(fact.Scope) == "" {
-		fact.Scope = "current_request"
-	}
-	if strings.TrimSpace(fact.Status) == "" {
-		fact.Status = "unobserved"
-	}
+	fact.Owner = firstNonEmpty(fact.Owner, "go_backend")
+	fact.Scope = firstNonEmpty(fact.Scope, "current_request")
+	fact.Status = firstNonEmpty(fact.Status, "unobserved")
 	switch fact.Disposition {
 	case "", "eligible", "selected", "delivered", "deferred", "dropped":
 	default:
@@ -1801,9 +1420,7 @@ func setTurnWorkflowHUDFactValue(view *turnWorkflowHUDViewModel, fact turnWorkfl
 		fact.ReasonCode = firstNonEmpty(fact.ReasonCode, "invalid_disposition_normalized")
 	}
 	fact.Severity = normalizeTurnWorkflowHUDSeverity(fact.Severity)
-	if turnWorkflowHUDSeverityRank(fact.Severity) > turnWorkflowHUDSeverityRank(view.Severity) {
-		view.Severity = fact.Severity
-	}
+	view.Severity = higherTurnWorkflowHUDSeverity(view.Severity, fact.Severity)
 	for index := range view.Facts {
 		if view.Facts[index].Key == fact.Key {
 			view.Facts[index] = fact
@@ -1813,37 +1430,27 @@ func setTurnWorkflowHUDFactValue(view *turnWorkflowHUDViewModel, fact turnWorkfl
 	view.Facts = append(view.Facts, fact)
 }
 
-func turnWorkflowHUDSeverityRank(value string) int {
-	switch normalizeTurnWorkflowHUDSeverity(value) {
-	case turnWorkflowHUDSeverityError:
-		return 3
-	case turnWorkflowHUDSeverityWarning:
-		return 2
-	case turnWorkflowHUDSeverityNotice:
-		return 1
-	default:
-		return 0
-	}
+var turnWorkflowHUDSeverities = []string{
+	turnWorkflowHUDSeverityNormal, turnWorkflowHUDSeverityNotice, turnWorkflowHUDSeverityWarning, turnWorkflowHUDSeverityError,
 }
 
+func higherTurnWorkflowHUDSeverity(a, b string) string {
+	a, b = normalizeTurnWorkflowHUDSeverity(a), normalizeTurnWorkflowHUDSeverity(b)
+	return turnWorkflowHUDSeverities[max(slices.Index(turnWorkflowHUDSeverities, a), slices.Index(turnWorkflowHUDSeverities, b))]
+}
+
+// turnWorkflowHUDCompletionSeverity is that of the facts, and of a warning or
+// an error before; a notice before, such as awaiting the answer, is over.
 func turnWorkflowHUDCompletionSeverity(view turnWorkflowHUDViewModel, priorSeverity string) string {
 	severity := turnWorkflowHUDSeverityNormal
-	if strings.TrimSpace(view.NoticeCode) != "" {
+	if view.NoticeCode != "" {
 		severity = turnWorkflowHUDSeverityNotice
 	}
+	if priorSeverity != turnWorkflowHUDSeverityNotice {
+		severity = higherTurnWorkflowHUDSeverity(severity, priorSeverity)
+	}
 	for _, fact := range view.Facts {
-		if turnWorkflowHUDSeverityRank(fact.Severity) > turnWorkflowHUDSeverityRank(severity) {
-			severity = normalizeTurnWorkflowHUDSeverity(fact.Severity)
-		}
-	}
-	priorSeverity = normalizeTurnWorkflowHUDSeverity(priorSeverity)
-	if priorSeverity == turnWorkflowHUDSeverityWarning || priorSeverity == turnWorkflowHUDSeverityError {
-		if turnWorkflowHUDSeverityRank(priorSeverity) > turnWorkflowHUDSeverityRank(severity) {
-			severity = priorSeverity
-		}
-	}
-	if view.Error != nil {
-		severity = turnWorkflowHUDSeverityError
+		severity = higherTurnWorkflowHUDSeverity(severity, fact.Severity)
 	}
 	return severity
 }
@@ -1886,26 +1493,20 @@ func turnWorkflowHUDPersistenceFact(key, owner, status string, count int) turnWo
 }
 
 func turnWorkflowHUDStageIndex(stages []turnWorkflowHUDStage, key string) int {
-	for index, stage := range stages {
-		if stage.Key == key {
-			return index
-		}
-	}
-	return -1
+	key = strings.TrimSpace(key)
+	return slices.IndexFunc(stages, func(stage turnWorkflowHUDStage) bool { return stage.Key == key })
 }
 
 func (l *turnWorkflowHUDLedger) latestSnapshotForSession(sessionID string) (turnWorkflowHUDViewModel, bool) {
-	if l == nil || strings.TrimSpace(sessionID) == "" {
+	sessionID = strings.TrimSpace(sessionID)
+	if l == nil || sessionID == "" {
 		return turnWorkflowHUDViewModel{}, false
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	var latest *turnWorkflowHUDEntry
 	for _, entry := range l.entries {
-		if entry == nil || entry.view.ChatSessionID != strings.TrimSpace(sessionID) {
-			continue
-		}
-		if latest == nil || entry.view.UpdatedAt.After(latest.view.UpdatedAt) {
+		if entry.view.ChatSessionID == sessionID && (latest == nil || entry.sequence > latest.sequence) {
 			latest = entry
 		}
 	}
@@ -1922,11 +1523,13 @@ func (l *turnWorkflowHUDLedger) recordOperation(view turnWorkflowHUDViewModel) t
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	now := time.Now().UTC()
-	if existing := l.entries[view.RequestID]; existing != nil &&
-		existing.view.ChatSessionID == view.ChatSessionID &&
-		existing.view.NoticeCode == view.NoticeCode {
-		return cloneTurnWorkflowHUDView(existing.view)
+	if existing := l.entries[view.RequestID]; existing != nil {
+		if existing.view.ChatSessionID == view.ChatSessionID && existing.view.NoticeCode == view.NoticeCode {
+			return cloneTurnWorkflowHUDView(existing.view)
+		}
+		l.deleteEntryLocked(view.RequestID, existing)
 	}
+	l.ensureCapacityLocked()
 	view = cloneTurnWorkflowHUDView(view)
 	view.UpdatedAt = now
 	entry := &turnWorkflowHUDEntry{
@@ -1938,17 +1541,7 @@ func (l *turnWorkflowHUDLedger) recordOperation(view turnWorkflowHUDViewModel) t
 	close(l.entryAdded)
 	l.entryAdded = make(chan struct{})
 	l.advanceSequenceLocked(entry)
-	l.ensureCapacityLocked(now)
 	return cloneTurnWorkflowHUDView(view)
-}
-
-func turnWorkflowHUDCountIndex(counts []turnWorkflowHUDCount, key string) int {
-	for index, count := range counts {
-		if count.Key == key {
-			return index
-		}
-	}
-	return -1
 }
 
 func cloneTurnWorkflowHUDView(source turnWorkflowHUDViewModel) turnWorkflowHUDViewModel {
@@ -1963,7 +1556,7 @@ func cloneTurnWorkflowHUDView(source turnWorkflowHUDViewModel) turnWorkflowHUDVi
 	}
 	out.PreprocessingRequests = turnWorkflowHUDPreprocessingRequests(out.Preprocessing)
 	out.Stages = append([]turnWorkflowHUDStage(nil), source.Stages...)
-	out.Counts = cloneTurnWorkflowHUDCounts(source.Counts)
+	out.Counts = slices.Clone(source.Counts)
 	out.Facts = append([]turnWorkflowHUDFact(nil), source.Facts...)
 	for index := range out.Facts {
 		if source.Facts[index].Count != nil {
@@ -1977,8 +1570,8 @@ func cloneTurnWorkflowHUDView(source turnWorkflowHUDViewModel) turnWorkflowHUDVi
 	out.CurrentStage = cloneTurnWorkflowHUDStage(source.CurrentStage)
 	if source.Error != nil {
 		errorCopy := *source.Error
-		errorCopy.PreservedCounts = cloneTurnWorkflowHUDCounts(source.Error.PreservedCounts)
-		errorCopy.Details = cloneTurnWorkflowHUDDetails(source.Error.Details)
+		errorCopy.PreservedCounts = slices.Clone(source.Error.PreservedCounts)
+		errorCopy.Details = slices.Clone(source.Error.Details)
 		errorCopy.RecoveryActions = append(
 			[]turnWorkflowHUDRecoveryAction(nil),
 			source.Error.RecoveryActions...,
@@ -2014,9 +1607,7 @@ func turnWorkflowHUDPreprocessingRequests(roles []turnWorkflowHUDPreprocessingRo
 				out = append(out, turnWorkflowHUDPreprocessingRequest{turnWorkflowHUDPreprocessingCall: call, ID: id, TimerRole: role.Role})
 			}
 			states[id] = append(states[id], call.Status)
-			if call.DurationMS > out[index].DurationMS {
-				out[index].DurationMS = call.DurationMS
-			}
+			out[index].DurationMS = max(out[index].DurationMS, call.DurationMS)
 		}
 	}
 	for i := range out {
@@ -2082,11 +1673,8 @@ func cloneTurnWorkflowHUDPreprocessingSearch(source *turnWorkflowHUDPreprocessin
 	return &out
 }
 
-func cloneTurnWorkflowHUDMemorySelection(source *turnWorkflowHUDMemorySelection) *turnWorkflowHUDMemorySelection {
-	if source == nil {
-		return nil
-	}
-	out := *source
+func cloneTurnWorkflowHUDMemorySelection(source turnWorkflowHUDMemorySelection) *turnWorkflowHUDMemorySelection {
+	out := source
 	out.Items = append([]turnWorkflowHUDMemoryItem(nil), source.Items...)
 	out.Lanes = append([]turnWorkflowHUDMemoryLane(nil), source.Lanes...)
 	out.ExclusionReasons = map[string]int{}
@@ -2147,10 +1735,8 @@ func buildTurnWorkflowHUDMemorySelection(lineage, plan map[string]any) turnWorkf
 		reason := extractionFirstNonEmpty(
 			extractionStringFromAny(item["reason_code"]),
 			extractionStringFromAny(item["delivery_status"]),
+			map[bool]string{true: "selected_within_final_delivery_plan", false: "not_selected"}[delivered],
 		)
-		if reason == "" {
-			reason = map[bool]string{true: "selected_within_final_delivery_plan", false: "not_selected"}[delivered]
-		}
 		if !delivered {
 			out.ExclusionReasons[reason]++
 		}
@@ -2176,10 +1762,7 @@ func buildTurnWorkflowHUDMemorySelection(lineage, plan map[string]any) turnWorkf
 	for _, key := range []string{"pre_render_protected_duplicates", "protected_relevance_dropped"} {
 		for _, raw := range prepareTurnMemoryLineageSlice(lineage[key]) {
 			item := mapFromAny(raw)
-			reason := extractionFirstNonEmpty(extractionStringFromAny(item["reason_code"]), extractionStringFromAny(item["reason"]))
-			if reason == "" {
-				reason = "not_selected"
-			}
+			reason := extractionFirstNonEmpty(extractionStringFromAny(item["reason_code"]), extractionStringFromAny(item["reason"]), "not_selected")
 			out.ExclusionReasons[reason]++
 		}
 	}
@@ -2230,14 +1813,6 @@ func buildTurnWorkflowHUDNarrativeGuidanceFact(status, reasonCode string) turnWo
 	return fact
 }
 
-func cloneTurnWorkflowHUDCounts(source []turnWorkflowHUDCount) []turnWorkflowHUDCount {
-	return append([]turnWorkflowHUDCount(nil), source...)
-}
-
-func cloneTurnWorkflowHUDDetails(source []turnWorkflowHUDDetail) []turnWorkflowHUDDetail {
-	return append([]turnWorkflowHUDDetail(nil), source...)
-}
-
 func turnWorkflowHUDDetailsText(details []turnWorkflowHUDDetail) string {
 	parts := make([]string, 0, len(details))
 	for _, detail := range details {
@@ -2246,10 +1821,7 @@ func turnWorkflowHUDDetailsText(details []turnWorkflowHUDDetail) string {
 		if value == "" {
 			continue
 		}
-		if key == "" {
-			key = "detail"
-		}
-		parts = append(parts, key+"="+value)
+		parts = append(parts, cmp.Or(key, "detail")+"="+value)
 	}
 	return strings.Join(parts, " / ")
 }
@@ -2265,13 +1837,6 @@ func cloneTurnWorkflowHUDStage(source *turnWorkflowHUDStage) *turnWorkflowHUDSta
 func timePtr(value time.Time) *time.Time {
 	out := value
 	return &out
-}
-
-func turnWorkflowHUDDurationMS(startedAt, endedAt *time.Time) int64 {
-	if startedAt == nil || endedAt == nil || endedAt.Before(*startedAt) {
-		return 0
-	}
-	return endedAt.Sub(*startedAt).Milliseconds()
 }
 
 func turnWorkflowHUDRecoveryActionByID(
@@ -2298,17 +1863,6 @@ func (s *Server) handleTurnWorkflowHUDStatus(w http.ResponseWriter, r *http.Requ
 	}
 	afterRevision, _ := strconv.ParseInt(strings.TrimSpace(r.URL.Query().Get("after_revision")), 10, 64)
 	waitMS, _ := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("wait_ms")))
-	if waitMS < 0 {
-		waitMS = 0
-	}
-	if s.TurnWorkflows == nil {
-		writeJSON(w, http.StatusOK, map[string]any{
-			"contract_version": turnWorkflowHUDContractVersion,
-			"status":           "unknown",
-			"request_id":       requestID,
-		})
-		return
-	}
 	view, ok := s.TurnWorkflows.waitSnapshot(r.Context(), requestID, afterRevision, time.Duration(waitMS)*time.Millisecond)
 	if !ok {
 		writeJSON(w, http.StatusOK, map[string]any{
@@ -2338,9 +1892,6 @@ func (s *Server) handleTurnWorkflowHUDEvents(w http.ResponseWriter, r *http.Requ
 	}
 	afterRevision, _ := strconv.ParseInt(strings.TrimSpace(r.URL.Query().Get("after_revision")), 10, 64)
 	waitMS, _ := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("wait_ms")))
-	if waitMS < 0 {
-		waitMS = 0
-	}
 	ctx := r.Context()
 	if waitMS > 0 {
 		var cancel context.CancelFunc
@@ -2353,15 +1904,13 @@ func (s *Server) handleTurnWorkflowHUDEvents(w http.ResponseWriter, r *http.Requ
 	lines, flushLines, closeLines := lineStream(w, r, flusher)
 	defer closeLines()
 	encoder := json.NewEncoder(lines)
-	_, err := s.TurnWorkflows.streamSnapshots(ctx, requestID, afterRevision, func(view turnWorkflowHUDViewModel) error {
+	// If it ends early, nobody is there any more to be told.
+	_, _ = s.TurnWorkflows.streamSnapshots(ctx, requestID, afterRevision, func(view turnWorkflowHUDViewModel) error {
 		if err := encoder.Encode(view); err != nil {
 			return err
 		}
 		return flushLines()
 	})
-	if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
-		return
-	}
 }
 
 func (s *Server) handleTurnWorkflowHUDNotice(w http.ResponseWriter, r *http.Request) {
@@ -2408,9 +1957,7 @@ func (s *Server) handleTurnWorkflowHUDNotice(w http.ResponseWriter, r *http.Requ
 	})
 	syncTurnWorkflowHUDAlignment(&view)
 	syncTurnWorkflowHUDPresentation(&view)
-	if s.TurnWorkflows != nil {
-		view = s.TurnWorkflows.recordOperation(view)
-	}
+	view = s.TurnWorkflows.recordOperation(view)
 	writeJSON(w, http.StatusOK, view)
 }
 
@@ -2595,7 +2142,7 @@ func (s *Server) completeTurnWorkflowHUDDuplicate(
 	noticeMessageKey string,
 ) any {
 	requestID = strings.TrimSpace(requestID)
-	if s == nil || s.TurnWorkflows == nil || requestID == "" {
+	if requestID == "" {
 		return nil
 	}
 	if _, ok := s.TurnWorkflows.snapshot(requestID); !ok {
@@ -2751,10 +2298,7 @@ func (s *Server) turnWorkflowHUDOperationNotice(
 		messageKey,
 		noticeCode,
 	)
-	if s != nil && s.TurnWorkflows != nil {
-		view = s.TurnWorkflows.recordOperation(view)
-	}
-	return view
+	return s.TurnWorkflows.recordOperation(view)
 }
 
 func turnWorkflowHUDNoticeKind(code string) string {

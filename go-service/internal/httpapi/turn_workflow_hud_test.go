@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -907,7 +908,7 @@ func TestTurnWorkflowHUDQueuedRecoveryBecomesVisibleCompletion(t *testing.T) {
 		"turn_summary": 1, "direct_evidence": 18, "knowledge_graph": 9,
 		"narrative_state": 3, "vector_index": 4,
 	} {
-		index := turnWorkflowHUDCountIndex(completed.Counts, key)
+		index := slices.IndexFunc(completed.Counts, func(count turnWorkflowHUDCount) bool { return count.Key == key })
 		if index < 0 || completed.Counts[index].Value != want {
 			t.Fatalf("completed count %s=%v want=%d", key, completed.Counts, want)
 		}
