@@ -108,9 +108,7 @@ func proxyOpenAILikeHeaders(provider, apiKey string) map[string]string {
 		headers["X-Title"] = "Archive Center"
 	case "copilot":
 		headers["Editor-Version"] = "vscode/" + copilotCodeVersion
-		headers["Editor-version"] = "vscode/" + copilotCodeVersion
 		headers["Editor-Plugin-Version"] = "copilot-chat/" + copilotChatVersion
-		headers["Editor-plugin-version"] = "copilot-chat/" + copilotChatVersion
 		headers["Copilot-Integration-Id"] = "vscode-chat"
 		headers["User-Agent"] = "GitHubCopilotChat/" + copilotChatVersion
 		headers["X-Github-Api-Version"] = "2025-10-01"
@@ -283,8 +281,8 @@ func (call *proxyOpenAILikeCall) setDeepSeekReasoning() {
 	call.body["reasoning_effort"] = effort
 }
 
-// send asks the provider, once more without the advanced settings if it says
-// that it does not know one of them.
+// send asks the provider, once more with the older setting for the length of
+// the answer if it does not know the newer one.
 func (call *proxyOpenAILikeCall) send(retryBudget *llmRetryBudget) (map[string]any, int, error) {
 	ask := proxyDoJSON
 	if call.flex {
@@ -294,10 +292,11 @@ func (call *proxyOpenAILikeCall) send(retryBudget *llmRetryBudget) (map[string]a
 	if err != nil {
 		return nil, http.StatusBadGateway, err
 	}
+	_, newerLimit := call.body["max_completion_tokens"]
 	if status == http.StatusBadRequest &&
 		!call.flex &&
 		!call.asksForReasoning() &&
-		proxyHasAdvancedParams(call.body) &&
+		newerLimit &&
 		proxyUnsupportedParameter(raw, data) &&
 		!proxyServiceTierError(raw, data) &&
 		retryBudget.take() {

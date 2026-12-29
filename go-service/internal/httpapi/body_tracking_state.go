@@ -597,7 +597,7 @@ func (s *Server) planBodyTrackingState(ctx context.Context, sid string, request 
 	}
 	operation := strings.TrimSpace(request.OperationID)
 	if operation == "" {
-		operation = stableKey("body-author", sid+character.EntityID+now.Format(time.RFC3339Nano))
+		operation = operationKey("body-author", sid, character.EntityID, now.Format(time.RFC3339Nano))
 	}
 	unit := "body-author:" + operation
 	observation["character_id"], observation["origin_entity_id"] = character.EntityID, extractionFirstNonEmpty(character.OriginEntityID, character.EntityID)

@@ -200,4 +200,11 @@ func TestEmbeddingTestReportsTheProvidersReason(t *testing.T) {
 	if got := post(`{"provider":"custom"}`); got["code"] != "embedding_config_incomplete" || *calls != 0 {
 		t.Fatalf("incomplete settings = %+v after %d calls", got, *calls)
 	}
+	answerEmbeddingsForTest(t, http.StatusOK, `{"data":[{"embedding":["a"]}]}`)
+	if got := post(settings); got["status"] != "error" || got["code"] != "embedding_call_failed" || got["error"] == "" {
+		t.Fatalf("an embedding without numbers = %+v", got)
+	}
+	if got := post(`{`); !strings.Contains(jsonText(t, got), "unexpected EOF") {
+		t.Fatalf("broken request = %+v", got)
+	}
 }

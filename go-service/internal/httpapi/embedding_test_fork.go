@@ -14,10 +14,7 @@ func newEmbeddingStatusError(resp *http.Response, raw []byte, apiKey string) *em
 	message := "embedding upstream returned " + resp.Status
 	var data map[string]any
 	if json.Unmarshal(raw, &data) == nil && len(data) > 0 {
-		text := stringFromMap(mapFromAny(data["error"]), "message")
-		if text == "" {
-			text = proxyErrorDetail(resp.StatusCode, data, "")
-		}
+		text := proxyErrorDetail(resp.StatusCode, data, "")
 		if detail := []rune(strings.TrimSpace(scrubProxySecret(text, normalizeConfigSecret(apiKey)))); len(detail) > 0 && string(detail) != http.StatusText(resp.StatusCode) {
 			message += ": " + string(detail[:min(len(detail), 300)])
 		}

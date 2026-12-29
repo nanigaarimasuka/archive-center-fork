@@ -16,10 +16,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"math"
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -183,7 +185,7 @@ func callProxyProviderOnce(ctx context.Context, req dto.ProxyPluginMainRequest, 
 
 func proxyEndpointUsesResponses(endpoint string) bool {
 	parsed, err := url.Parse(strings.TrimSpace(endpoint))
-	if err != nil || parsed == nil {
+	if err != nil {
 		return false
 	}
 	path := strings.ToLower(strings.TrimRight(strings.TrimSpace(parsed.Path), "/"))
@@ -192,32 +194,12 @@ func proxyEndpointUsesResponses(endpoint string) bool {
 
 func proxyCallOpenAIResponses(ctx context.Context, req dto.ProxyPluginMainRequest, endpoint, apiKey, model, provider string, policy proxyRequestPolicy) (map[string]any, int, error) {
 	parsed, err := url.Parse(strings.TrimSpace(endpoint))
-	if err != nil || parsed == nil {
+	if err != nil {
 		return nil, http.StatusBadRequest, &proxyLocalRequestError{Stage: "configuration", Cause: fmt.Errorf("invalid Responses endpoint")}
 	}
 	parsed.Path = strings.TrimRight(parsed.Path, "/")
 	target := parsed.String()
-	headers := map[string]string{
-		"Content-Type": "application/json",
-		"Accept":       "application/json",
-	}
-	if apiKey != "" && provider != "copilot" {
-		headers["Authorization"] = "Bearer " + apiKey
-	}
-	if provider == "openrouter" {
-		headers["HTTP-Referer"] = "https://risuai.xyz"
-		headers["X-Title"] = "Archive Center"
-	} else if provider == "copilot" {
-		headers["Editor-Version"] = "vscode/" + copilotCodeVersion
-		headers["Editor-version"] = "vscode/" + copilotCodeVersion
-		headers["Editor-Plugin-Version"] = "copilot-chat/" + copilotChatVersion
-		headers["Editor-plugin-version"] = "copilot-chat/" + copilotChatVersion
-		headers["Copilot-Integration-Id"] = "vscode-chat"
-		headers["User-Agent"] = "GitHubCopilotChat/" + copilotChatVersion
-		headers["X-Github-Api-Version"] = "2025-10-01"
-		headers["X-Initiator"] = "user"
-	}
-
+	headers := proxyOpenAILikeHeaders(provider, apiKey)
 	requestedTokens := maxInt64(1, int64Value(req.MaxTokens, 1024))
 	configuredMax := maxInt64(0, int64Value(req.MaxCompletionTokens, 0))
 	body := map[string]any{
@@ -413,11 +395,21 @@ func proxyReasoningTransport(provider, endpoint string) (string, error) {
 	return provider, nil
 }
 
-func proxyCallClaude(ctx context.Context, req dto.ProxyPluginMainRequest, endpoint, apiKey, model string, policy proxyRequestPolicy) (map[string]any, int, error) {
-	target := strings.TrimRight(endpoint, "/")
-	if !strings.Contains(target, "/v1/") {
-		target += "/v1/messages"
+// proxyClaudeEndpoint is where messages are sent: the endpoint may be only the
+// host, end with the version, or name the whole path.
+func proxyClaudeEndpoint(endpoint string) string {
+	target := strings.TrimRight(strings.TrimSpace(endpoint), "/")
+	switch {
+	case strings.Contains(target, "/v1/"):
+		return target
+	case strings.HasSuffix(target, "/v1"):
+		return target + "/messages"
 	}
+	return target + "/v1/messages"
+}
+
+func proxyCallClaude(ctx context.Context, req dto.ProxyPluginMainRequest, endpoint, apiKey, model string, policy proxyRequestPolicy) (map[string]any, int, error) {
+	target := proxyClaudeEndpoint(endpoint)
 	system, user := proxySplitSystemUser(req.Messages)
 	requestedTokens := maxInt64(1, int64Value(req.MaxTokens, 1024))
 	body := map[string]any{
@@ -591,30 +583,14 @@ func proxyApplyJSONResponsePolicy(body map[string]any, trace map[string]any, pol
 	if !policy.JSONResponse {
 		return nil
 	}
-	if trace == nil {
-		trace = map[string]any{}
-	}
 	trace["json_response_requested"] = true
 	if purpose := strings.TrimSpace(policy.Purpose); purpose != "" {
 		trace["json_response_purpose"] = purpose
 	}
-	rawGenerationConfig, exists := body["generationConfig"]
-	if !exists {
-		rawGenerationConfig = map[string]any{}
-		body["generationConfig"] = rawGenerationConfig
-	}
-	generationConfig, ok := rawGenerationConfig.(map[string]any)
+	generationConfig, ok := body["generationConfig"].(map[string]any)
 	if !ok {
-		trace["json_response_applied"] = false
-		trace["json_response_source"] = "extra_body_json"
-		trace["json_response_conflict"] = true
-		trace["json_response_conflict_reason"] = "generationConfig must be a JSON object"
-		trace["json_response_existing_type"] = fmt.Sprintf("%T", rawGenerationConfig)
-		return fmt.Errorf("json_response_generation_config_conflict: generationConfig must be a JSON object")
-	}
-	if generationConfig == nil {
-		generationConfig = map[string]any{}
-		body["generationConfig"] = generationConfig
+		trace["json_response_existing_type"] = fmt.Sprintf("%T", body["generationConfig"])
+		return proxyJSONResponseConflict(trace, "json_response_generation_config_conflict", "generationConfig must be a JSON object")
 	}
 	const requiredMIME = "application/json"
 	existing, mimeExists := generationConfig["responseMimeType"]
@@ -628,16 +604,11 @@ func proxyApplyJSONResponsePolicy(body map[string]any, trace map[string]any, pol
 		trace["json_response_source"] = "extra_body_json"
 		trace["json_response_mime_type"] = existingText
 	} else {
-		existingText, stringValue := existing.(string)
-		trace["json_response_applied"] = false
-		trace["json_response_source"] = "extra_body_json"
-		trace["json_response_conflict"] = true
-		trace["json_response_conflict_reason"] = "generationConfig.responseMimeType must be application/json"
 		trace["json_response_existing_type"] = fmt.Sprintf("%T", existing)
 		if stringValue {
 			trace["json_response_existing_value"] = strings.TrimSpace(existingText)
 		}
-		return fmt.Errorf("json_response_mime_conflict: generationConfig.responseMimeType must be application/json")
+		return proxyJSONResponseConflict(trace, "json_response_mime_conflict", "generationConfig.responseMimeType must be application/json")
 	}
 	if !proxyJSONResponsePurposeIsPublisher(policy) {
 		return nil
@@ -647,11 +618,8 @@ func proxyApplyJSONResponsePolicy(body map[string]any, trace map[string]any, pol
 		trace["json_response_schema_source"] = "backend_policy"
 	} else {
 		if !proxyPublisherSchemaMatches(generationConfig["responseJsonSchema"]) {
-			trace["json_response_applied"] = false
 			trace["json_response_schema_source"] = "extra_body_json"
-			trace["json_response_conflict"] = true
-			trace["json_response_conflict_reason"] = "generationConfig.responseJsonSchema must match publisher_output.v3"
-			return fmt.Errorf("json_response_schema_conflict: generationConfig.responseJsonSchema must match publisher_output.v3")
+			return proxyJSONResponseConflict(trace, "json_response_schema_conflict", "generationConfig.responseJsonSchema must match publisher_output.v3")
 		}
 		trace["json_response_schema_source"] = "extra_body_json"
 	}
@@ -662,9 +630,6 @@ func proxyApplyJSONResponsePolicy(body map[string]any, trace map[string]any, pol
 func proxyApplyOpenAIJSONResponsePolicy(body map[string]any, trace map[string]any, provider string, policy proxyRequestPolicy) error {
 	if !policy.JSONResponse {
 		return nil
-	}
-	if trace == nil {
-		trace = map[string]any{}
 	}
 	trace["json_response_requested"] = true
 	if purpose := strings.TrimSpace(policy.Purpose); purpose != "" {
@@ -723,37 +688,25 @@ func proxyApplyOpenAIJSONResponsePolicy(body map[string]any, trace map[string]an
 
 	format, ok := existing.(map[string]any)
 	if !ok {
-		trace["json_response_applied"] = false
-		trace["json_response_source"] = "extra_body_json"
-		trace["json_response_conflict"] = true
-		trace["json_response_conflict_reason"] = "response_format must be a JSON object"
 		trace["json_response_existing_type"] = fmt.Sprintf("%T", existing)
-		return fmt.Errorf("json_response_format_conflict: response_format must be a JSON object")
+		return proxyJSONResponseConflict(trace, "json_response_format_conflict", "response_format must be a JSON object")
 	}
 	formatType, isString := format["type"].(string)
 	formatType = strings.ToLower(strings.TrimSpace(formatType))
 	vercelLegacyJSON := strings.EqualFold(strings.TrimSpace(provider), "vercel") && formatType == "json"
 	if isString && (formatType == requiredType || formatType == "json_schema" || vercelLegacyJSON) {
 		if providerUsesStrictPublisherSchema && formatType == requiredType {
-			trace["json_response_applied"] = false
-			trace["json_response_source"] = "extra_body_json"
-			trace["json_response_conflict"] = true
-			trace["json_response_conflict_reason"] = "publisher response_format.type=json_object would replace the required publisher_output.v3 schema"
-			return fmt.Errorf("json_response_schema_conflict: publisher response_format.type=json_object would replace the required publisher_output.v3 schema")
+			return proxyJSONResponseConflict(trace, "json_response_schema_conflict", "publisher response_format.type=json_object would replace the required publisher_output.v3 schema")
 		}
 		if proxyJSONResponsePurposeIsPublisher(policy) && formatType == "json_schema" {
 			jsonSchema := mapFromAny(format["json_schema"])
 			if len(jsonSchema) == 0 || !proxyPublisherSchemaMatches(jsonSchema["schema"]) {
-				trace["json_response_applied"] = false
-				trace["json_response_source"] = "extra_body_json"
-				trace["json_response_conflict"] = true
-				trace["json_response_conflict_reason"] = "response_format.json_schema.schema must match publisher_output.v3"
-				return fmt.Errorf("json_response_schema_conflict: response_format.json_schema.schema must match publisher_output.v3")
+				return proxyJSONResponseConflict(trace, "json_response_schema_conflict", "response_format.json_schema.schema must match publisher_output.v3")
 			}
 			trace["json_response_schema_contract"] = publisherWireContractVersion
 			trace["json_response_schema_source"] = "extra_body_json"
 		}
-		if proxyJSONResponsePurposeIsPublisher(policy) && formatType == requiredType && !providerUsesStrictPublisherSchema {
+		if proxyJSONResponsePurposeIsPublisher(policy) && formatType == requiredType {
 			trace["json_response_schema_contract"] = publisherWireContractVersion + "_prompt_validated"
 			trace["json_response_schema_source"] = "system_prompt"
 		}
@@ -762,21 +715,15 @@ func proxyApplyOpenAIJSONResponsePolicy(body map[string]any, trace map[string]an
 		trace["json_response_format"] = formatType
 		return nil
 	}
-	trace["json_response_applied"] = false
-	trace["json_response_source"] = "extra_body_json"
-	trace["json_response_conflict"] = true
-	trace["json_response_conflict_reason"] = "response_format.type must be json_object or json_schema"
-	if strings.EqualFold(strings.TrimSpace(provider), "vercel") {
-		trace["json_response_conflict_reason"] = "response_format.type must be json_object, json_schema, or json"
-	}
 	trace["json_response_existing_type"] = fmt.Sprintf("%T", format["type"])
 	if isString {
 		trace["json_response_existing_value"] = formatType
 	}
+	reason := "response_format.type must be json_object or json_schema"
 	if strings.EqualFold(strings.TrimSpace(provider), "vercel") {
-		return fmt.Errorf("json_response_format_conflict: response_format.type must be json_object, json_schema, or json")
+		reason = "response_format.type must be json_object, json_schema, or json"
 	}
-	return fmt.Errorf("json_response_format_conflict: response_format.type must be json_object or json_schema")
+	return proxyJSONResponseConflict(trace, "json_response_format_conflict", reason)
 }
 
 func proxyProviderSupportsAutomaticOpenAIJSONResponse(provider string) bool {
@@ -801,38 +748,16 @@ func proxyApplyClaudeJSONResponsePolicy(body map[string]any, trace map[string]an
 	if !policy.JSONResponse {
 		return nil
 	}
-	if trace == nil {
-		trace = map[string]any{}
-	}
 	trace["json_response_requested"] = true
 	if purpose := strings.TrimSpace(policy.Purpose); purpose != "" {
 		trace["json_response_purpose"] = purpose
 	}
-	existing, exists := body["output_config"]
-	if !exists {
-		_, schema := proxyJSONResponseSchema(policy)
-		body["output_config"] = map[string]any{
-			"format": map[string]any{
-				"type":   "json_schema",
-				"schema": schema,
-			},
-		}
-		trace["json_response_applied"] = true
-		trace["json_response_source"] = "backend_policy"
-		trace["json_response_format"] = "json_schema"
-		if proxyJSONResponsePurposeIsPublisher(policy) {
-			trace["json_response_schema_contract"] = publisherWireContractVersion
-			trace["json_response_schema_source"] = "backend_policy"
-		}
-		return nil
+	if _, exists := body["output_config"]; !exists {
+		body["output_config"] = map[string]any{}
 	}
-	outputConfig, ok := existing.(map[string]any)
+	outputConfig, ok := body["output_config"].(map[string]any)
 	if !ok {
-		trace["json_response_applied"] = false
-		trace["json_response_source"] = "extra_body_json"
-		trace["json_response_conflict"] = true
-		trace["json_response_conflict_reason"] = "output_config must be a JSON object"
-		return fmt.Errorf("json_response_format_conflict: output_config must be a JSON object")
+		return proxyJSONResponseConflict(trace, "json_response_format_conflict", "output_config must be a JSON object")
 	}
 	existingFormat, formatExists := outputConfig["format"]
 	if !formatExists {
@@ -849,28 +774,16 @@ func proxyApplyClaudeJSONResponsePolicy(body map[string]any, trace map[string]an
 	}
 	format, ok := existingFormat.(map[string]any)
 	if !ok {
-		trace["json_response_applied"] = false
-		trace["json_response_source"] = "extra_body_json"
-		trace["json_response_conflict"] = true
-		trace["json_response_conflict_reason"] = "output_config.format must be a JSON object"
-		return fmt.Errorf("json_response_format_conflict: output_config.format must be a JSON object")
+		return proxyJSONResponseConflict(trace, "json_response_format_conflict", "output_config.format must be a JSON object")
 	}
 	formatType := strings.ToLower(strings.TrimSpace(extractionStringFromAny(format["type"])))
 	schema, schemaOK := format["schema"].(map[string]any)
 	if formatType != "json_schema" || !schemaOK {
-		trace["json_response_applied"] = false
-		trace["json_response_source"] = "extra_body_json"
-		trace["json_response_conflict"] = true
-		trace["json_response_conflict_reason"] = "output_config.format requires type json_schema and object schema"
-		return fmt.Errorf("json_response_format_conflict: output_config.format requires type json_schema and object schema")
+		return proxyJSONResponseConflict(trace, "json_response_format_conflict", "output_config.format requires type json_schema and object schema")
 	}
 	if proxyJSONResponsePurposeIsPublisher(policy) && !proxyPublisherSchemaMatches(schema) {
-		trace["json_response_applied"] = false
-		trace["json_response_source"] = "extra_body_json"
 		trace["json_response_schema_source"] = "extra_body_json"
-		trace["json_response_conflict"] = true
-		trace["json_response_conflict_reason"] = "output_config.format.schema must match publisher_output.v3"
-		return fmt.Errorf("json_response_schema_conflict: output_config.format.schema must match publisher_output.v3")
+		return proxyJSONResponseConflict(trace, "json_response_schema_conflict", "output_config.format.schema must match publisher_output.v3")
 	}
 	trace["json_response_applied"] = true
 	trace["json_response_source"] = "extra_body_json"
@@ -880,6 +793,16 @@ func proxyApplyClaudeJSONResponsePolicy(body map[string]any, trace map[string]an
 		trace["json_response_schema_source"] = "extra_body_json"
 	}
 	return nil
+}
+
+// proxyJSONResponseConflict refuses a request whose extra_body_json asks for
+// something else than the JSON answer we need, and notes why.
+func proxyJSONResponseConflict(trace map[string]any, code, reason string) error {
+	trace["json_response_applied"] = false
+	trace["json_response_source"] = "extra_body_json"
+	trace["json_response_conflict"] = true
+	trace["json_response_conflict_reason"] = reason
+	return errors.New(code + ": " + reason)
 }
 
 func proxyJSONResponsePurposeIsPublisher(policy proxyRequestPolicy) bool {
@@ -937,9 +860,7 @@ func proxyPublisherTopLevelJSONSchema() map[string]any {
 }
 
 func proxyPublisherSchemaMatches(candidate any) bool {
-	actual, actualErr := json.Marshal(candidate)
-	expected, expectedErr := json.Marshal(proxyPublisherTopLevelJSONSchema())
-	return actualErr == nil && expectedErr == nil && bytes.Equal(actual, expected)
+	return bytes.Equal(mustJSON(candidate), mustJSON(proxyPublisherTopLevelJSONSchema()))
 }
 
 func proxyCriticTopLevelJSONSchema() map[string]any {
@@ -961,10 +882,7 @@ func proxyGetCopilotToken(ctx context.Context, apiKey string) (string, int, erro
 	if source == "" {
 		return "", http.StatusBadRequest, fmt.Errorf("Copilot token is required")
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, copilotTokenURL, nil)
-	if err != nil {
-		return "", http.StatusBadGateway, err
-	}
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, copilotTokenURL, nil) // a constant address is never refused
 	req.Header.Set("Accept", "application/json")
 	req.Header.Set("Authorization", "Bearer "+source)
 	req.Header.Set("Origin", "vscode-file://vscode-app")
@@ -1067,71 +985,57 @@ func proxyGetVertexAccessToken(ctx context.Context, serviceAccountJSON string) (
 	return token, http.StatusOK, nil
 }
 
-func proxyDoJSON(ctx context.Context, target string, headers map[string]string, body map[string]any) (int, map[string]any, string, error) {
+func proxyPost(ctx context.Context, target string, headers map[string]string, body map[string]any) (*http.Response, error) {
 	payload, err := json.Marshal(body)
 	if err != nil {
-		return http.StatusBadRequest, nil, "", err
+		return nil, err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(payload))
 	if err != nil {
-		return http.StatusBadRequest, nil, "", err
+		return nil, err
 	}
 	for key, value := range headers {
 		if strings.TrimSpace(value) != "" {
 			req.Header.Set(key, value)
 		}
 	}
-	resp, err := proxyHTTPClient.Do(req)
+	return proxyHTTPClient.Do(req)
+}
+
+// proxyReadAnswer is the whole answer. data is nil if it is no JSON object,
+// except after a failure, which always has its metadata.
+func proxyReadAnswer(resp *http.Response) (int, map[string]any, string, error) {
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 	if err != nil {
 		return http.StatusBadGateway, nil, "", err
 	}
-	defer resp.Body.Close()
-	rawBytes, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-	if err != nil {
-		return http.StatusBadGateway, nil, "", err
-	}
-	raw := string(rawBytes)
 	var data map[string]any
-	if err := json.Unmarshal(rawBytes, &data); err != nil {
+	if json.Unmarshal(raw, &data) != nil {
 		data = nil
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		data = proxyAttachHTTPFailureMetadata(data, resp.StatusCode, resp.Header, time.Now().UTC())
 	}
-	return resp.StatusCode, data, raw, nil
+	return resp.StatusCode, data, string(raw), nil
+}
+
+func proxyDoJSON(ctx context.Context, target string, headers map[string]string, body map[string]any) (int, map[string]any, string, error) {
+	resp, err := proxyPost(ctx, target, headers, body)
+	if err != nil {
+		return http.StatusBadGateway, nil, "", err
+	}
+	defer resp.Body.Close()
+	return proxyReadAnswer(resp)
 }
 
 func proxyDoNeuralWattFlex(ctx context.Context, target string, headers map[string]string, body map[string]any) (int, map[string]any, string, error) {
-	payload, err := json.Marshal(body)
-	if err != nil {
-		return http.StatusBadRequest, nil, "", err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(payload))
-	if err != nil {
-		return http.StatusBadRequest, nil, "", err
-	}
-	for key, value := range headers {
-		if strings.TrimSpace(value) != "" {
-			req.Header.Set(key, value)
-		}
-	}
-	resp, err := proxyHTTPClient.Do(req)
+	resp, err := proxyPost(ctx, target, headers, body)
 	if err != nil {
 		return http.StatusBadGateway, nil, "", err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		rawBytes, readErr := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-		if readErr != nil {
-			return http.StatusBadGateway, nil, "", readErr
-		}
-		raw := string(rawBytes)
-		var data map[string]any
-		if json.Unmarshal(rawBytes, &data) != nil {
-			data = nil
-		}
-		data = proxyAttachHTTPFailureMetadata(data, resp.StatusCode, resp.Header, time.Now().UTC())
-		return resp.StatusCode, data, raw, nil
+		return proxyReadAnswer(resp)
 	}
 
 	var id, object, model, serviceTier, finishReason string
@@ -1155,6 +1059,9 @@ func proxyDoNeuralWattFlex(ctx context.Context, target string, headers map[strin
 		var chunk map[string]any
 		if err := json.Unmarshal([]byte(rawEvent), &chunk); err != nil {
 			return fmt.Errorf("NeuralWatt Flex stream returned invalid JSON chunk: %w", err)
+		}
+		if failure := chunk["error"]; failure != nil {
+			return fmt.Errorf("NeuralWatt Flex stream failed: %s", proxyErrorDetail(http.StatusBadGateway, chunk, rawEvent))
 		}
 		seenChunk = true
 		if value := strings.TrimSpace(extractionStringFromAny(chunk["id"])); value != "" {
@@ -1334,7 +1241,7 @@ func proxyApplyRequestOverrides(headers map[string]string, body map[string]any, 
 	}
 
 	mode := proxyNormalizeVertexFlexMode(stringPtrValue(req.VertexFlexMode, ""))
-	if mode != "" && mode != "off" {
+	if mode != "off" {
 		trace["vertex_flex_mode"] = mode
 		if !vertex {
 			trace["vertex_flex_applied"] = false
@@ -1347,8 +1254,8 @@ func proxyApplyRequestOverrides(headers map[string]string, body map[string]any, 
 			trace["vertex_flex_applied"] = true
 		}
 	}
-	if len(trace) > 0 && strings.TrimSpace(provider) != "" {
-		trace["provider"] = strings.TrimSpace(provider)
+	if len(trace) > 0 {
+		trace["provider"] = provider
 	}
 	return trace, nil
 }
@@ -1383,9 +1290,13 @@ func proxyApplyExtraHeaders(headers map[string]string, extra map[string]any) ([]
 		if !ok || strings.TrimSpace(text) == "" {
 			continue
 		}
+		// Names that differ only in case are one header: ours gives way.
+		maps.DeleteFunc(headers, func(key, _ string) bool { return strings.EqualFold(key, name) })
 		headers[name] = text
 		applied = append(applied, name)
 	}
+	slices.Sort(applied)
+	slices.Sort(blocked)
 	return applied, blocked
 }
 
@@ -1403,7 +1314,7 @@ func proxyHeaderValue(value any) (string, bool) {
 }
 
 func proxyProtectedHeader(name string) bool {
-	switch strings.ToLower(strings.TrimSpace(name)) {
+	switch strings.ToLower(name) {
 	case "authorization", "content-type", "accept", "x-goog-api-key", "x-api-key", "anthropic-version", "host", "content-length":
 		return true
 	default:
@@ -1438,11 +1349,13 @@ func proxyMergeExtraBody(dst map[string]any, src map[string]any, path string) ([
 		dst[name] = value
 		applied = append(applied, fullKey)
 	}
+	slices.Sort(applied)
+	slices.Sort(blocked)
 	return applied, blocked
 }
 
 func proxyProtectedBodyKey(name string) bool {
-	switch strings.ToLower(strings.TrimSpace(name)) {
+	switch strings.ToLower(name) {
 	case "model", "messages", "contents", "system", "systeminstruction", "api_key", "apikey", "provider", "endpoint", "stream":
 		return true
 	default:
@@ -1455,8 +1368,6 @@ func proxyNormalizeVertexFlexMode(value string) string {
 	normalized = strings.ReplaceAll(normalized, "-", "_")
 	normalized = strings.ReplaceAll(normalized, " ", "_")
 	switch normalized {
-	case "", "off", "disabled", "disable", "none":
-		return "off"
 	case "provisioned_then_flex", "provisioned_flex":
 		return "provisioned_then_flex"
 	case "flex_only", "shared":
@@ -1471,8 +1382,6 @@ func proxyNormalizeLLMGatewayServiceTier(value string) (string, bool) {
 	normalized = strings.ReplaceAll(normalized, "-", "_")
 	normalized = strings.ReplaceAll(normalized, " ", "_")
 	switch normalized {
-	case "":
-		return "", true
 	case "standard", "default", "auto":
 		return "default", true
 	case "flex":
@@ -1512,7 +1421,7 @@ func proxyApplyLLMGatewayServiceTier(body map[string]any, req dto.ProxyPluginMai
 	if existing, exists := body[bodyKey]; exists {
 		existingText, isString := existing.(string)
 		existingTier, valid := proxyNormalizeLLMGatewayServiceTier(existingText)
-		if !isString || !valid || existingTier == "" || existingTier != tier {
+		if !isString || !valid || existingTier != tier {
 			trace["llm_gateway_service_tier_applied"] = false
 			trace["llm_gateway_service_tier_conflict"] = true
 			return fmt.Errorf("llm_gateway_service_tier conflicts with extra_body_json service_tier")
@@ -1539,22 +1448,6 @@ func proxyProviderSupportsServiceTier(provider string) bool {
 	}
 }
 
-func proxyNormalizeClaudePromptCacheMode(value string) (string, bool) {
-	normalized := strings.TrimSpace(value)
-	switch normalized {
-	case "":
-		return "", true
-	case "off":
-		return "off", true
-	case "ephemeral_5m":
-		return "ephemeral_5m", true
-	case "ephemeral_1h":
-		return "ephemeral_1h", true
-	default:
-		return "", false
-	}
-}
-
 func proxyClaudePromptCacheControl(mode string) map[string]any {
 	cacheControl := map[string]any{"type": "ephemeral"}
 	if mode == "ephemeral_1h" {
@@ -1563,30 +1456,26 @@ func proxyClaudePromptCacheControl(mode string) map[string]any {
 	return cacheControl
 }
 
+// proxyClaudePromptCacheControlMatches tells if the cache setting written into
+// extra_body_json means the same as the mode. 5 minutes are the default.
 func proxyClaudePromptCacheControlMatches(value any, mode string) bool {
 	cacheControl, ok := value.(map[string]any)
 	if !ok || extractionStringFromAny(cacheControl["type"]) != "ephemeral" {
 		return false
 	}
-	switch mode {
-	case "ephemeral_5m":
-		ttl, hasTTL := cacheControl["ttl"]
-		return (len(cacheControl) == 1 && !hasTTL) ||
-			(len(cacheControl) == 2 && extractionStringFromAny(ttl) == "5m")
-	case "ephemeral_1h":
-		return len(cacheControl) == 2 && extractionStringFromAny(cacheControl["ttl"]) == "1h"
-	default:
-		return false
+	if len(cacheControl) == 1 {
+		return mode == "ephemeral_5m"
 	}
+	return len(cacheControl) == 2 && "ephemeral_"+extractionStringFromAny(cacheControl["ttl"]) == mode
 }
 
 func proxyApplyClaudePromptCacheMode(body map[string]any, req dto.ProxyPluginMainRequest, provider string, trace map[string]any) error {
-	rawMode := strings.TrimSpace(stringPtrValue(req.ClaudePromptCacheMode, ""))
-	if rawMode == "" {
+	mode := strings.TrimSpace(stringPtrValue(req.ClaudePromptCacheMode, ""))
+	switch mode {
+	case "":
 		return nil
-	}
-	mode, ok := proxyNormalizeClaudePromptCacheMode(rawMode)
-	if !ok {
+	case "off", "ephemeral_5m", "ephemeral_1h":
+	default:
 		return fmt.Errorf("claude_prompt_cache_mode must be off, ephemeral_5m, or ephemeral_1h")
 	}
 	trace["claude_prompt_cache_mode_requested"] = mode
@@ -1616,11 +1505,8 @@ func proxyApplyClaudePromptCacheMode(body map[string]any, req dto.ProxyPluginMai
 }
 
 func proxyAttachClaudeUsage(resp, upstream map[string]any, trace map[string]any) {
-	if resp == nil || upstream == nil {
-		return
-	}
-	usage, ok := upstream["usage"].(map[string]any)
-	if !ok || len(usage) == 0 {
+	usage := mapFromAny(upstream["usage"])
+	if len(usage) == 0 {
 		return
 	}
 	resp["usage"] = usage
@@ -1636,11 +1522,8 @@ func proxyAttachClaudeUsage(resp, upstream map[string]any, trace map[string]any)
 }
 
 func proxyAttachGeminiUsage(resp, upstream map[string]any, trace map[string]any) {
-	if resp == nil || upstream == nil {
-		return
-	}
-	usage, ok := upstream["usageMetadata"].(map[string]any)
-	if !ok || len(usage) == 0 {
+	usage := mapFromAny(upstream["usageMetadata"])
+	if len(usage) == 0 {
 		return
 	}
 	resp["usageMetadata"] = usage
@@ -1685,17 +1568,12 @@ func proxyAttachHTTPFailureMetadata(data map[string]any, status int, headers htt
 
 func proxyRetryAfterSeconds(headers http.Header, data map[string]any, now time.Time) int {
 	seconds := proxyRetryAfterSecondsFromValue(data["retry_after"])
-	if nested := mapFromAny(data["error"]); len(nested) > 0 {
-		seconds = maxInt(seconds, proxyRetryAfterSecondsFromValue(nested["retry_after"]))
-	}
+	seconds = max(seconds, proxyRetryAfterSecondsFromValue(mapFromAny(data["error"])["retry_after"]))
 	if raw := strings.TrimSpace(headers.Get("Retry-After")); raw != "" {
 		if parsed := proxyRetryAfterSecondsFromValue(raw); parsed > 0 {
-			seconds = maxInt(seconds, parsed)
+			seconds = max(seconds, parsed)
 		} else if retryAt, err := http.ParseTime(raw); err == nil {
-			delay := retryAt.Sub(now)
-			if delay > 0 {
-				seconds = maxInt(seconds, int((delay+time.Second-1)/time.Second))
-			}
+			seconds = max(seconds, proxyRetryAfterSecondsFromValue(retryAt.Sub(now).Seconds()))
 		}
 	}
 	return seconds
@@ -1706,21 +1584,13 @@ func proxyRetryAfterSecondsFromValue(value any) int {
 	switch typed := value.(type) {
 	case float64:
 		seconds = typed
-	case float32:
-		seconds = float64(typed)
-	case int:
-		seconds = float64(typed)
-	case int64:
-		seconds = float64(typed)
-	case json.Number:
-		seconds, _ = typed.Float64()
 	case string:
 		seconds, _ = strconv.ParseFloat(strings.TrimSpace(typed), 64)
 	}
-	if seconds <= 0 {
+	if !(seconds > 0) { // also what is no number
 		return 0
 	}
-	return int(math.Ceil(seconds))
+	return int(math.Ceil(min(seconds, math.MaxInt32)))
 }
 
 func buildProxyResponseMetadata(adapter, finishReason string, usage map[string]any) map[string]any {
@@ -1750,7 +1620,7 @@ func buildProxyResponseMetadata(adapter, finishReason string, usage map[string]a
 		intFromAny(usage["total_tokens"], 0),
 		intFromAny(usage["totalTokenCount"], 0),
 	)
-	if totalTokens <= 0 && inputTokens+outputTokens > 0 {
+	if totalTokens == 0 {
 		totalTokens = inputTokens + outputTokens
 	}
 	cachedInputTokens := firstPositiveInt(
@@ -1783,7 +1653,7 @@ func proxyTerminationKind(finishReason string) string {
 }
 
 func proxyAttachLLMGatewayServiceTierTrace(resp map[string]any, trace map[string]any) {
-	if resp == nil || trace["llm_gateway_service_tier_applied"] != true {
+	if trace["llm_gateway_service_tier_applied"] != true {
 		return
 	}
 	served := strings.TrimSpace(extractionStringFromAny(resp["service_tier"]))
@@ -1794,7 +1664,7 @@ func proxyAttachLLMGatewayServiceTierTrace(resp map[string]any, trace map[string
 }
 
 func proxyAttachRequestOverrideTrace(resp map[string]any, trace map[string]any) {
-	if len(trace) == 0 || resp == nil {
+	if len(trace) == 0 {
 		return
 	}
 	resp["_proxy_request_overrides"] = trace
@@ -1991,14 +1861,11 @@ func proxyReasoningFamily(provider, preset, model, endpoint string) string {
 func proxyGLMSupportsReasoningEffort(model string) bool {
 	normalized := strings.ReplaceAll(strings.ToLower(strings.TrimSpace(model)), "_", "-")
 	match := keptPattern(`(?:^|/)glm-?(\d+)(?:[.-](\d+))?(?:$|[-_:])`).FindStringSubmatch(normalized)
-	if len(match) == 0 {
+	if match == nil {
 		return false
 	}
 	major, _ := strconv.Atoi(match[1])
-	minor := 0
-	if len(match) > 2 && match[2] != "" {
-		minor, _ = strconv.Atoi(match[2])
-	}
+	minor, _ := strconv.Atoi(match[2]) // 0 if there is none
 	return major > 5 || (major == 5 && minor >= 2)
 }
 
@@ -2296,7 +2163,7 @@ func proxySplitSystemUser(messages []any) (string, string) {
 	var user []string
 	for _, item := range messages {
 		msg := mapFromAny(item)
-		content := strings.TrimSpace(extractionStringFromAny(msg["content"]))
+		content := strings.TrimSpace(chatMessageText(msg["content"]))
 		if content == "" {
 			continue
 		}
@@ -2357,26 +2224,33 @@ func proxyNormalizeChatResponse(content, model, finishReason string) map[string]
 	}
 }
 
+// proxyErrorDetail is the provider's own message about a failure with its code,
+// else what it answered, else the name of the status.
 func proxyErrorDetail(status int, data map[string]any, raw string) string {
-	if data != nil {
-		if text := strings.TrimSpace(extractionStringFromAny(data["error"])); text != "" {
-			return text
-		}
-		errObj := mapFromAny(data["error"])
-		if text := strings.TrimSpace(extractionStringFromAny(errObj["message"])); text != "" {
-			return text
-		}
-		if text := strings.TrimSpace(extractionStringFromAny(data["message"])); text != "" {
-			return text
-		}
-	}
-	if text := strings.TrimSpace(raw); text != "" {
-		if len(text) > 1000 {
-			return text[:1000]
+	reported := mapFromAny(data["error"])
+	if text := firstText(data["error"], reported["message"], data["message"], data["error_description"]); text != "" {
+		if code := firstText(reported["code"], reported["status"], reported["type"]); code != "" && !strings.Contains(text, code) {
+			text += " (" + code + ")"
 		}
 		return text
 	}
+	if len(reported) > 0 {
+		return truncateRunes(string(mustJSON(reported)), 1000)
+	}
+	if text := strings.TrimSpace(raw); text != "" {
+		return truncateRunes(text, 1000)
+	}
 	return http.StatusText(status)
+}
+
+// firstText is the first value that is a text with something in it.
+func firstText(values ...any) string {
+	for _, value := range values {
+		if text, ok := value.(string); ok && strings.TrimSpace(text) != "" {
+			return strings.TrimSpace(text)
+		}
+	}
+	return ""
 }
 
 func proxyVertexEndpointErrorDetail(status int, target string, data map[string]any, raw string) string {
@@ -2390,8 +2264,14 @@ func proxyVertexEndpointErrorDetail(status int, target string, data map[string]a
 	return detail
 }
 
+// proxyErrorText is all that the provider said about a failure, for searching:
+// what kind it is may stand beside the message.
+func proxyErrorText(raw string, data map[string]any) string {
+	return strings.ToLower(proxyErrorDetail(http.StatusBadRequest, data, raw) + " " + string(mustJSON(data["error"])))
+}
+
 func proxyUnsupportedParameter(raw string, data map[string]any) bool {
-	text := strings.ToLower(proxyErrorDetail(http.StatusBadRequest, data, raw))
+	text := proxyErrorText(raw, data)
 	for _, token := range []string{
 		"unsupported parameter",
 		"unknown parameter",
@@ -2407,19 +2287,9 @@ func proxyUnsupportedParameter(raw string, data map[string]any) bool {
 }
 
 func proxyServiceTierError(raw string, data map[string]any) bool {
-	text := strings.ToLower(proxyErrorDetail(http.StatusBadRequest, data, raw))
-	return strings.Contains(text, "unsupported_service_tier") ||
-		strings.Contains(text, "service_tier") ||
+	text := proxyErrorText(raw, data)
+	return strings.Contains(text, "service_tier") ||
 		strings.Contains(text, "service tier")
-}
-
-func proxyHasAdvancedParams(body map[string]any) bool {
-	for _, key := range []string{"reasoning_effort", "max_completion_tokens", "thinking"} {
-		if _, ok := body[key]; ok {
-			return true
-		}
-	}
-	return false
 }
 
 func parseRSAPrivateKey(raw string) (*rsa.PrivateKey, error) {

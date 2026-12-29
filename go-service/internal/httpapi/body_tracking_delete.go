@@ -51,7 +51,7 @@ func (s *Server) planBodyTrackingDelete(ctx context.Context, sid string, request
 	if prior := store.StatusCurrentObservationTurn(previous); prior > recorded {
 		recorded = prior
 	}
-	operation := extractionFirstNonEmpty(request.OperationID, stableKey("body-delete", sid+character.EntityID+now.Format(time.RFC3339Nano)))
+	operation := extractionFirstNonEmpty(request.OperationID, operationKey("body-delete", sid, character.EntityID, now.Format(time.RFC3339Nano)))
 	unit := "body-delete:" + operation
 	projection := map[string]any{"contract_version": bodyTrackingStateContract, "subject_entity_id": character.EntityID, "subject_label": character.CharacterName, "deleted": true}
 	evidence := map[string]any{"contract_version": bodyTrackingStateContract, "repair_contract": store.StateRepairContract,

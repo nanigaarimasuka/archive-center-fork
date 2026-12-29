@@ -327,7 +327,7 @@ func (s *Server) adminRepairCharacterProvenance(ctx context.Context, sid, name s
 			}
 		}
 		next.FieldProvenanceJSON = store.BuildCharacterFieldProvenanceFromHistory(history)
-		operation = stableKey("field-provenance", sid+name+next.FieldProvenanceJSON)
+		operation = operationKey("field-provenance", sid, name, next.FieldProvenanceJSON)
 		item["history_rows"] = len(history)
 	}
 	next.CreatedAt, next.UpdatedAt = now, now

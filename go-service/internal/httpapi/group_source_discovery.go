@@ -1428,13 +1428,7 @@ func executeGeminiNativeSourceSearch(ctx context.Context, cfg completeTurnLLMCon
 }
 
 func executeClaudeNativeSourceSearch(ctx context.Context, cfg completeTurnLLMConfig, prompt string) ([]sourceSearchProviderResult, error) {
-	target := strings.TrimRight(strings.TrimSpace(cfg.Endpoint), "/")
-	if target == "" {
-		target = "https://api.anthropic.com"
-	}
-	if !strings.Contains(target, "/v1/") {
-		target += "/v1/messages"
-	}
+	target := proxyClaudeEndpoint(proxyProviderBaseURL("claude", cfg.Endpoint))
 	body := map[string]any{
 		"model": cfg.Model, "max_tokens": maxInt64(1, cfg.MaxTokens), "temperature": cfg.Temperature,
 		"messages": []any{map[string]any{"role": "user", "content": prompt}},

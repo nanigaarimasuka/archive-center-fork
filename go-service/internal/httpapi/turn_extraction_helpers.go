@@ -2,9 +2,13 @@ package httpapi
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"log/slog"
+	"maps"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -18,50 +22,50 @@ func chatCompletionText(resp map[string]any) string {
 	}
 	choice := mapFromAny(choices[0])
 	msg := mapFromAny(choice["message"])
-	if content, exists := msg["content"]; exists {
-		switch value := content.(type) {
-		case string:
-			if value != "" {
-				return value
-			}
-		case []any:
-			var builder strings.Builder
-			for _, rawPart := range value {
-				switch part := rawPart.(type) {
-				case string:
-					builder.WriteString(part)
-				case map[string]any:
-					partType := strings.ToLower(strings.TrimSpace(extractionStringFromAny(part["type"])))
-					if partType != "" && partType != "text" && partType != "output_text" {
-						continue
-					}
-					builder.WriteString(extractionStringFromAny(part["text"]))
-				}
-			}
-			if builder.Len() > 0 {
-				return builder.String()
-			}
-		}
+	if text := chatMessageText(msg["content"]); text != "" {
+		return text
 	}
 	return extractionStringFromAny(choice["text"])
 }
 
-func canonicalCompleteTurnIndex(ctx context.Context, st store.Store, sid string, requested int) int {
-	if requested <= 0 {
-		requested = 1
+// chatMessageText is the text of a message, which is one string or a list of
+// parts. Parts of other kinds, such as reasoning, are left out.
+func chatMessageText(content any) string {
+	if text, ok := content.(string); ok {
+		return text
 	}
-	logs, err := st.ListChatLogs(store.WithRowOutline(ctx), sid, 0, 0)
-	if err != nil {
-		return requested
-	}
-	maxTurn := 0
-	for _, log := range logs {
-		if log.ChatSessionID == sid && log.TurnIndex > maxTurn {
-			maxTurn = log.TurnIndex
+	var builder strings.Builder
+	for _, rawPart := range sliceFromAny(content) {
+		if text, ok := rawPart.(string); ok {
+			builder.WriteString(text)
+			continue
+		}
+		part := mapFromAny(rawPart)
+		switch strings.ToLower(strings.TrimSpace(extractionStringFromAny(part["type"]))) {
+		case "", "text", "output_text":
+			builder.WriteString(extractionStringFromAny(part["text"]))
 		}
 	}
-	if requested <= maxTurn {
-		return maxTurn + 1
+	return builder.String()
+}
+
+// canonicalCompleteTurnIndex is the turn a new answer is saved as: the one that
+// was asked for, or the next free one if the chat is already past it.
+func canonicalCompleteTurnIndex(ctx context.Context, st store.Store, sid string, requested int) int {
+	requested = max(requested, 1)
+	logs, err := st.ListChatLogs(store.WithRowOutline(ctx), sid, 0, 0)
+	if err != nil {
+		slog.Warn("the turns that are taken could not be read", "turn", requested, "error", err)
+		return requested
+	}
+	latest := 0
+	for _, log := range logs {
+		if log.ChatSessionID == sid {
+			latest = max(latest, log.TurnIndex)
+		}
+	}
+	if requested <= latest {
+		return latest + 1
 	}
 	return requested
 }
@@ -81,25 +85,22 @@ func sliceFromAny(v any) []any {
 }
 
 func stringsFromAny(v any) []string {
-	if items, ok := v.([]string); ok {
-		out := make([]string, 0, len(items))
-		for _, item := range items {
-			if s := strings.TrimSpace(item); s != "" {
-				out = append(out, s)
-			}
-		}
-		return out
-	}
-	if s, ok := v.(string); ok {
-		s = strings.TrimSpace(s)
-		if s != "" {
-			return []string{s}
-		}
-	}
 	out := []string{}
-	for _, item := range sliceFromAny(v) {
-		if s := strings.TrimSpace(extractionStringFromAny(item)); s != "" {
-			out = append(out, s)
+	add := func(text string) {
+		if text = strings.TrimSpace(text); text != "" {
+			out = append(out, text)
+		}
+	}
+	switch items := v.(type) {
+	case []string:
+		for _, item := range items {
+			add(item)
+		}
+	case string:
+		add(items)
+	default:
+		for _, item := range sliceFromAny(v) {
+			add(extractionStringFromAny(item))
 		}
 	}
 	return out
@@ -117,8 +118,6 @@ func boolFromAny(v any) bool {
 		switch strings.ToLower(strings.TrimSpace(t)) {
 		case "true", "yes", "y", "1", "on":
 			return true
-		default:
-			return false
 		}
 	case int:
 		return t != 0
@@ -129,9 +128,8 @@ func boolFromAny(v any) bool {
 	case json.Number:
 		n, err := t.Float64()
 		return err == nil && n != 0
-	default:
-		return false
 	}
+	return false
 }
 
 func extractionStringFromAny(v any) string {
@@ -199,26 +197,18 @@ func extractionFloatFromAny(v any, fallback float64) float64 {
 	return fallback
 }
 
-func clampFloat(v, min, max float64) float64 {
-	if v < min {
-		return min
-	}
-	if v > max {
-		return max
-	}
-	return v
+func clampFloat(v, low, high float64) float64 {
+	return max(low, min(v, high))
 }
 
 func extractionFirstNonEmpty(values ...string) string {
 	for _, v := range values {
-		if strings.TrimSpace(v) != "" {
-			return strings.TrimSpace(v)
+		if v = strings.TrimSpace(v); v != "" {
+			return v
 		}
 	}
 	return ""
 }
-
-var kgPredicateRe = regexp.MustCompile(`[^a-z0-9_]+`)
 
 func sanitizeKGPredicate(v string) string {
 	return strings.TrimSpace(v)
@@ -228,24 +218,13 @@ func sanitizeKGPart(v string) string {
 	return strings.TrimSpace(v)
 }
 
+// sanitizeEvidenceExcerptForTurn returns the excerpt if it is a part of the
+// turn, apart from the spaces, and not all of it.
 func sanitizeEvidenceExcerptForTurn(excerpt string, turnContent string) string {
-	text := strings.TrimSpace(excerpt)
-	if text == "" {
-		return ""
-	}
-	turn := strings.TrimSpace(turnContent)
-	if turn == "" {
-		return ""
-	}
-	if len([]rune(text)) > 500 {
-		text = string([]rune(text)[:500])
-	}
+	text := truncatePlainForPreview(excerpt, 500)
 	compactText := strings.Join(strings.Fields(text), " ")
-	compactTurn := strings.Join(strings.Fields(turn), " ")
-	if compactText == "" || compactText == compactTurn {
-		return ""
-	}
-	if !strings.Contains(turn, text) && !strings.Contains(compactTurn, compactText) {
+	compactTurn := strings.Join(strings.Fields(turnContent), " ")
+	if compactText == compactTurn || !strings.Contains(compactTurn, compactText) {
 		return ""
 	}
 	return text
@@ -260,77 +239,57 @@ func sanitizeCriticStorageText(text string) string {
 }
 
 func isPlaceholderKGPart(v string) bool {
-	v = strings.TrimSpace(v)
-	if v == "" {
-		return true
-	}
-	return placeholderKGPartPattern.MatchString(v)
+	return strings.TrimSpace(v) == "" || placeholderKGPartPattern.MatchString(v)
 }
 
 func sanitizeParticipantActorName(value string) string {
-	name := strings.TrimSpace(value)
-	if name == "" || isPlaceholderKGPart(name) {
+	if isPlaceholderKGPart(value) {
 		return ""
 	}
-	return name
+	return strings.TrimSpace(value)
 }
 
 func relationshipPairParts(value string) []string {
-	text := strings.TrimSpace(value)
-	if text == "" {
-		return nil
-	}
-	splitters := []string{"<->", "↔", "->", "→", "/", "|", "&"}
-	for _, sep := range splitters {
-		if strings.Contains(text, sep) {
-			parts := []string{}
-			for _, part := range strings.Split(text, sep) {
-				part = strings.TrimSpace(part)
-				if part != "" {
-					parts = append(parts, part)
-				}
-			}
-			return parts
+	separator := ""
+	for _, sep := range []string{"<->", "↔", "->", "→", "/", "|", "&"} {
+		if strings.Contains(value, sep) {
+			separator = sep
+			break
 		}
 	}
-	return []string{text}
+	if separator == "" {
+		return stringsFromAny(value)
+	}
+	return stringsFromAny(strings.Split(value, separator))
 }
 
 func sanitizeStateDeltasForParticipant(raw any) map[string]any {
-	state := mapFromAny(raw)
-	if len(state) == 0 {
-		return map[string]any{}
+	out := cloneMapAny(mapFromAny(raw))
+	changes, given := out["relationship_changes"]
+	if !given {
+		return out
 	}
-	out := map[string]any{}
-	for key, value := range state {
-		if key == "relationship_changes" {
-			cleaned := []any{}
-			for _, item := range sliceFromAny(value) {
-				rel := mapFromAny(item)
-				left, right := relationshipChangeActors(rel)
-				left = sanitizeParticipantActorName(left)
-				right = sanitizeParticipantActorName(right)
-				if left == "" || right == "" {
-					continue
-				}
-				rel["from"] = left
-				rel["to"] = right
-				delete(rel, "pair")
-				delete(rel, "pair_key")
-				identity := mapFromAny(rel["identity"])
-				identity["left_entity"] = left
-				identity["right_entity"] = right
-				delete(identity, "pair")
-				delete(identity, "pair_key")
-				rel["identity"] = identity
-				cleaned = append(cleaned, rel)
-			}
-			if len(cleaned) > 0 {
-				out[key] = cleaned
-			}
+	cleaned := []any{}
+	for _, item := range sliceFromAny(changes) {
+		rel := cloneMapAny(mapFromAny(item))
+		left, right := relationshipChangeActors(rel)
+		left, right = sanitizeParticipantActorName(left), sanitizeParticipantActorName(right)
+		if left == "" || right == "" {
 			continue
 		}
-		out[key] = value
+		identity := cloneMapAny(mapFromAny(rel["identity"]))
+		rel["from"], rel["to"] = left, right
+		identity["left_entity"], identity["right_entity"] = left, right
+		for _, side := range []map[string]any{rel, identity} {
+			delete(side, "pair")
+			delete(side, "pair_key")
+		}
+		rel["identity"] = identity
+		cleaned = append(cleaned, rel)
+	}
+	delete(out, "relationship_changes")
+	if len(cleaned) > 0 {
+		out["relationship_changes"] = cleaned
 	}
 	return out
 }
@@ -349,136 +308,86 @@ func relationshipChangeActors(rel map[string]any) (string, string) {
 		stringFromMap(identity, "right_entity"),
 		stringFromMap(identity, "target"),
 	)
-	if left != "" && right != "" {
-		return left, right
-	}
+	// A pair names whoever is still missing, in its order.
 	for _, key := range []string{"pair", "pair_key"} {
 		for _, part := range relationshipPairParts(extractionFirstNonEmpty(stringFromMap(rel, key), stringFromMap(identity, key))) {
 			if left == "" {
 				left = part
-				continue
-			}
-			if right == "" {
+			} else if right == "" {
 				right = part
-				break
 			}
-		}
-		if left != "" && right != "" {
-			break
 		}
 	}
 	return left, right
 }
 
+var notInKey = regexp.MustCompile(`[^\p{L}\p{M}\p{N}_]+`)
+
+// stableKey is the key of a rule, thread or memory that was given none, made
+// from its text: up to 80 letters and digits of any script.
 func stableKey(prefix, text string) string {
-	key := strings.ToLower(strings.TrimSpace(text))
-	key = kgPredicateRe.ReplaceAllString(strings.ReplaceAll(key, " ", "_"), "_")
-	key = strings.Trim(key, "_")
+	key := strings.Trim(notInKey.ReplaceAllString(strings.ToLower(text), "_"), "_")
 	if key == "" {
 		key = "item"
 	}
-	if len(key) > 80 {
-		key = key[:80]
-	}
-	return prefix + "_" + key
+	return prefix + "_" + truncatePlainForPreview(key, 80)
+}
+
+// operationKey names an operation by all of what it does. Unlike stableKey it
+// tells operations apart that only differ after the first letters.
+func operationKey(kind string, parts ...string) string {
+	return fmt.Sprintf("%s_%x", kind, sha256.Sum256([]byte(strings.Join(parts, "\x00"))))
 }
 
 // normalizeRelationshipStateV2 ensures v1 relationship_memory payloads stay intact
 // while injecting safe minimal defaults for missing v2 additive sections (P518).
-// It preserves identity, core_state, dynamics, context, history, verification,
-// and branch-style fields (desire, fear, wound, mask, bond, fixation).
 func normalizeRelationshipStateV2(raw map[string]any) map[string]any {
-	if raw == nil {
-		raw = map[string]any{}
+	out := map[string]any{}
+	for _, key := range []string{
+		"identity", "core_state", "dynamics", "context", "history", "verification",
+		"desire", "fear", "wound", "mask", "bond", "fixation",
+	} {
+		out[key] = map[string]any{}
 	}
-	out := make(map[string]any, len(raw)+12)
-	for k, v := range raw {
-		out[k] = v
-	}
-	for _, key := range []string{"identity", "core_state", "dynamics", "context", "history", "verification"} {
-		if _, ok := out[key]; !ok {
-			out[key] = map[string]any{}
-		}
-	}
-	for _, key := range []string{"desire", "fear", "wound", "mask", "bond", "fixation"} {
-		if _, ok := out[key]; !ok {
-			out[key] = map[string]any{}
-		}
-	}
+	maps.Copy(out, raw)
 	return out
 }
 
 func worldRuleItemsForSave(extraction map[string]any) []any {
-	out := make([]any, 0)
+	out := []any{}
 	seen := map[string]bool{}
-	add := func(raw any, fromWorldState bool) {
+	rules := slices.Concat(sliceFromAny(extraction["world_rules"]), sliceFromAny(mapFromAny(extraction["world_state"])["rules"]))
+	for _, raw := range rules {
 		rule := cloneMapAny(mapFromAny(raw))
 		if len(rule) == 0 {
-			text := strings.TrimSpace(extractionStringFromAny(raw))
-			if text == "" {
-				return
+			// Not an object: the rule itself.
+			if _, object := raw.(map[string]any); object {
+				continue
 			}
-			rule = map[string]any{
-				"key":   stableKey("world_rule", text),
-				"value": text,
-			}
+			rule = map[string]any{"value": strings.TrimSpace(extractionStringFromAny(raw))}
 		}
-		key := strings.TrimSpace(extractionFirstNonEmpty(stringFromMap(rule, "key"), stringFromMap(rule, "name")))
+		value := extractionFirstNonEmpty(
+			stringFromMap(rule, "value"),
+			stringFromMap(rule, "value_json"),
+			stringFromMap(rule, "description"),
+			stringFromMap(rule, "summary"),
+		)
+		key := extractionFirstNonEmpty(stringFromMap(rule, "key"), stringFromMap(rule, "name"))
 		if key == "" {
-			value := strings.TrimSpace(extractionFirstNonEmpty(
-				stringFromMap(rule, "value"),
-				stringFromMap(rule, "value_json"),
-				stringFromMap(rule, "description"),
-				stringFromMap(rule, "summary"),
-			))
 			if value == "" {
-				return
+				continue
 			}
 			key = stableKey("world_rule", value)
 			rule["key"] = key
 		}
 		scope := store.NormalizeWorldRuleScope(stringFromMap(rule, "scope"))
-		scopeName := strings.TrimSpace(stringFromMap(rule, "scope_name"))
 		if scope != "" {
 			rule["scope"] = scope
 		}
-		value := strings.TrimSpace(extractionFirstNonEmpty(
-			stringFromMap(rule, "value"),
-			stringFromMap(rule, "value_json"),
-			stringFromMap(rule, "description"),
-			stringFromMap(rule, "summary"),
-		))
-		category := strings.TrimSpace(stringFromMap(rule, "category"))
-		sig := strings.Join([]string{
-			strings.ToLower(scope),
-			strings.ToLower(scopeName),
-			strings.ToLower(category),
-			strings.ToLower(key),
-			strings.ToLower(value),
-		}, "\x00")
-		if seen[sig] {
-			return
-		}
-		seen[sig] = true
-		if fromWorldState {
-			cp := make(map[string]any, len(rule)+2)
-			for k, v := range rule {
-				cp[k] = v
-			}
-			if strings.TrimSpace(stringFromMap(cp, "scope")) != "" {
-				cp["scope"] = store.NormalizeWorldRuleScope(stringFromMap(cp, "scope"))
-			}
-			out = append(out, cp)
-			return
-		}
-		out = append(out, rule)
-	}
-	for _, item := range sliceFromAny(extraction["world_rules"]) {
-		add(item, false)
-	}
-	if ws := mapFromAny(extraction["world_state"]); len(ws) > 0 {
-		for _, item := range sliceFromAny(ws["rules"]) {
-			add(item, true)
+		signature := strings.ToLower(strings.Join([]string{scope, stringFromMap(rule, "scope_name"), stringFromMap(rule, "category"), key, value}, "\x00"))
+		if !seen[signature] {
+			seen[signature] = true
+			out = append(out, rule)
 		}
 	}
 	return out
@@ -491,19 +400,16 @@ func extractWorldStatePayload(extraction map[string]any) (map[string]any, bool) 
 		return ws, true
 	}
 	rules := sliceFromAny(extraction["world_rules"])
-	if len(rules) > 0 {
-		out := map[string]any{
-			"rules":   rules,
-			"version": "world_state.v1",
-		}
-		for _, key := range []string{"faction_status", "region_pressure", "offscreen_threads"} {
-			if v, ok := extraction[key]; ok {
-				out[key] = v
-			}
-		}
-		return out, true
+	if len(rules) == 0 {
+		return nil, false
 	}
-	return nil, false
+	out := map[string]any{"rules": rules, "version": "world_state.v1"}
+	for _, key := range []string{"faction_status", "region_pressure", "offscreen_threads"} {
+		if v, ok := extraction[key]; ok {
+			out[key] = v
+		}
+	}
+	return out, true
 }
 
 // mapKeyToCanonicalLayerType maps extraction keys to canonical layer types (P358).
@@ -537,35 +443,27 @@ func canonicalStatePromotionAllowed(raw any, confidence float64) bool {
 	case "pending", "rejected", "unverified", "repair_queue", "hold", "manual_review":
 		return false
 	}
-	if rawVerified, ok := payload["verified"]; ok {
-		switch v := rawVerified.(type) {
-		case bool:
-			return v
-		case string:
-			return strings.EqualFold(strings.TrimSpace(v), "true") || strings.EqualFold(strings.TrimSpace(v), "verified")
-		}
+	switch v := payload["verified"].(type) {
+	case bool:
+		return v
+	case string:
+		v = strings.ToLower(strings.TrimSpace(v))
+		return v == "true" || v == "verified"
 	}
 	return true
 }
 
 // extractConfidenceForStateKey extracts confidence from critic extraction for a given state key (P407).
 func extractConfidenceForStateKey(extraction map[string]any, key string) float64 {
+	confidence := func(state map[string]any, otherwise float64) float64 {
+		return clampFloat(extractionFloatFromAny(state["confidence"], otherwise), 0, 1)
+	}
 	switch key {
-	case "relationship_memory":
-		if rm := mapFromAny(extraction["relationship_memory"]); len(rm) > 0 {
-			return clampFloat(extractionFloatFromAny(rm["confidence"], 0.7), 0, 1)
-		}
-	case "state_deltas":
-		if sd := mapFromAny(extraction["state_deltas"]); len(sd) > 0 {
-			return clampFloat(extractionFloatFromAny(sd["confidence"], 0.7), 0, 1)
-		}
-	case "entities":
-		return 0.7
+	case "relationship_memory", "state_deltas":
+		return confidence(mapFromAny(extraction[key]), 0.7)
 	case "world_rules", "world_state":
-		if ws, ok := extractWorldStatePayload(extraction); ok {
-			return clampFloat(extractionFloatFromAny(ws["confidence"], 0.75), 0, 1)
-		}
-		return 0.75
+		state, _ := extractWorldStatePayload(extraction)
+		return confidence(state, 0.75)
 	}
 	return 0.7
 }

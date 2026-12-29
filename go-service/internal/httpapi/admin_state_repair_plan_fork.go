@@ -253,7 +253,7 @@ func (run *adminStateRepairPlanning) recordedTurn(ctx context.Context) int {
 // describe writes the event and the transition that carry out the repair.
 func (run *adminStateRepairPlanning) describe(ctx context.Context) error {
 	plan, entry, after := &run.plan, run.entry, run.after
-	operation := extractionFirstNonEmpty(entry.OperationID, stableKey("state-repair", run.sid+mustCompactJSON(entry)))
+	operation := extractionFirstNonEmpty(entry.OperationID, operationKey("state-repair", run.sid, mustCompactJSON(entry)))
 	unit := "state-repair:" + operation
 	evidence := map[string]any{
 		"repair_contract": store.StateRepairContract, "repair_operation_id": operation,
