@@ -401,8 +401,9 @@ func narrativePendingDescriptionUpdate(claim narrativeStateClaim, previous map[s
 	// Repeating an already recorded description is not new detail. Use the
 	// history this owner already read, rather than interpreting prose or adding
 	// a search. Explicit corrections/transitions keep their existing path.
+	ownerID := narrativeStateOwnerID(claim)
 	for _, event := range history {
-		if event.OwnerID == narrativeStateOwnerID(claim) && event.EventState == "recorded" {
+		if event.OwnerID == ownerID && event.EventState == "recorded" {
 			if prior := narrativePendingSnapshot(parseJSONMap(event.NewValueJSON)); prior != nil && normalizeArtifactDedupeText(prior.Description) == normalizeArtifactDedupeText(description) {
 				return nil
 			}
