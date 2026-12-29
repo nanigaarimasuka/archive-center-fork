@@ -54,3 +54,28 @@ func TestSummaryFormTextIsItsPartsJoined(t *testing.T) {
 		t.Fatalf("%q with %d characters, want %q", got, form.Chars, want)
 	}
 }
+
+func TestMemoryPartsDistinct(t *testing.T) {
+	random := rand.New(rand.NewSource(3))
+	outcomes := map[bool]int{}
+	for range 60000 {
+		parts := make([]*prepareTurnMemoryFormPart, random.Intn(3*prepareTurnRowPartScanLimit))
+		names := 1 + random.Intn(60)
+		seen, want := map[[2]int]bool{}, true
+		for i := range parts {
+			id := [2]int{random.Intn(names), random.Intn(names)}
+			want = want && !seen[id]
+			seen[id] = true
+			parts[i] = &prepareTurnMemoryFormPart{Key: string(rune('가' + id[0])), Text: string(rune('가' + id[1]))}
+		}
+		if got := prepareTurnMemoryPartsDistinct(parts); got != want {
+			t.Fatalf("%d parts: %v, want %v", len(parts), got, want)
+		}
+		if len(parts) > prepareTurnRowPartScanLimit {
+			outcomes[want]++
+		}
+	}
+	if outcomes[true] < 1000 || outcomes[false] < 1000 {
+		t.Fatalf("too few cases: %v", outcomes)
+	}
+}

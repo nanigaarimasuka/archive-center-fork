@@ -45,8 +45,10 @@ func prepareTurnBuildPriorityCandidates(out *prepareTurnInjectionAssembly, query
 	} else {
 		b.relevance = prepareTurnPriorityRelevanceScorer(querySet, query)
 	}
+	renderedLines := prepareTurnRenderedLineSeeds(out)
+	b.candidates = make([]prepareTurnPriorityMemoryCandidate, 0, len(out.PriorityFactSeeds)+len(renderedLines))
 	b.add(out.PriorityFactSeeds)
-	b.add(prepareTurnRenderedLineSeeds(out))
+	b.add(renderedLines)
 	b.linkSemanticFacts(semanticFacts)
 	m.add("candidates.before_canonical", len(b.candidates))
 	b.score(currentTurn)

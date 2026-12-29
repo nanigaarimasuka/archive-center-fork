@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"hash"
 	"io"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -492,17 +493,37 @@ func (l *prepareTurnMemoryReadingLayout) isCurrentPart(shared prepareTurnMemoryP
 // prepareTurnMemoryPartsDistinct reports whether no two parts have the same
 // key and text.
 func prepareTurnMemoryPartsDistinct(parts []*prepareTurnMemoryFormPart) bool {
-	var index map[string][]string
-	for i, part := range parts {
-		if prepareTurnPartsHave(parts[:i], &index, part) {
+	if len(parts) <= prepareTurnRowPartScanLimit {
+		for i, part := range parts {
+			if prepareTurnPartsHave(parts[:i], nil, part) {
+				return false
+			}
+		}
+		return true
+	}
+	texts := partTextsByKey.Get().(map[string]string)
+	defer func() {
+		clear(texts)
+		partTextsByKey.Put(texts)
+	}()
+	var more map[string][]string // the further texts of a key; rare
+	for _, part := range parts {
+		text, known := texts[part.Key]
+		switch {
+		case !known:
+			texts[part.Key] = part.Text
+			continue
+		case text == part.Text || slices.Contains(more[part.Key], part.Text):
 			return false
+		case more == nil:
+			more = map[string][]string{}
 		}
-		if index != nil {
-			index[part.Key] = append(index[part.Key], part.Text)
-		}
+		more[part.Key] = append(more[part.Key], part.Text)
 	}
 	return true
 }
+
+var partTextsByKey = sync.Pool{New: func() any { return map[string]string{} }}
 
 // prepareTurnLazyFormText is a plan item's minimum context text, rendered when
 // the item is encoded. Normal responses omit the field, so most are never

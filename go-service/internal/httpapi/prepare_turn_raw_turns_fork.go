@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -103,28 +104,19 @@ func prepareTurnDropRawTurnsInRequest(out *prepareTurnInjectionAssembly, facts [
 	if from <= 0 {
 		return facts, summaries
 	}
-	dropped := 0
-	keptFacts := make([]prepareTurnPriorityMemoryCandidate, 0, len(facts))
-	for _, fact := range facts {
-		if prepareTurnOverflowFloorSources[fact.SourceTable] && fact.SourceTurn >= from {
-			dropped++
-			continue
-		}
-		keptFacts = append(keptFacts, fact)
-	}
-	keptSummaries := make([]prepareTurnPriorityTurnSummaryCandidate, 0, len(summaries))
-	for _, summary := range summaries {
-		if summary.SourceTurn >= from {
-			dropped++
-			continue
-		}
-		keptSummaries = append(keptSummaries, summary)
-	}
+	before := len(facts) + len(summaries)
+	facts = slices.DeleteFunc(facts, func(fact prepareTurnPriorityMemoryCandidate) bool {
+		return prepareTurnOverflowFloorSources[fact.SourceTable] && fact.SourceTurn >= from
+	})
+	summaries = slices.DeleteFunc(summaries, func(summary prepareTurnPriorityTurnSummaryCandidate) bool {
+		return summary.SourceTurn >= from
+	})
+	dropped := before - len(facts) - len(summaries)
 	if out.Counts != nil {
 		out.Counts["raw_turns_in_request_from"] = from
 		out.Counts["raw_turn_in_request_excluded"] = dropped
 	}
-	return keptFacts, keptSummaries
+	return facts, summaries
 }
 
 var prepareTurnEvidenceTurnPattern = regexp.MustCompile(`^- \[(?:source turn |vector, turn )([0-9]+)[\],]`)

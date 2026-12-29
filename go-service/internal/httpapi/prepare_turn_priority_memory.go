@@ -316,6 +316,7 @@ func appendPrepareTurnPriorityFactSeeds(out *prepareTurnInjectionAssembly, metad
 		return
 	}
 	parentLineKey := prepareTurnPriorityCleanLine(parentLine)
+	out.PriorityFactSeeds = slices.Grow(out.PriorityFactSeeds, len(facts))
 	for _, fact := range facts {
 		if strings.TrimSpace(fact.Text) == "" {
 			continue
@@ -1134,9 +1135,17 @@ func appendPrepareTurnPriorityMemoryFactSeeds(out *prepareTurnInjectionAssembly,
 	for _, hit := range hits {
 		observations[prepareTurnVectorMemoryRowID(hit)] = sliceFromAny(hit["recall_queries"])
 	}
-	if out.preparation != nil {
-		out.preparation.primePublicMemorySeeds(pool)
+	preparation := out.preparation
+	if preparation == nil {
+		preparation = newPrepareTurnRequestPreparation(&prepareTurnAssemblyCommon{})
 	}
+	preparation.primePublicMemorySeeds(pool)
+	type memorySeeds struct {
+		id    int64
+		key   string
+		seeds []prepareTurnPriorityFactSeed
+	}
+	memories, count := []memorySeeds{}, 0
 	seen := map[string]bool{}
 	for _, item := range pool {
 		key := prepareTurnMemoryLaneKey(item)
@@ -1144,21 +1153,23 @@ func appendPrepareTurnPriorityMemoryFactSeeds(out *prepareTurnInjectionAssembly,
 			continue
 		}
 		seen[key] = true
-		start := len(out.PriorityFactSeeds)
-		preparation := out.preparation
-		if preparation == nil {
-			preparation = newPrepareTurnRequestPreparation(&prepareTurnAssemblyCommon{})
+		if seeds := preparation.publicMemorySeeds(item); len(seeds) > 0 {
+			memories = append(memories, memorySeeds{item.ID, key, seeds})
+			count += len(seeds)
 		}
-		out.PriorityFactSeeds = append(out.PriorityFactSeeds, preparation.publicMemorySeeds(item)...)
-		score, vectorHit := selection.VectorScores[key]
+	}
+	out.PriorityFactSeeds = slices.Grow(out.PriorityFactSeeds, count)
+	for _, memory := range memories {
+		score, vectorHit := selection.VectorScores[memory.key]
 		if !vectorHit {
-			score = selection.RelevantScores[key]
+			score = selection.RelevantScores[memory.key]
 		}
-		for index := start; index < len(out.PriorityFactSeeds); index++ {
-			out.PriorityFactSeeds[index].SourceSelectionScore = prepareTurnPriorityNormalizeScore(score)
-			out.PriorityFactSeeds[index].SourceSelectionScoreObserved = score > 0
-			out.PriorityFactSeeds[index].SourceSelectionScoreIsVector = vectorHit
-			out.PriorityFactSeeds[index].RecallQueries = append([]any{}, observations[item.ID]...)
+		for _, seed := range memory.seeds {
+			seed.SourceSelectionScore = prepareTurnPriorityNormalizeScore(score)
+			seed.SourceSelectionScoreObserved = score > 0
+			seed.SourceSelectionScoreIsVector = vectorHit
+			seed.RecallQueries = append([]any{}, observations[memory.id]...)
+			out.PriorityFactSeeds = append(out.PriorityFactSeeds, seed)
 		}
 	}
 }
@@ -1255,9 +1266,10 @@ type prepareTurnPriorityLexicalText struct {
 // reuse it while each question still computes its own overlap and relevance.
 func prepareTurnPriorityAnalyzeText(text string) prepareTurnPriorityLexicalText {
 	text = prepareTurnMeaningText(text)
-	terms := []prepareTurnPriorityLexicalTerm{}
-	for _, term := range prepareTurnRecallTerms(text) {
-		terms = append(terms, prepareTurnPriorityLexicalTermOf(term))
+	words := prepareTurnRecallTerms(text)
+	terms := make([]prepareTurnPriorityLexicalTerm, len(words))
+	for i, word := range words {
+		terms[i] = prepareTurnPriorityLexicalTermOf(word)
 	}
 	return prepareTurnPriorityLexicalText{terms: terms, needle: normalizePrepareTurnEntityNeedle(text)}
 }
