@@ -228,11 +228,7 @@ func (m *mariadbStore) ListForkLineageRecords(ctx context.Context, chatSessionID
 		limit = 1000
 	}
 	rows, err := m.db.QueryContext(ctx, `
-		SELECT id, contract_version, lineage_state, chat_session_id,
-		       scope_id, parent_scope_id, copied_from_scope_id, copied_from_session_id,
-		       fork_turn, fork_source_message_id, fork_source_role, idempotency_key,
-		       imported_at, divergence_marker, provenance_source,
-		       inheritance_mode, inherited_items_json, created_at, updated_at
+		SELECT `+forkLineageColumns+`
 		FROM session_fork_lineage
 		WHERE chat_session_id = ? AND (? = '' OR scope_id = ?)
 		ORDER BY imported_at DESC, id DESC
@@ -245,30 +241,10 @@ func (m *mariadbStore) ListForkLineageRecords(ctx context.Context, chatSessionID
 
 	var out []ForkLineageRecord
 	for rows.Next() {
-		var item ForkLineageRecord
-		var scopeID, parentScopeID, copiedFromScopeID, copiedFromSessionID sql.NullString
-		var forkTurn sql.NullInt64
-		var forkSourceMessageID, forkSourceRole, idempotencyKey sql.NullString
-		var divergenceMarker, inheritedItemsJSON sql.NullString
-		if err := rows.Scan(
-			&item.ID, &item.ContractVersion, &item.LineageState, &item.ChatSessionID,
-			&scopeID, &parentScopeID, &copiedFromScopeID, &copiedFromSessionID,
-			&forkTurn, &forkSourceMessageID, &forkSourceRole, &idempotencyKey,
-			&item.ImportedAt, &divergenceMarker, &item.ProvenanceSource,
-			&item.InheritanceMode, &inheritedItemsJSON, &item.CreatedAt, &item.UpdatedAt,
-		); err != nil {
+		item, err := scanForkLineage(rows)
+		if err != nil {
 			return nil, err
 		}
-		item.ScopeID = stringFromNull(scopeID)
-		item.ParentScopeID = stringFromNull(parentScopeID)
-		item.CopiedFromScopeID = stringFromNull(copiedFromScopeID)
-		item.CopiedFromSessionID = stringFromNull(copiedFromSessionID)
-		item.ForkTurn = int(forkTurn.Int64)
-		item.ForkSourceMessageID = stringFromNull(forkSourceMessageID)
-		item.ForkSourceRole = stringFromNull(forkSourceRole)
-		item.IdempotencyKey = stringFromNull(idempotencyKey)
-		item.DivergenceMarker = stringFromNull(divergenceMarker)
-		item.InheritedItemsJSON = stringFromNull(inheritedItemsJSON)
 		out = append(out, item)
 	}
 	return out, rows.Err()
@@ -420,44 +396,20 @@ type forkLineageQueryer interface {
 
 func selectForkLineageByIdempotencyKey(ctx context.Context, queryer forkLineageQueryer, chatSessionID, key string, forUpdate bool) (*ForkLineageRecord, error) {
 	query := `
-		SELECT id, contract_version, lineage_state, chat_session_id,
-		       scope_id, parent_scope_id, copied_from_scope_id, copied_from_session_id,
-		       fork_turn, fork_source_message_id, fork_source_role, idempotency_key,
-		       imported_at, divergence_marker, provenance_source, inheritance_mode,
-		       inherited_items_json, created_at, updated_at
+		SELECT ` + forkLineageColumns + `
 		FROM session_fork_lineage
 		WHERE chat_session_id = ? AND idempotency_key = ?
 	`
 	if forUpdate {
 		query += " FOR UPDATE"
 	}
-	var record ForkLineageRecord
-	var scopeID, parentScopeID, copiedFromScopeID, copiedFromSessionID sql.NullString
-	var forkTurn sql.NullInt64
-	var forkSourceMessageID, forkSourceRole, idempotencyKey, divergenceMarker, inheritedItemsJSON sql.NullString
-	err := queryer.QueryRowContext(ctx, query, chatSessionID, key).Scan(
-		&record.ID, &record.ContractVersion, &record.LineageState, &record.ChatSessionID,
-		&scopeID, &parentScopeID, &copiedFromScopeID, &copiedFromSessionID,
-		&forkTurn, &forkSourceMessageID, &forkSourceRole, &idempotencyKey,
-		&record.ImportedAt, &divergenceMarker, &record.ProvenanceSource, &record.InheritanceMode,
-		&inheritedItemsJSON, &record.CreatedAt, &record.UpdatedAt,
-	)
+	record, err := scanForkLineage(queryer.QueryRowContext(ctx, query, chatSessionID, key))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, err
 	}
-	record.ScopeID = stringFromNull(scopeID)
-	record.ParentScopeID = stringFromNull(parentScopeID)
-	record.CopiedFromScopeID = stringFromNull(copiedFromScopeID)
-	record.CopiedFromSessionID = stringFromNull(copiedFromSessionID)
-	record.ForkTurn = int(forkTurn.Int64)
-	record.ForkSourceMessageID = stringFromNull(forkSourceMessageID)
-	record.ForkSourceRole = stringFromNull(forkSourceRole)
-	record.IdempotencyKey = stringFromNull(idempotencyKey)
-	record.DivergenceMarker = stringFromNull(divergenceMarker)
-	record.InheritedItemsJSON = stringFromNull(inheritedItemsJSON)
 	return &record, nil
 }
 

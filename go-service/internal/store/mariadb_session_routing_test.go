@@ -315,7 +315,7 @@ func TestGetWorldlineTopologySnapshotReadsBoundedFamilyAndLineageInOneTransactio
 			AddRow("selected-session").
 			AddRow("root-session").
 			AddRow("route-only-session"))
-	mock.ExpectQuery("(?s)FROM session_fork_lineage.*chat_session_id IN \\(\\?,\\?,\\?\\).*ORDER BY chat_session_id ASC").
+	mock.ExpectQuery("(?s)FROM session_fork_lineage.*chat_session_id IN \\(\\?, \\?, \\?\\).*ORDER BY chat_session_id ASC").
 		WithArgs("selected-session", "root-session", "route-only-session").
 		WillReturnRows(forkLineageRows().AddRow(forkLineageRowValues(record, 41, now)...))
 	mock.ExpectQuery("(?s)FROM chat_logs.*turn_index > 0.*GROUP BY chat_session_id, turn_index.*HAVING MAX\\(CASE.*LOWER\\(TRIM\\(role\\)\\) = 'user'.*CHAR_LENGTH\\(TRIM\\(content\\)\\) > 0.*END\\) = 1.*LOWER\\(TRIM\\(role\\)\\) = 'assistant'.*CHAR_LENGTH\\(TRIM\\(content\\)\\) > 0.*END\\) = 1.*ORDER BY turn_index ASC, chat_session_id ASC.*LIMIT \\?").
@@ -369,10 +369,10 @@ func TestGetWorldlineTopologySnapshotSignalsFamilyTruncationBeforeLineageRead(t 
 			AddRow("selected-session").
 			AddRow("a-route-only").
 			AddRow("z-omitted-parent"))
-	mock.ExpectQuery("(?s)FROM session_fork_lineage.*chat_session_id IN \\(\\?,\\?\\)").
+	mock.ExpectQuery("(?s)FROM session_fork_lineage.*chat_session_id IN \\(\\?, \\?\\)").
 		WithArgs("selected-session", "a-route-only").
 		WillReturnRows(forkLineageRows().AddRow(forkLineageRowValues(record, 42, now)...))
-	mock.ExpectQuery("(?s)FROM chat_logs.*chat_session_id IN \\(\\?,\\?\\).*turn_index > 0.*GROUP BY chat_session_id, turn_index.*HAVING MAX\\(CASE.*'user'.*END\\) = 1.*MAX\\(CASE.*'assistant'.*END\\) = 1.*LIMIT \\?").
+	mock.ExpectQuery("(?s)FROM chat_logs.*chat_session_id IN \\(\\?, \\?\\).*turn_index > 0.*GROUP BY chat_session_id, turn_index.*HAVING MAX\\(CASE.*'user'.*END\\) = 1.*MAX\\(CASE.*'assistant'.*END\\) = 1.*LIMIT \\?").
 		WithArgs("selected-session", "a-route-only", worldlineTopologyCompletedTurnLimit+1).
 		WillReturnRows(sqlmock.NewRows([]string{"chat_session_id", "turn_index"}))
 	mock.ExpectCommit()
