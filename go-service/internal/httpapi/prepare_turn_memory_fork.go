@@ -23,9 +23,8 @@ func newPrepareTurnKnowledgeBoundaryRecord(boundary map[string]any) *prepareTurn
 // The linked-scope graph depends only on immutable request sources. It is read
 // by every carry in one request and never by another request.
 type prepareTurnKnowledgeIndex struct {
-	byRef    map[string][]*prepareTurnKnowledgeBoundaryRecord
-	sessions map[string]string
-	payloads map[string]map[string]any
+	byRef map[string][]*prepareTurnKnowledgeBoundaryRecord // by session and ref
+	rows  map[string]prepareTurnKnowledgeRow               // by table and id
 }
 
 type prepareTurnKnowledgeIndexCache struct {

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
-	"slices"
 	"sort"
 	"strings"
 
@@ -1401,227 +1400,6 @@ func prepareTurnKnowledgeIndexFor(input prepareTurnAssemblyInput) *prepareTurnKn
 	return input.knowledgeIndex.index
 }
 
-func buildPrepareTurnKnowledgeIndex(input prepareTurnAssemblyInput) *prepareTurnKnowledgeIndex {
-	byRef := map[string][]*prepareTurnKnowledgeBoundaryRecord{}
-	sessions := map[string]string{}
-	payloads := map[string]map[string]any{}
-	aliases := map[string][]string{}
-	declaredFacts := map[string]bool{}
-	originalBindings := []struct {
-		origin, session string
-		refs            []string
-		boundaries      []*prepareTurnKnowledgeBoundaryRecord
-	}{}
-	indexed := map[string]map[string]bool{}
-	index := func(session string, refs []string, boundaries []*prepareTurnKnowledgeBoundaryRecord) bool {
-		changed := false
-		for _, ref := range refs {
-			key := session + "\x1f" + ref
-			if indexed[key] == nil {
-				indexed[key] = map[string]bool{}
-			}
-			for _, boundary := range boundaries {
-				if !indexed[key][boundary.encoded] {
-					indexed[key][boundary.encoded] = true
-					byRef[key] = append(byRef[key], boundary)
-					changed = true
-				}
-			}
-		}
-		return changed
-	}
-	addNode := func(key, session string, payload map[string]any, boundaries []map[string]any) []*prepareTurnKnowledgeBoundaryRecord {
-		sessions[key] = session
-		payloads[key] = payload
-		// Only this record's identifiers export acquired scope. Source references
-		// are incoming edges, not aliases for unrelated facts in their parent.
-		ownRefs := map[string]any{}
-		for _, name := range []string{"fact_ref", "fact_id", "canonical_fact_id", "lifecycle_key", "pending_thread_key", "thread_key"} {
-			ownRefs[name] = payload[name]
-		}
-		aliases[key] = appendUniqueStringValues([]string{key}, prepareTurnKnowledgeRefs(ownRefs)...)
-		aliases[key] = appendUniqueStringValues(aliases[key], prepareTurnKnowledgeRefValues(payload["secret_id"])...)
-		for _, name := range []string{"fact_id", "canonical_fact_id", "fact_ref", "secret_id"} {
-			for _, ref := range prepareTurnKnowledgeRefValues(payload[name]) {
-				declaredFacts[session+"\x1f"+ref] = true
-			}
-		}
-		records := make([]*prepareTurnKnowledgeBoundaryRecord, 0, len(boundaries))
-		for _, boundary := range boundaries {
-			if stringFromMap(boundary, "protected_fact_ref") == "" {
-				boundary["protected_fact_ref"] = key
-			}
-			records = append(records, newPrepareTurnKnowledgeBoundaryRecord(boundary))
-		}
-		index(session, aliases[key], records)
-		return records
-	}
-	addSource := func(table string, id int64, session string, payload map[string]any) {
-		key := prepareTurnPriorityStoredOccurrence(table, id, "")
-		if table == "memories" || table == "character_states" {
-			// These aggregate rows provide provenance, not sibling aliases.
-			sessions[key], payloads[key] = session, payload
-			return
-		}
-		addNode(key, session, payload, prepareTurnOwnKnowledgeBoundary(payload))
-	}
-	for _, m := range input.Memories {
-		parsed := parseJSONMapShared(m.SummaryJSON)
-		addSource("memories", m.ID, m.ChatSessionID, parsed)
-		fields := make([]string, 0, len(parsed))
-		for field := range parsed {
-			fields = append(fields, field)
-		}
-		sort.Strings(fields)
-		for _, field := range fields {
-			for ordinal, raw := range sliceFromAny(parsed[field]) {
-				item := mapFromAny(raw)
-				// Reuse the existing scope owner for supplied unknown/suspected/
-				// misinformed metadata, even without a separate visibility flag.
-				guarded := publicMemoryProjectionHasScopedMaterial(item) || len(prepareTurnOwnKnowledgeBoundary(item)) > 0
-				switch field {
-				case "protected_secrets":
-					guarded = protectedSecretRequiresGuard(item, "disclosure_policy")
-				case "character_identity_accuracy":
-					guarded = protectedSecretRequiresGuard(item, "reveal_policy")
-				case "belief_updates", "subjective_entity_memories", "user_interaction_profile", "body_events":
-					guarded = true // Existing scoped extraction buckets.
-				}
-				var boundaries []map[string]any
-				if guarded {
-					boundaries = prepareTurnOwnKnowledgeBoundary(item, true)
-				} else {
-					boundaries = prepareTurnOwnKnowledgeBoundary(map[string]any{"knowledge_boundaries": item["knowledge_boundaries"]})
-				}
-				ref := fmt.Sprintf("memories:%d/%s/%d", m.ID, field, ordinal)
-				for _, boundary := range boundaries {
-					if stringFromMap(boundary, "fact_type") == "" {
-						boundary["fact_type"] = field
-					}
-				}
-				records := addNode(ref, m.ChatSessionID, item, boundaries)
-				originalBindings = append(originalBindings, struct {
-					origin, session string
-					refs            []string
-					boundaries      []*prepareTurnKnowledgeBoundaryRecord
-				}{ref, m.ChatSessionID, prepareTurnKnowledgeRefs(item), records})
-				// An explicit source_memory_id can read original scoped facts. Never
-				// export a child's acquired scope through the aggregate memory row.
-				index(m.ChatSessionID, []string{prepareTurnPriorityStoredOccurrence("memories", m.ID, "")}, records)
-			}
-		}
-	}
-	for _, pt := range input.PendingThreads {
-		p := maps.Clone(parseJSONMapShared(pt.HookMetadataJSON))
-		for k, v := range parseJSONMapShared(pt.DetailsJSON) {
-			if _, ok := p[k]; !ok {
-				p[k] = v
-			}
-		}
-		p["thread_key"] = pt.ThreadKey
-		p["description"] = pt.Description
-		addSource("pending_threads", pt.ID, pt.ChatSessionID, p)
-	}
-	for _, sl := range input.Storylines {
-		p := maps.Clone(parseJSONMapShared(sl.KeyPointsJSON))
-		for key, value := range parseJSONMapShared(sl.OngoingTensionsJSON) {
-			if _, exists := p[key]; !exists {
-				p[key] = value
-			}
-		}
-		p["source_refs"] = appendUniqueStringValues(prepareTurnKnowledgeJSONRefs(sl.KeyPointsJSON), prepareTurnKnowledgeJSONRefs(sl.OngoingTensionsJSON)...)
-		p["description"] = sl.CurrentContext
-		addSource("storylines", sl.ID, sl.ChatSessionID, p)
-	}
-	for _, es := range input.EpisodeSummaries {
-		p := maps.Clone(parseJSONMapShared(es.OpenLoopsJSON))
-		p["source_refs"] = appendUniqueStringValues(prepareTurnKnowledgeJSONRefs(es.OpenLoopsJSON), append(prepareTurnKnowledgeJSONRefs(es.KeyEvents), prepareTurnKnowledgeJSONRefs(es.RelationshipChangesJSON)...)...)
-		p["summary"] = es.SummaryText
-		addSource("episode_summaries", es.ID, es.ChatSessionID, p)
-	}
-	for _, ev := range input.Evidence {
-		p := maps.Clone(parseJSONMapShared(ev.LineageJSON))
-		p["source_refs"] = prepareTurnKnowledgeJSONRefs(ev.LineageJSON)
-		p["text"] = ev.EvidenceText
-		addSource("direct_evidence_records", ev.ID, ev.ChatSessionID, p)
-	}
-	for _, cs := range input.CharacterStates {
-		addSource("character_states", cs.ID, cs.ChatSessionID, map[string]any{"status": parseJSONMapShared(cs.StatusJSON), "personality": parseJSONMapShared(cs.PersonalityJSON), "appearance": parseJSONMapShared(cs.AppearanceJSON), "relationships": parseJSONMapShared(cs.RelationshipsJSON)})
-	}
-	for _, rule := range input.WorldRules {
-		addSource("world_rules", rule.ID, rule.ChatSessionID, parseJSONMapShared(rule.ValueJSON))
-	}
-	for _, layer := range input.CanonicalLayers {
-		addSource("canonical_state_layers", layer.ID, layer.ChatSessionID, parseJSONMapShared(layer.Content))
-	}
-	if pack := input.ResumePack; pack != nil {
-		if chapter := pack.Chapter; chapter != nil {
-			refs := []string{}
-			for _, raw := range []string{chapter.OpenLoopsJSON, chapter.RelationshipChangesJSON, chapter.WorldChangesJSON, chapter.CallbackCandidatesJSON} {
-				refs = appendUniqueStringValues(refs, prepareTurnKnowledgeJSONRefs(raw)...)
-			}
-			addSource("chapter_summaries", chapter.ID, chapter.ChatSessionID, map[string]any{"source_refs": refs})
-		}
-		if arc := pack.Arc; arc != nil {
-			refs := []string{}
-			for _, raw := range []string{arc.KeyTurningPointsJSON, arc.ActivePromisesJSON, arc.UnresolvedDebtsJSON, arc.ResolvedPayoffsJSON, arc.CallbackCandidatesJSON, arc.FuturePayoffCandidatesJSON, arc.IrreversibleTurnsJSON, arc.CallbackDebtsJSON, arc.RelationshipPivotsJSON} {
-				refs = appendUniqueStringValues(refs, prepareTurnKnowledgeJSONRefs(raw)...)
-			}
-			addSource("arc_summaries", arc.ID, arc.ChatSessionID, map[string]any{"source_refs": refs})
-		}
-		if saga := pack.Saga; saga != nil {
-			addSource("saga_digests", saga.ID, saga.ChatSessionID, map[string]any{"source_refs": appendUniqueStringValues(prepareTurnKnowledgeJSONRefs(saga.PersistentFactsJSON), prepareTurnKnowledgeJSONRefs(saga.NeverDropCandidatesJSON)...)})
-		}
-	}
-	for _, entry := range input.CharacterPrivateMemories {
-		addSource("protagonist_entity_memories", entry.ID, entry.SourceChatSessionID, map[string]any{"source_refs": prepareTurnKnowledgeJSONRefs(entry.TagsJSON)})
-	}
-	// Keep original same-fact and record-target bindings. A reference to a
-	// separately declared fact is incoming provenance, not an alias exporting
-	// this fact's own scope to that fact and its other descendants.
-	for _, binding := range originalBindings {
-		item := payloads[binding.origin]
-		if extractionFirstNonEmpty(stringFromMap(item, "fact_id"), stringFromMap(item, "canonical_fact_id"), stringFromMap(item, "fact_ref"), stringFromMap(item, "secret_id")) == "" {
-			index(binding.session, binding.refs, binding.boundaries)
-			continue
-		}
-		for _, ref := range binding.refs {
-			if declaredFacts[binding.session+"\x1f"+ref] && !slices.Contains(aliases[binding.origin], ref) {
-				continue
-			}
-			index(binding.session, []string{ref}, binding.boundaries)
-		}
-	}
-
-	// Follow explicit references through logical downstream records. Aggregate
-	// memory/character rows never become aliases for every co-turn fact.
-	recordKeys := make([]string, 0, len(payloads))
-	for key := range payloads {
-		recordKeys = append(recordKeys, key)
-	}
-	sort.Strings(recordKeys)
-	// Payloads are not changed by indexing; read each record's links once.
-	recordRefs := make(map[string][]string, len(recordKeys))
-	for _, occurrence := range recordKeys {
-		recordRefs[occurrence] = prepareTurnKnowledgeRefs(payloads[occurrence])
-	}
-	for pass := 0; pass < len(payloads); pass++ {
-		changed := false
-		for _, occurrence := range recordKeys {
-			if len(aliases[occurrence]) == 0 {
-				continue
-			}
-			for _, ref := range recordRefs[occurrence] {
-				changed = index(sessions[occurrence], aliases[occurrence], byRef[sessions[occurrence]+"\x1f"+ref]) || changed
-			}
-		}
-		if !changed {
-			break
-		}
-	}
-	return &prepareTurnKnowledgeIndex{byRef: byRef, sessions: sessions, payloads: payloads}
-}
-
 func prepareTurnCarryKnowledgeBoundaries(out *prepareTurnInjectionAssembly, input prepareTurnAssemblyInput) {
 	if out == nil {
 		return
@@ -1630,7 +1408,6 @@ func prepareTurnCarryKnowledgeBoundaries(out *prepareTurnInjectionAssembly, inpu
 		return
 	}
 	graph := prepareTurnKnowledgeIndexFor(input)
-	byRef, sessions, payloads := graph.byRef, graph.sessions, graph.payloads
 	// The shared graph is request-wide. Each carry receives its own copies, so a
 	// later reader of one result never changes another carry's scope records.
 	copies := map[*prepareTurnKnowledgeBoundaryRecord]map[string]any{}
@@ -1646,7 +1423,8 @@ func prepareTurnCarryKnowledgeBoundaries(out *prepareTurnInjectionAssembly, inpu
 		seed := &out.PriorityFactSeeds[i]
 		fact := &seed.Fact
 		occurrence := prepareTurnPriorityStoredOccurrence(seed.SourceTable, int64(intFromAny(seed.SourceRowID, 0)), "")
-		session := sessions[occurrence]
+		row := graph.rows[occurrence]
+		session := row.session
 		if fact.SourceSession != "" {
 			session = fact.SourceSession
 		}
@@ -1658,22 +1436,21 @@ func prepareTurnCarryKnowledgeBoundaries(out *prepareTurnInjectionAssembly, inpu
 				refs = appendUniqueStringValues(refs, seed.SourceRef)
 			}
 		}
-		payload := payloads[occurrence]
 		if seed.SourceTable == "character_states" || (seed.SourceTable == "memories" && (fact.Structured || fact.SourcePath != "")) {
 			// Public arrays may have removed private siblings. Their projected ordinal
 			// is not a canonical fact reference. Typed facts carry their admitted refs
 			// and own scopes; never recover these by indexing the original turn.
-			payload = nil
+			row.refs = nil
 		}
 
-		refs = appendUniqueStringValues(refs, prepareTurnKnowledgeRefs(payload)...)
+		refs = appendUniqueStringValues(refs, row.refs...)
 		boundaries := make([]*prepareTurnKnowledgeBoundaryRecord, 0, len(fact.KnowledgeBoundaries))
 		for _, b := range fact.KnowledgeBoundaries {
 			boundaries = append(boundaries, newPrepareTurnKnowledgeBoundaryRecord(b))
 		}
 		linked := 0
 		for _, ref := range refs {
-			linked += len(byRef[session+"\x1f"+ref])
+			linked += len(graph.byRef[session+"\x1f"+ref])
 		}
 		if len(boundaries) == 0 && linked == 0 {
 			continue
@@ -1702,7 +1479,7 @@ func prepareTurnCarryKnowledgeBoundaries(out *prepareTurnInjectionAssembly, inpu
 			accept(record, func() map[string]any { return record.value })
 		}
 		for _, ref := range refs {
-			for _, record := range byRef[session+"\x1f"+ref] {
+			for _, record := range graph.byRef[session+"\x1f"+ref] {
 				accept(record, func() map[string]any { return copyOf(record) })
 			}
 		}
@@ -1753,7 +1530,13 @@ func prepareTurnKnowledgeRefValues(value any) []string {
 // metadata establishes links; plain string entries remain ordinary content.
 func prepareTurnKnowledgeJSONRefs(raw string) []string {
 	var value any
-	if json.Unmarshal([]byte(raw), &value) != nil {
+	if text := strings.TrimSpace(raw); strings.HasPrefix(text, "{") {
+		parsed := parseJSONMapCached(text) // most were read before
+		if parsed == nil {
+			return nil
+		}
+		value = parsed
+	} else if json.Unmarshal([]byte(raw), &value) != nil {
 		return nil
 	}
 	refs := []string{}
