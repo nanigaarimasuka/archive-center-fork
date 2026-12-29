@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -53,21 +54,9 @@ func statusSchemaDefinitionsFromApprovedProposal(proposal store.StatusSchemaProp
 		if valueKind == "" {
 			return nil, errors.New("status definition " + key + " requires value_kind")
 		}
-		boundsJSON, err := statusSchemaCompactOptionalValue(item["bounds"], "bounds")
-		if err != nil {
-			return nil, errors.New("status definition " + key + ": " + err.Error())
-		}
-		optionsJSON, err := statusSchemaCompactOptionalValue(item["options"], "options")
-		if err != nil {
-			return nil, errors.New("status definition " + key + ": " + err.Error())
-		}
 		defaultValue := item["default_value"]
 		if defaultValue == nil {
 			defaultValue = item["default"]
-		}
-		defaultValueJSON, err := statusSchemaCompactOptionalValue(defaultValue, "default_value")
-		if err != nil {
-			return nil, errors.New("status definition " + key + ": " + err.Error())
 		}
 		definitions = append(definitions, store.StatusSchemaDefinition{
 			ChatSessionID:    proposal.ChatSessionID,
@@ -78,9 +67,9 @@ func statusSchemaDefinitionsFromApprovedProposal(proposal store.StatusSchemaProp
 			Label:            firstNonEmptyStringLocal(stringFromMap(item, "label"), key),
 			OwnerScope:       ownerScope,
 			ValueKind:        valueKind,
-			BoundsJSON:       boundsJSON,
-			OptionsJSON:      optionsJSON,
-			DefaultValueJSON: defaultValueJSON,
+			BoundsJSON:       statusSchemaOptionalValueJSON(item["bounds"]),
+			OptionsJSON:      statusSchemaOptionalValueJSON(item["options"]),
+			DefaultValueJSON: statusSchemaOptionalValueJSON(defaultValue),
 			RegistryState:    "active",
 		})
 	}
@@ -141,13 +130,14 @@ func statusSchemaNormalizeValueKind(raw string) string {
 	}
 }
 
+var statusEventKinds = []string{"set", "change", "reaffirm", "reversal", "recovery", "correction", "reveal", "resolve", "uncertain", "clear", "event_observed", "increase", "decrease", "effect_applied", "effect_expired", "effect_cleared"}
+
 func statusNormalizeEventKind(raw string) string {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "set", "change", "reaffirm", "reversal", "recovery", "correction", "reveal", "resolve", "uncertain", "clear", "event_observed", "increase", "decrease", "effect_applied", "effect_expired", "effect_cleared":
-		return strings.ToLower(strings.TrimSpace(raw))
-	default:
-		return ""
+	kind := strings.ToLower(strings.TrimSpace(raw))
+	if slices.Contains(statusEventKinds, kind) {
+		return kind
 	}
+	return ""
 }
 
 func statusNormalizeEffectKind(raw string) string {
@@ -284,53 +274,40 @@ func statusSchemaCompactJSONObject(raw json.RawMessage, field string) (string, e
 }
 
 func statusSchemaCompactOptionalJSONObject(raw json.RawMessage, field string) (string, error) {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+	if !statusSchemaHasJSON(raw) {
 		return "", nil
 	}
 	return statusSchemaCompactJSONObject(raw, field)
 }
 
-func statusSchemaCompactOptionalRawJSON(raw json.RawMessage, field string) (string, error) {
+// statusSchemaHasJSON tells whether something was sent for a field.
+func statusSchemaHasJSON(raw json.RawMessage) bool {
 	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
-		return "", nil
-	}
-	if !json.Valid(trimmed) {
-		return "", errors.New(field + " must be valid JSON")
-	}
-	var buf bytes.Buffer
-	if err := json.Compact(&buf, trimmed); err != nil {
-		return "", errors.New(field + " must be valid JSON")
-	}
-	return buf.String(), nil
+	return len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null"))
 }
 
-func statusSchemaCompactOptionalValue(raw any, field string) (string, error) {
-	if !hasMeaningfulPayload(raw) {
+func statusSchemaCompactOptionalRawJSON(raw json.RawMessage, field string) (string, error) {
+	if !statusSchemaHasJSON(raw) {
 		return "", nil
 	}
-	b, err := json.Marshal(raw)
-	if err != nil {
-		return "", errors.New(field + " must be JSON serializable")
+	return statusSchemaCompactRawJSON(raw, field)
+}
+
+// statusSchemaOptionalValueJSON is a value that came out of JSON, or nothing
+// when it says nothing.
+func statusSchemaOptionalValueJSON(raw any) string {
+	if !hasMeaningfulPayload(raw) {
+		return ""
 	}
-	var buf bytes.Buffer
-	if err := json.Compact(&buf, b); err != nil {
-		return "", errors.New(field + " must be valid JSON")
-	}
-	return buf.String(), nil
+	return mustCompactJSON(raw)
 }
 
 func statusSchemaCompactRawJSON(raw json.RawMessage, field string) (string, error) {
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+	if !statusSchemaHasJSON(raw) {
 		return "", errors.New(field + " is required")
 	}
-	if !json.Valid(trimmed) {
-		return "", errors.New(field + " must be valid JSON")
-	}
 	var buf bytes.Buffer
-	if err := json.Compact(&buf, trimmed); err != nil {
+	if err := json.Compact(&buf, raw); err != nil {
 		return "", errors.New(field + " must be valid JSON")
 	}
 	return buf.String(), nil
@@ -355,17 +332,9 @@ func firstNonEmptyStringLocal(values ...string) string {
 }
 
 func statusSchemaBoundedLimit(raw string, fallback, minValue, maxValue int) int {
-	value := fallback
-	if strings.TrimSpace(raw) != "" {
-		if parsed, err := strconv.Atoi(strings.TrimSpace(raw)); err == nil {
-			value = parsed
-		}
+	value, err := strconv.Atoi(strings.TrimSpace(raw))
+	if err != nil {
+		value = fallback
 	}
-	if value < minValue {
-		return minValue
-	}
-	if value > maxValue {
-		return maxValue
-	}
-	return value
+	return min(max(value, minValue), maxValue)
 }

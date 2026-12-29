@@ -10,157 +10,66 @@ import (
 )
 
 func (s *Server) indexStatusSchemaProposal(ctx context.Context, proposal store.StatusSchemaProposal, clientMeta map[string]any, explicitVector []float32) statusSchemaVectorIndex {
-	docID := statusSchemaVectorDocumentID(proposal)
-	sourceRowID := strconv.FormatInt(proposal.ID, 10)
-	out := statusSchemaVectorIndex{
-		Status:      "skipped",
-		Attempted:   false,
-		DocumentID:  docID,
-		Tier:        "status_schema_proposal",
-		SourceTable: "status_schema_proposals",
-		SourceRowID: sourceRowID,
-	}
-	if proposal.ID <= 0 || strings.TrimSpace(proposal.ChatSessionID) == "" {
-		out.Reason = "proposal_row_not_persisted"
-		return out
-	}
-	if s.Vector == nil {
-		out.Reason = "vector_not_configured"
-		return out
-	}
-	if strings.TrimSpace(s.Cfg.ChromaEndpoint) == "" {
-		out.Reason = "chroma_endpoint_not_configured"
-		return out
-	}
-	documentText := statusSchemaVectorDocumentText(proposal)
-	out.DocumentChars = len([]rune(documentText))
-	embedding := append([]float32(nil), explicitVector...)
-	if len(embedding) > 0 {
-		out.EmbeddingMode = "request_vector"
-	}
-	if len(embedding) == 0 {
-		for _, key := range []string{"status_schema_vector", "chroma_document_vector", "schema_embedding"} {
-			if candidate := clientMetaFloat32Vector(clientMeta, key); len(candidate) > 0 {
-				embedding = candidate
-				out.EmbeddingMode = "client_meta:" + key
-				break
-			}
-		}
-	}
-	if len(embedding) == 0 {
-		cfg := s.completeTurnExtractionConfig(clientMeta).Embedder
-		if !cfg.hasConfig() {
-			out.Reason = "missing_embedding_config"
-			return out
-		}
-		embeddingJSON, model, err := callEmbedding(ctx, cfg, documentText)
-		if err != nil {
-			out.Status = "failed"
-			out.Attempted = true
-			out.Reason = "embedding_error: " + err.Error()
-			return out
-		}
-		embedding = parseFloat32JSONList(embeddingJSON)
-		out.EmbeddingMode = "backend_embedding"
-		out.EmbeddingModel = model
-	}
-	if len(embedding) == 0 {
-		out.Reason = "empty_embedding"
-		return out
-	}
-	out.Attempted = true
-	doc := archvector.VectorDocument{
-		ID:            docID,
-		Embedding:     embedding,
-		Tier:          "status_schema_proposal",
-		ChatSessionID: proposal.ChatSessionID,
-		SourceTable:   "status_schema_proposals",
-		SourceRowID:   sourceRowID,
-		SchemaVersion: statusSchemaContractVersion,
-		DocumentText:  documentText,
-	}
-	if err := s.Vector.Upsert(ctx, proposal.ChatSessionID, []archvector.VectorDocument{doc}); err != nil {
-		out.Status = "failed"
-		out.Reason = "vector_upsert_error: " + err.Error()
-		return out
-	}
-	out.Status = "ok"
-	return out
+	return s.indexStatusDocument(ctx, archvector.VectorDocument{
+		ID: statusSchemaVectorDocumentID(proposal), Embedding: explicitVector, Tier: "status_schema_proposal", ChatSessionID: proposal.ChatSessionID,
+		SourceTable: "status_schema_proposals", SourceRowID: strconv.FormatInt(proposal.ID, 10), SchemaVersion: statusSchemaContractVersion, DocumentText: statusSchemaVectorDocumentText(proposal),
+	}, clientMeta, "proposal_row_not_persisted", "status_schema_vector", "chroma_document_vector", "schema_embedding")
 }
 
 func (s *Server) indexStatusSchemaDefinition(ctx context.Context, definition store.StatusSchemaDefinition, clientMeta map[string]any, explicitVector []float32) statusSchemaVectorIndex {
-	docID := statusSchemaDefinitionVectorDocumentID(definition)
-	sourceRowID := strconv.FormatInt(definition.ID, 10)
-	out := statusSchemaVectorIndex{
-		Status:      "skipped",
-		Attempted:   false,
-		DocumentID:  docID,
-		Tier:        "status_schema_definition",
-		SourceTable: "status_schema_registry",
-		SourceRowID: sourceRowID,
-	}
-	if definition.ID <= 0 || strings.TrimSpace(definition.ChatSessionID) == "" {
-		out.Reason = "registry_row_not_persisted"
-		return out
-	}
-	if s.Vector == nil {
+	return s.indexStatusDocument(ctx, archvector.VectorDocument{
+		ID: statusSchemaDefinitionVectorDocumentID(definition), Embedding: explicitVector, Tier: "status_schema_definition", ChatSessionID: definition.ChatSessionID,
+		SourceTable: "status_schema_registry", SourceRowID: strconv.FormatInt(definition.ID, 10), SchemaVersion: statusSchemaRegistryContractVersion, DocumentText: statusSchemaDefinitionVectorDocumentText(definition),
+	}, clientMeta, "registry_row_not_persisted", "status_registry_vector", "status_schema_vector", "schema_embedding")
+}
+
+// indexStatusDocument makes a document searchable. Its vector is the one it
+// has, one of clientMeta under vectorKeys, or a new one.
+func (s *Server) indexStatusDocument(ctx context.Context, doc archvector.VectorDocument, clientMeta map[string]any, notPersisted string, vectorKeys ...string) statusSchemaVectorIndex {
+	out := statusSchemaVectorIndex{Status: "skipped", DocumentID: doc.ID, Tier: doc.Tier, SourceTable: doc.SourceTable, SourceRowID: doc.SourceRowID}
+	switch {
+	case doc.ID == "" || strings.TrimSpace(doc.ChatSessionID) == "":
+		out.Reason = notPersisted
+	case s.Vector == nil:
 		out.Reason = "vector_not_configured"
-		return out
-	}
-	if strings.TrimSpace(s.Cfg.ChromaEndpoint) == "" {
+	case strings.TrimSpace(s.Cfg.ChromaEndpoint) == "":
 		out.Reason = "chroma_endpoint_not_configured"
+	}
+	if out.Reason != "" {
 		return out
 	}
-	documentText := statusSchemaDefinitionVectorDocumentText(definition)
-	out.DocumentChars = len([]rune(documentText))
-	embedding := append([]float32(nil), explicitVector...)
-	if len(embedding) > 0 {
+	out.DocumentChars = len([]rune(doc.DocumentText))
+	if len(doc.Embedding) > 0 {
 		out.EmbeddingMode = "request_vector"
 	}
-	if len(embedding) == 0 {
-		for _, key := range []string{"status_registry_vector", "status_schema_vector", "schema_embedding"} {
-			if candidate := clientMetaFloat32Vector(clientMeta, key); len(candidate) > 0 {
-				embedding = candidate
-				out.EmbeddingMode = "client_meta:" + key
-				break
-			}
+	for _, key := range vectorKeys {
+		if len(doc.Embedding) > 0 {
+			break
 		}
+		doc.Embedding, out.EmbeddingMode = clientMetaFloat32Vector(clientMeta, key), "client_meta:"+key
 	}
-	if len(embedding) == 0 {
+	if len(doc.Embedding) == 0 {
+		out.EmbeddingMode = ""
 		cfg := s.completeTurnExtractionConfig(clientMeta).Embedder
 		if !cfg.hasConfig() {
 			out.Reason = "missing_embedding_config"
 			return out
 		}
-		embeddingJSON, model, err := callEmbedding(ctx, cfg, documentText)
+		embeddingJSON, model, err := callEmbedding(ctx, cfg, doc.DocumentText)
 		if err != nil {
-			out.Status = "failed"
-			out.Attempted = true
-			out.Reason = "embedding_error: " + err.Error()
+			out.Status, out.Attempted, out.Reason = "failed", true, "embedding_error: "+err.Error()
 			return out
 		}
-		embedding = parseFloat32JSONList(embeddingJSON)
-		out.EmbeddingMode = "backend_embedding"
-		out.EmbeddingModel = model
+		doc.Embedding = parseFloat32JSONList(embeddingJSON)
+		out.EmbeddingMode, out.EmbeddingModel = "backend_embedding", model
 	}
-	if len(embedding) == 0 {
+	if len(doc.Embedding) == 0 {
 		out.Reason = "empty_embedding"
 		return out
 	}
 	out.Attempted = true
-	doc := archvector.VectorDocument{
-		ID:            docID,
-		Embedding:     embedding,
-		Tier:          "status_schema_definition",
-		ChatSessionID: definition.ChatSessionID,
-		SourceTable:   "status_schema_registry",
-		SourceRowID:   sourceRowID,
-		SchemaVersion: statusSchemaRegistryContractVersion,
-		DocumentText:  documentText,
-	}
-	if err := s.Vector.Upsert(ctx, definition.ChatSessionID, []archvector.VectorDocument{doc}); err != nil {
-		out.Status = "failed"
-		out.Reason = "vector_upsert_error: " + err.Error()
+	if err := s.Vector.Upsert(ctx, doc.ChatSessionID, []archvector.VectorDocument{doc}); err != nil {
+		out.Status, out.Reason = "failed", "vector_upsert_error: "+err.Error()
 		return out
 	}
 	out.Status = "ok"

@@ -155,64 +155,6 @@ func statusQueryProjectionPolicyValue() statusQueryProjectionPolicy {
 	}
 }
 
-func emptyStatusSchemaListResponse(sid, state string) statusSchemaListResponse {
-	return statusSchemaListResponse{
-		Status:          "ok",
-		ContractVersion: statusSchemaContractVersion,
-		ChatSessionID:   sid,
-		ProposalState:   state,
-		Proposals:       []statusSchemaProposalResponse{},
-		Counts:          statusSchemaCounts{},
-		TruthBoundary:   statusSchemaTruthBoundaryValue(),
-		VectorPolicy:    statusSchemaVectorPolicyValue(),
-	}
-}
-
-func statusSchemaEmptyRegistryListResponse(sid, state string) statusSchemaRegistryListResponse {
-	return statusSchemaRegistryListResponse{
-		Status:          "ok",
-		ContractVersion: statusSchemaRegistryContractVersion,
-		ChatSessionID:   sid,
-		RegistryState:   state,
-		Definitions:     []store.StatusSchemaDefinition{},
-		Counts:          map[string]int{"total": 0},
-		RegistryPolicy:  statusSchemaRegistryPolicyValue(),
-	}
-}
-
-func statusCurrentValueEmptyListResponse(sid string) statusCurrentValueListResponse {
-	return statusCurrentValueListResponse{
-		Status:          "ok",
-		ContractVersion: statusSchemaValueContractVersion,
-		ChatSessionID:   sid,
-		Values:          []store.StatusCurrentValue{},
-		Counts:          map[string]int{"total": 0},
-		Policy:          statusCurrentValuePolicyValue(),
-	}
-}
-
-func statusChangeEventEmptyListResponse(sid string) statusChangeEventListResponse {
-	return statusChangeEventListResponse{
-		Status:          "ok",
-		ContractVersion: statusSchemaLifecycleContractVersion,
-		ChatSessionID:   sid,
-		Events:          []store.StatusChangeEvent{},
-		Counts:          map[string]int{"total": 0},
-		Policy:          statusLifecyclePolicyValue(),
-	}
-}
-
-func statusEffectEmptyListResponse(sid string) statusEffectListResponse {
-	return statusEffectListResponse{
-		Status:          "ok",
-		ContractVersion: statusSchemaLifecycleContractVersion,
-		ChatSessionID:   sid,
-		Effects:         []store.StatusEffect{},
-		Counts:          map[string]int{"total": 0},
-		Policy:          statusLifecyclePolicyValue(),
-	}
-}
-
 func statusSchemaRegistryCounts(definitions []store.StatusSchemaDefinition) map[string]int {
 	counts := map[string]int{"total": len(definitions)}
 	for _, definition := range definitions {
@@ -271,33 +213,18 @@ func statusProjectionCounts(items []statusProjectionItem) map[string]int {
 	return counts
 }
 
+// statusQueryResultState tells how far the found items answer the query.
 func statusQueryResultState(items []statusProjectionItem) string {
-	if len(items) == 0 {
-		return "not_found"
-	}
-	hasAnswered := false
-	hasExternalRequired := false
-	hasMissingArchive := false
+	result := "archive_value_missing"
 	for _, item := range items {
 		switch item.ValueSource {
 		case "archive_current", "external_runtime":
-			hasAnswered = true
+			return "answered"
 		case "external_value_required":
-			hasExternalRequired = true
-		case "archive_value_missing":
-			hasMissingArchive = true
+			result = "external_value_required"
 		}
 	}
-	if hasAnswered {
-		return "answered"
-	}
-	if hasExternalRequired {
-		return "external_value_required"
-	}
-	if hasMissingArchive {
-		return "archive_value_missing"
-	}
-	return "not_found"
+	return result
 }
 
 func statusQueryProposalGateResponse(sid string, req statusQueryRequest, reason string) statusQueryResponse {
@@ -359,99 +286,69 @@ func statusProposalTemplate(req statusQueryRequest, key string) map[string]any {
 	}
 }
 
-func (s *Server) buildStatusProjection(ctx context.Context, sid string, definitions []store.StatusSchemaDefinition, ownerScope, ownerID, statusKey, requestedAuthority, requestedDensity string, externalValues []statusExternalRuntimeValue, queryFocused bool) []statusProjectionItem {
-	values := statusLoadCurrentValues(ctx, s.Store, sid, ownerScope, ownerID, statusKey)
-	effects := statusLoadActiveEffects(ctx, s.Store, sid, ownerScope, ownerID)
+func (s *Server) buildStatusProjection(ctx context.Context, query statusListQuery, definitions []store.StatusSchemaDefinition, requestedAuthority, requestedDensity string, externalValues []statusExternalRuntimeValue, queryFocused bool) ([]statusProjectionItem, error) {
+	values, err := s.statusCurrentValues(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	effects, err := s.statusEffects(ctx, query, "active")
+	if err != nil {
+		return nil, err
+	}
 	external := statusNormalizeExternalValues(externalValues)
 	out := make([]statusProjectionItem, 0, len(definitions))
 	for _, definition := range definitions {
-		authority := statusDefinitionAuthorityMode(definition, requestedAuthority)
 		density := statusDefinitionProjectionDensity(definition, requestedDensity, queryFocused)
+		authority := statusDefinitionAuthorityMode(definition, requestedAuthority)
+		add := func(source, text string) *statusProjectionItem {
+			out = append(out, statusProjectionItem{
+				Definition: definition, AuthorityMode: authority, ValueSource: source, Density: density,
+				ProjectionText: extractionFirstNonEmpty(definition.Label, definition.StatusKey) + ": " + text,
+			})
+			return &out[len(out)-1]
+		}
 		if authority == "external_runtime" {
-			matches := statusExternalValuesForDefinition(external, definition, ownerID)
-			if len(matches) == 0 {
-				if queryFocused {
-					out = append(out, statusProjectionItem{
-						Definition:     definition,
-						AuthorityMode:  authority,
-						ValueSource:    "external_value_required",
-						Density:        density,
-						ProjectionText: statusProjectionText(definition, nil, nil, nil, "external_value_required", density),
-					})
-				}
-				continue
+			matches := statusExternalValuesForDefinition(external, definition, query.ownerID)
+			if len(matches) == 0 && queryFocused {
+				add("external_value_required", "delegated to external runtime; value not supplied")
 			}
-			for _, ext := range matches {
-				extCopy := ext
-				item := statusProjectionItem{
-					Definition:     definition,
-					AuthorityMode:  authority,
-					ValueSource:    "external_runtime",
-					Density:        density,
-					ProjectionText: statusProjectionText(definition, nil, &extCopy, nil, "external_runtime", density),
-				}
+			for _, value := range matches {
 				if density == "full" {
-					item.ExternalRuntime = &extCopy
+					add("external_runtime", value.ValueJSON+" (external_runtime)").ExternalRuntime = &value
+				} else {
+					add("external_runtime", "external runtime value available")
 				}
-				out = append(out, item)
 			}
 			continue
 		}
-		matchedValues := statusValuesForDefinition(values, definition, ownerID)
-		if len(matchedValues) == 0 {
-			if queryFocused {
-				out = append(out, statusProjectionItem{
-					Definition:     definition,
-					AuthorityMode:  "archive_canonical",
-					ValueSource:    "archive_value_missing",
-					Density:        density,
-					ProjectionText: statusProjectionText(definition, nil, nil, nil, "archive_value_missing", density),
-				})
-			}
-			continue
+		matches := statusValuesForDefinition(values, definition, query.ownerID)
+		if len(matches) == 0 && queryFocused {
+			add("archive_value_missing", "registered but no archive current value")
 		}
-		for _, value := range matchedValues {
-			valueCopy := value
-			effectMatches := statusEffectsForValue(effects, valueCopy)
-			item := statusProjectionItem{
-				Definition:     definition,
-				AuthorityMode:  "archive_canonical",
-				ValueSource:    "archive_current",
-				Density:        density,
-				ProjectionText: statusProjectionText(definition, &valueCopy, nil, effectMatches, "archive_current", density),
-			}
+		for _, value := range matches {
+			active := statusEffectsForValue(effects, value)
+			count := "; active_effects=" + strconv.Itoa(len(active))
 			if density == "full" {
-				item.Value = &valueCopy
-				item.Effects = effectMatches
+				item := add("archive_current", value.ValueJSON+count)
+				item.Value, item.Effects = &value, active
+			} else {
+				add("archive_current", "current value available"+count)
 			}
-			out = append(out, item)
 		}
 	}
-	return out
+	return out, nil
 }
 
-func statusLoadCurrentValues(ctx context.Context, st store.Store, sid, ownerScope, ownerID, statusKey string) []store.StatusCurrentValue {
-	valueStore, ok := st.(store.StatusCurrentValueStore)
-	if !ok {
-		return nil
-	}
-	values, err := valueStore.ListStatusCurrentValues(ctx, sid, ownerScope, ownerID, statusKey, statusSchemaMaxListLimit)
-	if err != nil {
-		return nil
-	}
-	return values
+func (s *Server) statusCurrentValues(ctx context.Context, query statusListQuery) ([]store.StatusCurrentValue, error) {
+	return statusRowsOf(s, func(st store.StatusCurrentValueStore) ([]store.StatusCurrentValue, error) {
+		return st.ListStatusCurrentValues(ctx, query.sid, query.ownerScope, query.ownerID, query.statusKey, query.limit)
+	})
 }
 
-func statusLoadActiveEffects(ctx context.Context, st store.Store, sid, ownerScope, ownerID string) []store.StatusEffect {
-	lifecycle, ok := st.(store.StatusLifecycleStore)
-	if !ok {
-		return nil
-	}
-	effects, err := lifecycle.ListStatusEffects(ctx, sid, ownerScope, ownerID, "active", statusSchemaMaxListLimit)
-	if err != nil {
-		return nil
-	}
-	return effects
+func (s *Server) statusEffects(ctx context.Context, query statusListQuery, state string) ([]store.StatusEffect, error) {
+	return statusRowsOf(s, func(st store.StatusLifecycleStore) ([]store.StatusEffect, error) {
+		return st.ListStatusEffects(ctx, query.sid, query.ownerScope, query.ownerID, state, query.limit)
+	})
 }
 
 func statusMatchDefinitions(definitions []store.StatusSchemaDefinition, statusKey string, candidateKeys []string, queryText, ownerScope string) []store.StatusSchemaDefinition {
@@ -487,17 +384,9 @@ func statusMatchDefinitions(definitions []store.StatusSchemaDefinition, statusKe
 }
 
 func statusFilterDefinitions(definitions []store.StatusSchemaDefinition, statusKey, ownerScope string) []store.StatusSchemaDefinition {
-	out := make([]store.StatusSchemaDefinition, 0, len(definitions))
-	for _, definition := range definitions {
-		if statusKey != "" && definition.StatusKey != statusKey {
-			continue
-		}
-		if ownerScope != "" && definition.OwnerScope != ownerScope {
-			continue
-		}
-		out = append(out, definition)
-	}
-	return out
+	return keepOnly(definitions, func(definition store.StatusSchemaDefinition) bool {
+		return (statusKey == "" || definition.StatusKey == statusKey) && (ownerScope == "" || definition.OwnerScope == ownerScope)
+	})
 }
 
 func statusNormalizeExternalValues(values []statusExternalRuntimeValue) []statusExternalRuntimeProjection {
@@ -528,41 +417,32 @@ func statusNormalizeExternalValues(values []statusExternalRuntimeValue) []status
 }
 
 func statusValuesForDefinition(values []store.StatusCurrentValue, definition store.StatusSchemaDefinition, ownerID string) []store.StatusCurrentValue {
-	out := make([]store.StatusCurrentValue, 0, len(values))
-	for _, value := range values {
-		if value.StatusKey != definition.StatusKey || value.OwnerScope != definition.OwnerScope {
-			continue
-		}
-		if ownerID != "" && value.OwnerID != ownerID {
-			continue
-		}
-		out = append(out, value)
-	}
-	return out
+	return keepOnly(values, func(value store.StatusCurrentValue) bool {
+		return value.StatusKey == definition.StatusKey && value.OwnerScope == definition.OwnerScope && (ownerID == "" || value.OwnerID == ownerID)
+	})
 }
 
 func statusEffectsForValue(effects []store.StatusEffect, value store.StatusCurrentValue) []store.StatusEffect {
-	out := make([]store.StatusEffect, 0, len(effects))
-	for _, effect := range effects {
-		if effect.StatusKey == value.StatusKey && effect.OwnerScope == value.OwnerScope && effect.OwnerID == value.OwnerID {
-			out = append(out, effect)
+	return keepOnly(effects, func(effect store.StatusEffect) bool {
+		return effect.StatusKey == value.StatusKey && effect.OwnerScope == value.OwnerScope && effect.OwnerID == value.OwnerID
+	})
+}
+
+// keepOnly is a new list of the items that fit.
+func keepOnly[T any](items []T, fits func(T) bool) []T {
+	out := make([]T, 0, len(items))
+	for _, item := range items {
+		if fits(item) {
+			out = append(out, item)
 		}
 	}
 	return out
 }
 
 func statusExternalValuesForDefinition(values []statusExternalRuntimeProjection, definition store.StatusSchemaDefinition, ownerID string) []statusExternalRuntimeProjection {
-	out := make([]statusExternalRuntimeProjection, 0, len(values))
-	for _, value := range values {
-		if value.StatusKey != definition.StatusKey || value.OwnerScope != definition.OwnerScope {
-			continue
-		}
-		if ownerID != "" && value.OwnerID != ownerID {
-			continue
-		}
-		out = append(out, value)
-	}
-	return out
+	return keepOnly(values, func(value statusExternalRuntimeProjection) bool {
+		return value.StatusKey == definition.StatusKey && value.OwnerScope == definition.OwnerScope && (ownerID == "" || value.OwnerID == ownerID)
+	})
 }
 
 func statusDefinitionAuthorityMode(definition store.StatusSchemaDefinition, requested string) string {
@@ -615,59 +495,12 @@ func statusDefinitionOptions(definition store.StatusSchemaDefinition) map[string
 }
 
 func statusOptionString(options map[string]any, key string) string {
-	if len(options) == 0 {
-		return ""
-	}
-	switch value := options[key].(type) {
-	case string:
-		return value
-	default:
-		return ""
-	}
+	text, _ := options[key].(string)
+	return text
 }
 
 func statusOptionBool(options map[string]any, key string) bool {
-	if len(options) == 0 {
-		return false
-	}
-	switch value := options[key].(type) {
-	case bool:
-		return value
-	case string:
-		return strings.EqualFold(value, "true") || strings.EqualFold(value, "yes")
-	default:
-		return false
-	}
-}
-
-func statusProjectionText(definition store.StatusSchemaDefinition, value *store.StatusCurrentValue, external *statusExternalRuntimeProjection, effects []store.StatusEffect, source, density string) string {
-	key := strings.TrimSpace(definition.StatusKey)
-	label := strings.TrimSpace(definition.Label)
-	if label == "" {
-		label = key
-	}
-	switch source {
-	case "archive_current":
-		if value == nil {
-			return label + ": archive current value unavailable"
-		}
-		if density == "light" {
-			return label + ": current value available; active_effects=" + strconv.Itoa(len(effects))
-		}
-		return label + ": " + value.ValueJSON + "; active_effects=" + strconv.Itoa(len(effects))
-	case "external_runtime":
-		if external == nil {
-			return label + ": external runtime value unavailable"
-		}
-		if density == "light" {
-			return label + ": external runtime value available"
-		}
-		return label + ": " + external.ValueJSON + " (external_runtime)"
-	case "external_value_required":
-		return label + ": delegated to external runtime; value not supplied"
-	case "archive_value_missing":
-		return label + ": registered but no archive current value"
-	default:
-		return label + ": status projection unavailable"
-	}
+	yes, _ := options[key].(bool)
+	text := statusOptionString(options, key)
+	return yes || strings.EqualFold(text, "true") || strings.EqualFold(text, "yes")
 }

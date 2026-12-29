@@ -3,6 +3,7 @@ package httpapi
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
@@ -405,10 +406,109 @@ func (s *Server) registerStatusSchemaRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+statusSchemaProjectionRoute, s.handleStatusProjection)
 }
 
+// statusRowsOf lists rows. A store without them has none.
+func statusRowsOf[S, T any](s *Server, list func(S) ([]T, error)) ([]T, error) {
+	st, ok := s.Store.(S)
+	if !ok {
+		return []T{}, nil
+	}
+	rows, err := list(st)
+	if errors.Is(err, store.ErrNotEnabled) {
+		return []T{}, nil
+	}
+	return nonNilSlice(rows), err
+}
+
+// statusStoreOf is the part of the store a route writes to. Without it the
+// request is answered here.
+func statusStoreOf[S any](s *Server, w http.ResponseWriter, what string) (S, bool) {
+	st, ok := s.Store.(S)
+	if !ok {
+		writeError(w, http.StatusServiceUnavailable, "store_unavailable", what+" is not available")
+	}
+	return st, ok
+}
+
+// writeStatusStoreError answers with an error of the store named by what.
+func writeStatusStoreError(w http.ResponseWriter, err error, what, missing string) {
+	switch {
+	case errors.Is(err, store.ErrNotEnabled):
+		writeError(w, http.StatusServiceUnavailable, "store_unavailable", what+" is not enabled")
+	case errors.Is(err, store.ErrNotFound):
+		writeError(w, http.StatusNotFound, "not_found", missing+" not found")
+	default:
+		writeError(w, http.StatusInternalServerError, "store_error", err.Error())
+	}
+}
+
+// writeStatusRequestError answers why a value, event or effect was not taken.
+func writeStatusRequestError(w http.ResponseWriter, err error) {
+	var failed statusRegistryError
+	switch {
+	case !errors.As(err, &failed):
+		writeError(w, http.StatusBadRequest, CodeMissingParam, err.Error())
+	case errors.Is(err, store.ErrNotFound):
+		writeError(w, http.StatusBadRequest, "status_schema_not_found", "active status schema definition not found")
+	default:
+		writeStatusStoreError(w, failed.error, statusRegistryStoreName, "")
+	}
+}
+
+const (
+	statusProposalStoreName  = "status schema proposal store"
+	statusRegistryStoreName  = "status schema registry store"
+	statusValueStoreName     = "status current value store"
+	statusLifecycleStoreName = "status lifecycle store"
+)
+
+// readStatusBody reads the JSON of a request, or answers that it is none.
+func readStatusBody(w http.ResponseWriter, r *http.Request, into any) bool {
+	if err := json.NewDecoder(r.Body).Decode(into); err != nil {
+		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return false
+	}
+	return true
+}
+
+func statusPathID(w http.ResponseWriter, r *http.Request) (int64, bool) {
+	id, err := strconv.ParseInt(strings.TrimSpace(r.PathValue("id")), 10, 64)
+	if err != nil || id <= 0 {
+		writeError(w, http.StatusBadRequest, CodeMissingParam, "valid id is required")
+		return 0, false
+	}
+	return id, true
+}
+
+// statusListQuery is what every list can be narrowed by.
+type statusListQuery struct {
+	sid, ownerScope, ownerID, statusKey string
+	limit                               int
+}
+
+func readStatusListQuery(w http.ResponseWriter, r *http.Request) (statusListQuery, bool) {
+	values := r.URL.Query()
+	query := statusListQuery{
+		sid:       strings.TrimSpace(r.PathValue("chat_session_id")),
+		ownerID:   strings.TrimSpace(values.Get("owner_id")),
+		statusKey: strings.TrimSpace(values.Get("status_key")),
+		limit:     statusSchemaBoundedLimit(values.Get("limit"), statusSchemaDefaultListLimit, statusSchemaMinListLimit, statusSchemaMaxListLimit),
+	}
+	err := errors.New("chat_session_id is required")
+	if query.sid != "" {
+		query.ownerScope, err = statusSchemaOptionalOwnerScope(values.Get("owner_scope"))
+	}
+	if err == nil && query.statusKey != "" && !statusSchemaValidKey(query.statusKey) {
+		err = errors.New("status_key is invalid")
+	}
+	if err != nil {
+		writeError(w, http.StatusBadRequest, CodeMissingParam, err.Error())
+	}
+	return query, err == nil
+}
+
 func (s *Server) handleStatusSchemaList(w http.ResponseWriter, r *http.Request) {
-	sid := strings.TrimSpace(r.PathValue("chat_session_id"))
-	if sid == "" {
-		writeError(w, http.StatusBadRequest, CodeMissingParam, "chat_session_id is required")
+	query, ok := readStatusListQuery(w, r)
+	if !ok {
 		return
 	}
 	state, err := statusSchemaNormalizeOptionalProposalState(firstNonEmptyQuery(r, "proposal_state", "state"))
@@ -416,34 +516,25 @@ func (s *Server) handleStatusSchemaList(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, CodeMissingParam, err.Error())
 		return
 	}
-	limit := statusSchemaBoundedLimit(r.URL.Query().Get("limit"), statusSchemaDefaultListLimit, statusSchemaMinListLimit, statusSchemaMaxListLimit)
-
-	ps, ok := s.Store.(store.StatusSchemaProposalStore)
-	if !ok {
-		writeJSON(w, http.StatusOK, emptyStatusSchemaListResponse(sid, state))
-		return
-	}
-	proposals, err := ps.ListStatusSchemaProposals(r.Context(), sid, state, limit)
+	proposals, err := statusRowsOf(s, func(st store.StatusSchemaProposalStore) ([]store.StatusSchemaProposal, error) {
+		return st.ListStatusSchemaProposals(r.Context(), query.sid, state, query.limit)
+	})
 	if err != nil {
-		if errors.Is(err, store.ErrNotEnabled) {
-			writeJSON(w, http.StatusOK, emptyStatusSchemaListResponse(sid, state))
-			return
-		}
-		writeError(w, http.StatusInternalServerError, "store_error", err.Error())
+		writeStatusStoreError(w, err, statusProposalStoreName, "proposals")
 		return
 	}
 	resp := statusSchemaListResponse{
 		Status:          "ok",
 		ContractVersion: statusSchemaContractVersion,
-		ChatSessionID:   sid,
+		ChatSessionID:   query.sid,
 		ProposalState:   state,
 		Proposals:       make([]statusSchemaProposalResponse, 0, len(proposals)),
+		Counts:          statusSchemaCounts{Total: len(proposals)},
 		TruthBoundary:   statusSchemaTruthBoundaryValue(),
 		VectorPolicy:    statusSchemaVectorPolicyValue(),
 	}
 	for _, proposal := range proposals {
 		resp.Proposals = append(resp.Proposals, statusSchemaProposalFromStore(proposal))
-		resp.Counts.Total++
 		switch proposal.ProposalState {
 		case "pending_review":
 			resp.Counts.PendingReview++
@@ -459,14 +550,12 @@ func (s *Server) handleStatusSchemaList(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleStatusSchemaCreate(w http.ResponseWriter, r *http.Request) {
-	ps, ok := s.Store.(store.StatusSchemaProposalStore)
+	ps, ok := statusStoreOf[store.StatusSchemaProposalStore](s, w, statusProposalStoreName)
 	if !ok {
-		writeError(w, http.StatusServiceUnavailable, "store_unavailable", "status schema proposal store is not available")
 		return
 	}
 	var req statusSchemaCreateRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
+	if !readStatusBody(w, r, &req) {
 		return
 	}
 	proposal, err := statusSchemaProposalFromCreateRequest(req)
@@ -476,11 +565,7 @@ func (s *Server) handleStatusSchemaCreate(w http.ResponseWriter, r *http.Request
 	}
 	saved, err := ps.SaveStatusSchemaProposal(r.Context(), proposal)
 	if err != nil {
-		if errors.Is(err, store.ErrNotEnabled) {
-			writeError(w, http.StatusServiceUnavailable, "store_unavailable", "status schema proposal store is not enabled")
-			return
-		}
-		writeError(w, http.StatusInternalServerError, "store_error", err.Error())
+		writeStatusStoreError(w, err, statusProposalStoreName, "status schema proposal")
 		return
 	}
 	writeJSON(w, http.StatusCreated, statusSchemaCreateResponse{
@@ -494,19 +579,16 @@ func (s *Server) handleStatusSchemaCreate(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Server) handleStatusSchemaReview(w http.ResponseWriter, r *http.Request) {
-	ps, ok := s.Store.(store.StatusSchemaProposalStore)
+	ps, ok := statusStoreOf[store.StatusSchemaProposalStore](s, w, statusProposalStoreName)
 	if !ok {
-		writeError(w, http.StatusServiceUnavailable, "store_unavailable", "status schema proposal store is not available")
 		return
 	}
-	id, err := strconv.ParseInt(strings.TrimSpace(r.PathValue("id")), 10, 64)
-	if err != nil || id <= 0 {
-		writeError(w, http.StatusBadRequest, CodeMissingParam, "valid id is required")
+	id, ok := statusPathID(w, r)
+	if !ok {
 		return
 	}
 	var req statusSchemaReviewRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
+	if !readStatusBody(w, r, &req) {
 		return
 	}
 	state, err := statusSchemaNormalizeReviewState(firstNonEmptyStringLocal(req.ProposalState, req.State))
@@ -515,24 +597,17 @@ func (s *Server) handleStatusSchemaReview(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if err := ps.UpdateStatusSchemaProposalReview(r.Context(), id, state, req.ReviewNote, req.Reviewer); err != nil {
-		if errors.Is(err, store.ErrNotEnabled) {
-			writeError(w, http.StatusServiceUnavailable, "store_unavailable", "status schema proposal store is not enabled")
-			return
-		}
-		writeError(w, http.StatusInternalServerError, "store_error", err.Error())
+		writeStatusStoreError(w, err, statusProposalStoreName, "status schema proposal")
 		return
 	}
-	vectorIndex := statusSchemaVectorIndex{
-		Status:    "skipped",
-		Attempted: false,
-		Reason:    "proposal_reload_unavailable",
-	}
+	// The review is saved; without the proposal only its search text stays old.
+	var vectorIndex statusSchemaVectorIndex
 	if proposal, err := ps.GetStatusSchemaProposal(r.Context(), id); err == nil {
 		vectorIndex = s.indexStatusSchemaProposal(r.Context(), proposal, req.ClientMeta, req.VectorEmbedding)
 	} else if errors.Is(err, store.ErrNotFound) {
-		vectorIndex.Reason = "proposal_not_found_after_review"
-	} else if err != nil {
-		vectorIndex.Reason = "proposal_reload_error: " + err.Error()
+		vectorIndex = statusSchemaVectorIndex{Status: "skipped", Reason: "proposal_not_found_after_review"}
+	} else {
+		vectorIndex = statusSchemaVectorIndex{Status: "skipped", Reason: "proposal_reload_error: " + err.Error()}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":           "ok",
@@ -545,10 +620,15 @@ func (s *Server) handleStatusSchemaReview(w http.ResponseWriter, r *http.Request
 	})
 }
 
+func (s *Server) statusDefinitions(r *http.Request, sid, state string, limit int) ([]store.StatusSchemaDefinition, error) {
+	return statusRowsOf(s, func(st store.StatusSchemaRegistryStore) ([]store.StatusSchemaDefinition, error) {
+		return st.ListStatusSchemaDefinitions(r.Context(), sid, state, limit)
+	})
+}
+
 func (s *Server) handleStatusSchemaRegistryList(w http.ResponseWriter, r *http.Request) {
-	sid := strings.TrimSpace(r.PathValue("chat_session_id"))
-	if sid == "" {
-		writeError(w, http.StatusBadRequest, CodeMissingParam, "chat_session_id is required")
+	query, ok := readStatusListQuery(w, r)
+	if !ok {
 		return
 	}
 	state, err := statusSchemaNormalizeOptionalRegistryState(firstNonEmptyQuery(r, "registry_state", "state"))
@@ -556,63 +636,44 @@ func (s *Server) handleStatusSchemaRegistryList(w http.ResponseWriter, r *http.R
 		writeError(w, http.StatusBadRequest, CodeMissingParam, err.Error())
 		return
 	}
-	limit := statusSchemaBoundedLimit(r.URL.Query().Get("limit"), statusSchemaDefaultListLimit, statusSchemaMinListLimit, statusSchemaMaxListLimit)
-	registry, ok := s.Store.(store.StatusSchemaRegistryStore)
-	if !ok {
-		writeJSON(w, http.StatusOK, statusSchemaEmptyRegistryListResponse(sid, state))
-		return
-	}
-	definitions, err := registry.ListStatusSchemaDefinitions(r.Context(), sid, state, limit)
+	definitions, err := s.statusDefinitions(r, query.sid, state, query.limit)
 	if err != nil {
-		if errors.Is(err, store.ErrNotEnabled) {
-			writeJSON(w, http.StatusOK, statusSchemaEmptyRegistryListResponse(sid, state))
-			return
-		}
-		writeError(w, http.StatusInternalServerError, "store_error", err.Error())
+		writeStatusStoreError(w, err, statusRegistryStoreName, "definitions")
 		return
 	}
-	resp := statusSchemaRegistryListResponse{
+	writeJSON(w, http.StatusOK, statusSchemaRegistryListResponse{
 		Status:          "ok",
 		ContractVersion: statusSchemaRegistryContractVersion,
-		ChatSessionID:   sid,
+		ChatSessionID:   query.sid,
 		RegistryState:   state,
 		Definitions:     definitions,
 		Counts:          statusSchemaRegistryCounts(definitions),
 		RegistryPolicy:  statusSchemaRegistryPolicyValue(),
-	}
-	writeJSON(w, http.StatusOK, resp)
+	})
 }
 
 func (s *Server) handleStatusSchemaRegistryImport(w http.ResponseWriter, r *http.Request) {
-	proposalStore, ok := s.Store.(store.StatusSchemaProposalStore)
+	proposalStore, ok := statusStoreOf[store.StatusSchemaProposalStore](s, w, statusProposalStoreName)
 	if !ok {
-		writeError(w, http.StatusServiceUnavailable, "store_unavailable", "status schema proposal store is not available")
 		return
 	}
-	registry, ok := s.Store.(store.StatusSchemaRegistryStore)
+	registry, ok := statusStoreOf[store.StatusSchemaRegistryStore](s, w, statusRegistryStoreName)
 	if !ok {
-		writeError(w, http.StatusServiceUnavailable, "store_unavailable", "status schema registry store is not available")
 		return
 	}
-	id, err := strconv.ParseInt(strings.TrimSpace(r.PathValue("id")), 10, 64)
-	if err != nil || id <= 0 {
-		writeError(w, http.StatusBadRequest, CodeMissingParam, "valid id is required")
+	id, ok := statusPathID(w, r)
+	if !ok {
 		return
 	}
 	var req statusSchemaRegistryImportRequest
-	if r.Body != nil {
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil && err.Error() != "EOF" {
-			writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
-			return
-		}
+	// Everything in the body is optional, and so is the body.
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
+		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
+		return
 	}
 	proposal, err := proposalStore.GetStatusSchemaProposal(r.Context(), id)
 	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			writeError(w, http.StatusNotFound, "not_found", "status schema proposal not found")
-			return
-		}
-		writeError(w, http.StatusInternalServerError, "store_error", err.Error())
+		writeStatusStoreError(w, err, statusProposalStoreName, "status schema proposal")
 		return
 	}
 	definitions, err := statusSchemaDefinitionsFromApprovedProposal(proposal)
@@ -622,11 +683,7 @@ func (s *Server) handleStatusSchemaRegistryImport(w http.ResponseWriter, r *http
 	}
 	saved, err := registry.SaveStatusSchemaDefinitions(r.Context(), definitions)
 	if err != nil {
-		if errors.Is(err, store.ErrNotEnabled) {
-			writeError(w, http.StatusServiceUnavailable, "store_unavailable", "status schema registry store is not enabled")
-			return
-		}
-		writeError(w, http.StatusInternalServerError, "store_error", err.Error())
+		writeStatusStoreError(w, err, statusRegistryStoreName, "status schema proposal")
 		return
 	}
 	indexes := make([]statusSchemaVectorIndex, 0, len(saved))
@@ -644,44 +701,19 @@ func (s *Server) handleStatusSchemaRegistryImport(w http.ResponseWriter, r *http
 }
 
 func (s *Server) handleStatusCurrentValueList(w http.ResponseWriter, r *http.Request) {
-	sid := strings.TrimSpace(r.PathValue("chat_session_id"))
-	if sid == "" {
-		writeError(w, http.StatusBadRequest, CodeMissingParam, "chat_session_id is required")
-		return
-	}
-	ownerScope := strings.TrimSpace(r.URL.Query().Get("owner_scope"))
-	if ownerScope != "" {
-		ownerScope = statusSchemaNormalizeOwnerScope(ownerScope)
-		if ownerScope == "" {
-			writeError(w, http.StatusBadRequest, CodeMissingParam, "owner_scope is invalid")
-			return
-		}
-	}
-	ownerID := strings.TrimSpace(r.URL.Query().Get("owner_id"))
-	statusKey := strings.TrimSpace(r.URL.Query().Get("status_key"))
-	if statusKey != "" && !statusSchemaValidKey(statusKey) {
-		writeError(w, http.StatusBadRequest, CodeMissingParam, "status_key is invalid")
-		return
-	}
-	limit := statusSchemaBoundedLimit(r.URL.Query().Get("limit"), statusSchemaDefaultListLimit, statusSchemaMinListLimit, statusSchemaMaxListLimit)
-	valueStore, ok := s.Store.(store.StatusCurrentValueStore)
+	query, ok := readStatusListQuery(w, r)
 	if !ok {
-		writeJSON(w, http.StatusOK, statusCurrentValueEmptyListResponse(sid))
 		return
 	}
-	values, err := valueStore.ListStatusCurrentValues(r.Context(), sid, ownerScope, ownerID, statusKey, limit)
+	values, err := s.statusCurrentValues(r.Context(), query)
 	if err != nil {
-		if errors.Is(err, store.ErrNotEnabled) {
-			writeJSON(w, http.StatusOK, statusCurrentValueEmptyListResponse(sid))
-			return
-		}
-		writeError(w, http.StatusInternalServerError, "store_error", err.Error())
+		writeStatusStoreError(w, err, statusValueStoreName, "values")
 		return
 	}
 	writeJSON(w, http.StatusOK, statusCurrentValueListResponse{
 		Status:          "ok",
 		ContractVersion: statusSchemaValueContractVersion,
-		ChatSessionID:   sid,
+		ChatSessionID:   query.sid,
 		Values:          values,
 		Counts:          statusCurrentValueCounts(values),
 		Policy:          statusCurrentValuePolicyValue(),
@@ -689,37 +721,26 @@ func (s *Server) handleStatusCurrentValueList(w http.ResponseWriter, r *http.Req
 }
 
 func (s *Server) handleStatusCurrentValueWrite(w http.ResponseWriter, r *http.Request) {
-	registry, ok := s.Store.(store.StatusSchemaRegistryStore)
+	registry, ok := statusStoreOf[store.StatusSchemaRegistryStore](s, w, statusRegistryStoreName)
 	if !ok {
-		writeError(w, http.StatusServiceUnavailable, "store_unavailable", "status schema registry store is not available")
 		return
 	}
-	valueStore, ok := s.Store.(store.StatusCurrentValueStore)
+	valueStore, ok := statusStoreOf[store.StatusCurrentValueStore](s, w, statusValueStoreName)
 	if !ok {
-		writeError(w, http.StatusServiceUnavailable, "store_unavailable", "status current value store is not available")
 		return
 	}
 	var req statusCurrentValueWriteRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
+	if !readStatusBody(w, r, &req) {
 		return
 	}
 	definition, value, err := statusCurrentValueFromWriteRequest(r.Context(), registry, req)
 	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			writeError(w, http.StatusBadRequest, "status_schema_not_found", "active status schema definition not found")
-			return
-		}
-		writeError(w, http.StatusBadRequest, CodeMissingParam, err.Error())
+		writeStatusRequestError(w, err)
 		return
 	}
 	saved, err := valueStore.SaveStatusCurrentValue(r.Context(), value)
 	if err != nil {
-		if errors.Is(err, store.ErrNotEnabled) {
-			writeError(w, http.StatusServiceUnavailable, "store_unavailable", "status current value store is not enabled")
-			return
-		}
-		writeError(w, http.StatusInternalServerError, "store_error", err.Error())
+		writeStatusStoreError(w, err, statusValueStoreName, "status value")
 		return
 	}
 	writeJSON(w, http.StatusCreated, statusCurrentValueWriteResponse{
@@ -732,40 +753,21 @@ func (s *Server) handleStatusCurrentValueWrite(w http.ResponseWriter, r *http.Re
 }
 
 func (s *Server) handleStatusChangeEventList(w http.ResponseWriter, r *http.Request) {
-	sid := strings.TrimSpace(r.PathValue("chat_session_id"))
-	if sid == "" {
-		writeError(w, http.StatusBadRequest, CodeMissingParam, "chat_session_id is required")
-		return
-	}
-	ownerScope, err := statusSchemaOptionalOwnerScope(r.URL.Query().Get("owner_scope"))
-	if err != nil {
-		writeError(w, http.StatusBadRequest, CodeMissingParam, err.Error())
-		return
-	}
-	statusKey := strings.TrimSpace(r.URL.Query().Get("status_key"))
-	if statusKey != "" && !statusSchemaValidKey(statusKey) {
-		writeError(w, http.StatusBadRequest, CodeMissingParam, "status_key is invalid")
-		return
-	}
-	limit := statusSchemaBoundedLimit(r.URL.Query().Get("limit"), statusSchemaDefaultListLimit, statusSchemaMinListLimit, statusSchemaMaxListLimit)
-	lifecycle, ok := s.Store.(store.StatusLifecycleStore)
+	query, ok := readStatusListQuery(w, r)
 	if !ok {
-		writeJSON(w, http.StatusOK, statusChangeEventEmptyListResponse(sid))
 		return
 	}
-	events, err := lifecycle.ListStatusChangeEvents(r.Context(), sid, ownerScope, strings.TrimSpace(r.URL.Query().Get("owner_id")), statusKey, limit)
+	events, err := statusRowsOf(s, func(st store.StatusLifecycleStore) ([]store.StatusChangeEvent, error) {
+		return st.ListStatusChangeEvents(r.Context(), query.sid, query.ownerScope, query.ownerID, query.statusKey, query.limit)
+	})
 	if err != nil {
-		if errors.Is(err, store.ErrNotEnabled) {
-			writeJSON(w, http.StatusOK, statusChangeEventEmptyListResponse(sid))
-			return
-		}
-		writeError(w, http.StatusInternalServerError, "store_error", err.Error())
+		writeStatusStoreError(w, err, statusLifecycleStoreName, "events")
 		return
 	}
 	writeJSON(w, http.StatusOK, statusChangeEventListResponse{
 		Status:          "ok",
 		ContractVersion: statusSchemaLifecycleContractVersion,
-		ChatSessionID:   sid,
+		ChatSessionID:   query.sid,
 		Events:          events,
 		Counts:          statusChangeEventCounts(events),
 		Policy:          statusLifecyclePolicyValue(),
@@ -773,37 +775,26 @@ func (s *Server) handleStatusChangeEventList(w http.ResponseWriter, r *http.Requ
 }
 
 func (s *Server) handleStatusChangeEventWrite(w http.ResponseWriter, r *http.Request) {
-	registry, ok := s.Store.(store.StatusSchemaRegistryStore)
+	registry, ok := statusStoreOf[store.StatusSchemaRegistryStore](s, w, statusRegistryStoreName)
 	if !ok {
-		writeError(w, http.StatusServiceUnavailable, "store_unavailable", "status schema registry store is not available")
 		return
 	}
-	lifecycle, ok := s.Store.(store.StatusLifecycleStore)
+	lifecycle, ok := statusStoreOf[store.StatusLifecycleStore](s, w, statusLifecycleStoreName)
 	if !ok {
-		writeError(w, http.StatusServiceUnavailable, "store_unavailable", "status lifecycle store is not available")
 		return
 	}
 	var req statusChangeEventWriteRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
+	if !readStatusBody(w, r, &req) {
 		return
 	}
 	definition, event, err := statusChangeEventFromWriteRequest(r.Context(), registry, req)
 	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			writeError(w, http.StatusBadRequest, "status_schema_not_found", "active status schema definition not found")
-			return
-		}
-		writeError(w, http.StatusBadRequest, CodeMissingParam, err.Error())
+		writeStatusRequestError(w, err)
 		return
 	}
 	saved, err := lifecycle.SaveStatusChangeEvent(r.Context(), event)
 	if err != nil {
-		if errors.Is(err, store.ErrNotEnabled) {
-			writeError(w, http.StatusServiceUnavailable, "store_unavailable", "status lifecycle store is not enabled")
-			return
-		}
-		writeError(w, http.StatusInternalServerError, "store_error", err.Error())
+		writeStatusStoreError(w, err, statusLifecycleStoreName, "status event")
 		return
 	}
 	writeJSON(w, http.StatusCreated, statusChangeEventWriteResponse{
@@ -816,14 +807,8 @@ func (s *Server) handleStatusChangeEventWrite(w http.ResponseWriter, r *http.Req
 }
 
 func (s *Server) handleStatusEffectList(w http.ResponseWriter, r *http.Request) {
-	sid := strings.TrimSpace(r.PathValue("chat_session_id"))
-	if sid == "" {
-		writeError(w, http.StatusBadRequest, CodeMissingParam, "chat_session_id is required")
-		return
-	}
-	ownerScope, err := statusSchemaOptionalOwnerScope(r.URL.Query().Get("owner_scope"))
-	if err != nil {
-		writeError(w, http.StatusBadRequest, CodeMissingParam, err.Error())
+	query, ok := readStatusListQuery(w, r)
+	if !ok {
 		return
 	}
 	effectState, err := statusNormalizeOptionalEffectState(r.URL.Query().Get("effect_state"))
@@ -831,25 +816,15 @@ func (s *Server) handleStatusEffectList(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, CodeMissingParam, err.Error())
 		return
 	}
-	limit := statusSchemaBoundedLimit(r.URL.Query().Get("limit"), statusSchemaDefaultListLimit, statusSchemaMinListLimit, statusSchemaMaxListLimit)
-	lifecycle, ok := s.Store.(store.StatusLifecycleStore)
-	if !ok {
-		writeJSON(w, http.StatusOK, statusEffectEmptyListResponse(sid))
-		return
-	}
-	effects, err := lifecycle.ListStatusEffects(r.Context(), sid, ownerScope, strings.TrimSpace(r.URL.Query().Get("owner_id")), effectState, limit)
+	effects, err := s.statusEffects(r.Context(), query, effectState)
 	if err != nil {
-		if errors.Is(err, store.ErrNotEnabled) {
-			writeJSON(w, http.StatusOK, statusEffectEmptyListResponse(sid))
-			return
-		}
-		writeError(w, http.StatusInternalServerError, "store_error", err.Error())
+		writeStatusStoreError(w, err, statusLifecycleStoreName, "effects")
 		return
 	}
 	writeJSON(w, http.StatusOK, statusEffectListResponse{
 		Status:          "ok",
 		ContractVersion: statusSchemaLifecycleContractVersion,
-		ChatSessionID:   sid,
+		ChatSessionID:   query.sid,
 		Effects:         effects,
 		Counts:          statusEffectCounts(effects),
 		Policy:          statusLifecyclePolicyValue(),
@@ -857,37 +832,26 @@ func (s *Server) handleStatusEffectList(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleStatusEffectWrite(w http.ResponseWriter, r *http.Request) {
-	registry, ok := s.Store.(store.StatusSchemaRegistryStore)
+	registry, ok := statusStoreOf[store.StatusSchemaRegistryStore](s, w, statusRegistryStoreName)
 	if !ok {
-		writeError(w, http.StatusServiceUnavailable, "store_unavailable", "status schema registry store is not available")
 		return
 	}
-	lifecycle, ok := s.Store.(store.StatusLifecycleStore)
+	lifecycle, ok := statusStoreOf[store.StatusLifecycleStore](s, w, statusLifecycleStoreName)
 	if !ok {
-		writeError(w, http.StatusServiceUnavailable, "store_unavailable", "status lifecycle store is not available")
 		return
 	}
 	var req statusEffectWriteRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
+	if !readStatusBody(w, r, &req) {
 		return
 	}
 	definition, effect, err := statusEffectFromWriteRequest(r.Context(), registry, req)
 	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			writeError(w, http.StatusBadRequest, "status_schema_not_found", "active status schema definition not found")
-			return
-		}
-		writeError(w, http.StatusBadRequest, CodeMissingParam, err.Error())
+		writeStatusRequestError(w, err)
 		return
 	}
 	saved, err := lifecycle.SaveStatusEffect(r.Context(), effect)
 	if err != nil {
-		if errors.Is(err, store.ErrNotEnabled) {
-			writeError(w, http.StatusServiceUnavailable, "store_unavailable", "status lifecycle store is not enabled")
-			return
-		}
-		writeError(w, http.StatusInternalServerError, "store_error", err.Error())
+		writeStatusStoreError(w, err, statusLifecycleStoreName, "status effect")
 		return
 	}
 	writeJSON(w, http.StatusCreated, statusEffectWriteResponse{
@@ -900,19 +864,16 @@ func (s *Server) handleStatusEffectWrite(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handleStatusEffectState(w http.ResponseWriter, r *http.Request) {
-	lifecycle, ok := s.Store.(store.StatusLifecycleStore)
+	lifecycle, ok := statusStoreOf[store.StatusLifecycleStore](s, w, statusLifecycleStoreName)
 	if !ok {
-		writeError(w, http.StatusServiceUnavailable, "store_unavailable", "status lifecycle store is not available")
 		return
 	}
-	id, err := strconv.ParseInt(strings.TrimSpace(r.PathValue("id")), 10, 64)
-	if err != nil || id <= 0 {
-		writeError(w, http.StatusBadRequest, CodeMissingParam, "valid id is required")
+	id, ok := statusPathID(w, r)
+	if !ok {
 		return
 	}
 	var req statusEffectStateRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
+	if !readStatusBody(w, r, &req) {
 		return
 	}
 	state, evidenceJSON, err := statusEffectStateUpdateFromRequest(req)
@@ -921,15 +882,7 @@ func (s *Server) handleStatusEffectState(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if err := lifecycle.UpdateStatusEffectState(r.Context(), id, state, evidenceJSON, req.ClearedTurn); err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			writeError(w, http.StatusNotFound, "not_found", "status effect not found")
-			return
-		}
-		if errors.Is(err, store.ErrNotEnabled) {
-			writeError(w, http.StatusServiceUnavailable, "store_unavailable", "status lifecycle store is not enabled")
-			return
-		}
-		writeError(w, http.StatusInternalServerError, "store_error", err.Error())
+		writeStatusStoreError(w, err, statusLifecycleStoreName, "status effect")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -943,8 +896,7 @@ func (s *Server) handleStatusEffectState(w http.ResponseWriter, r *http.Request)
 
 func (s *Server) handleStatusQuery(w http.ResponseWriter, r *http.Request) {
 	var req statusQueryRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, "invalid_json", err.Error())
+	if !readStatusBody(w, r, &req) {
 		return
 	}
 	sid := strings.TrimSpace(req.ChatSessionID)
@@ -958,7 +910,6 @@ func (s *Server) handleStatusQuery(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.OwnerScope = ownerScope
-	req.OwnerID = strings.TrimSpace(req.OwnerID)
 	req.StatusKey = strings.TrimSpace(req.StatusKey)
 	if req.StatusKey != "" && !statusSchemaValidKey(req.StatusKey) {
 		writeError(w, http.StatusBadRequest, CodeMissingParam, "status_key is invalid")
@@ -969,24 +920,22 @@ func (s *Server) handleStatusQuery(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, CodeMissingParam, err.Error())
 		return
 	}
-	req.AuthorityMode = authorityMode
 	density, err := statusNormalizeProjectionDensity(firstNonEmptyStringLocal(req.ProjectionDensity, "full"))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, CodeMissingParam, err.Error())
 		return
 	}
 	registry, ok := s.Store.(store.StatusSchemaRegistryStore)
-	if !ok {
+	var definitions []store.StatusSchemaDefinition
+	if ok {
+		definitions, err = registry.ListStatusSchemaDefinitions(r.Context(), sid, "active", statusSchemaMaxListLimit)
+	}
+	if !ok || errors.Is(err, store.ErrNotEnabled) {
 		writeJSON(w, http.StatusOK, statusQueryProposalGateResponse(sid, req, "registry_unavailable"))
 		return
 	}
-	definitions, err := registry.ListStatusSchemaDefinitions(r.Context(), sid, "active", statusSchemaMaxListLimit)
 	if err != nil {
-		if errors.Is(err, store.ErrNotEnabled) {
-			writeJSON(w, http.StatusOK, statusQueryProposalGateResponse(sid, req, "registry_unavailable"))
-			return
-		}
-		writeError(w, http.StatusInternalServerError, "store_error", err.Error())
+		writeStatusStoreError(w, err, statusRegistryStoreName, "definitions")
 		return
 	}
 	matches := statusMatchDefinitions(definitions, req.StatusKey, req.CandidateKeys, req.QueryText, req.OwnerScope)
@@ -994,13 +943,17 @@ func (s *Server) handleStatusQuery(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, statusQueryProposalGateResponse(sid, req, "status_schema_not_registered"))
 		return
 	}
-	projection := s.buildStatusProjection(r.Context(), sid, matches, req.OwnerScope, req.OwnerID, req.StatusKey, authorityMode, density, req.ExternalValues, true)
-	resultState := statusQueryResultState(projection)
+	query := statusListQuery{sid: sid, ownerScope: ownerScope, ownerID: strings.TrimSpace(req.OwnerID), statusKey: req.StatusKey, limit: statusSchemaMaxListLimit}
+	projection, err := s.buildStatusProjection(r.Context(), query, matches, authorityMode, density, req.ExternalValues, true)
+	if err != nil {
+		writeStatusStoreError(w, err, statusValueStoreName, "values")
+		return
+	}
 	writeJSON(w, http.StatusOK, statusQueryResponse{
 		Status:          "ok",
 		ContractVersion: statusSchemaQueryContractVersion,
 		ChatSessionID:   sid,
-		ResultState:     resultState,
+		ResultState:     statusQueryResultState(projection),
 		Definitions:     matches,
 		Projection:      projection,
 		ProposalGate:    statusProposalGate{Required: false, ProposalOnly: true, AutoCanonWriteAllowed: false},
@@ -1009,22 +962,11 @@ func (s *Server) handleStatusQuery(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleStatusProjection(w http.ResponseWriter, r *http.Request) {
-	sid := strings.TrimSpace(r.PathValue("chat_session_id"))
-	if sid == "" {
-		writeError(w, http.StatusBadRequest, CodeMissingParam, "chat_session_id is required")
+	query, ok := readStatusListQuery(w, r)
+	if !ok {
 		return
 	}
-	ownerScope, err := statusSchemaOptionalOwnerScope(r.URL.Query().Get("owner_scope"))
-	if err != nil {
-		writeError(w, http.StatusBadRequest, CodeMissingParam, err.Error())
-		return
-	}
-	statusKey := strings.TrimSpace(r.URL.Query().Get("status_key"))
-	if statusKey != "" && !statusSchemaValidKey(statusKey) {
-		writeError(w, http.StatusBadRequest, CodeMissingParam, "status_key is invalid")
-		return
-	}
-	density, err := statusNormalizeProjectionDensity(firstNonEmptyStringLocal(r.URL.Query().Get("density"), "auto"))
+	density, err := statusNormalizeProjectionDensity(r.URL.Query().Get("density"))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, CodeMissingParam, err.Error())
 		return
@@ -1034,42 +976,21 @@ func (s *Server) handleStatusProjection(w http.ResponseWriter, r *http.Request) 
 		writeError(w, http.StatusBadRequest, CodeMissingParam, err.Error())
 		return
 	}
-	registry, ok := s.Store.(store.StatusSchemaRegistryStore)
-	if !ok {
-		writeJSON(w, http.StatusOK, statusProjectionResponse{
-			Status:          "ok",
-			ContractVersion: statusSchemaQueryContractVersion,
-			ChatSessionID:   sid,
-			Density:         density,
-			Projection:      []statusProjectionItem{},
-			Counts:          map[string]int{"total": 0},
-			Policy:          statusQueryProjectionPolicyValue(),
-		})
-		return
+	query.limit = statusSchemaMaxListLimit
+	projection := []statusProjectionItem{}
+	definitions, err := s.statusDefinitions(r, query.sid, "active", query.limit)
+	if err == nil {
+		matches := statusFilterDefinitions(definitions, query.statusKey, query.ownerScope)
+		projection, err = s.buildStatusProjection(r.Context(), query, matches, authorityMode, density, nil, false)
 	}
-	definitions, err := registry.ListStatusSchemaDefinitions(r.Context(), sid, "active", statusSchemaMaxListLimit)
 	if err != nil {
-		if errors.Is(err, store.ErrNotEnabled) {
-			writeJSON(w, http.StatusOK, statusProjectionResponse{
-				Status:          "ok",
-				ContractVersion: statusSchemaQueryContractVersion,
-				ChatSessionID:   sid,
-				Density:         density,
-				Projection:      []statusProjectionItem{},
-				Counts:          map[string]int{"total": 0},
-				Policy:          statusQueryProjectionPolicyValue(),
-			})
-			return
-		}
-		writeError(w, http.StatusInternalServerError, "store_error", err.Error())
+		writeStatusStoreError(w, err, statusRegistryStoreName, "values")
 		return
 	}
-	matches := statusFilterDefinitions(definitions, statusKey, ownerScope)
-	projection := s.buildStatusProjection(r.Context(), sid, matches, ownerScope, strings.TrimSpace(r.URL.Query().Get("owner_id")), statusKey, authorityMode, density, nil, false)
 	writeJSON(w, http.StatusOK, statusProjectionResponse{
 		Status:          "ok",
 		ContractVersion: statusSchemaQueryContractVersion,
-		ChatSessionID:   sid,
+		ChatSessionID:   query.sid,
 		Density:         density,
 		Projection:      projection,
 		Counts:          statusProjectionCounts(projection),

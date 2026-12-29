@@ -9,48 +9,66 @@ import (
 	"github.com/risulongmemory/archive-center-go/internal/store"
 )
 
-func statusCurrentValueFromWriteRequest(ctx context.Context, registry store.StatusSchemaRegistryStore, req statusCurrentValueWriteRequest) (store.StatusSchemaDefinition, store.StatusCurrentValue, error) {
-	sid := strings.TrimSpace(req.ChatSessionID)
-	if sid == "" {
-		return store.StatusSchemaDefinition{}, store.StatusCurrentValue{}, errors.New("chat_session_id is required")
+// statusRegistryError is an error of the registry, not of the request.
+type statusRegistryError struct{ error }
+
+func (e statusRegistryError) Unwrap() error { return e.error }
+
+// statusWriteTarget is the status of one owner that a request writes about.
+type statusWriteTarget struct{ sid, statusKey, ownerScope, ownerID string }
+
+func newStatusWriteTarget(sid, statusKey, ownerScope, ownerID string) (statusWriteTarget, error) {
+	target := statusWriteTarget{strings.TrimSpace(sid), strings.TrimSpace(statusKey), statusSchemaNormalizeOwnerScope(ownerScope), strings.TrimSpace(ownerID)}
+	switch {
+	case target.sid == "":
+		return target, errors.New("chat_session_id is required")
+	case !statusSchemaValidKey(target.statusKey):
+		return target, errors.New("status_key is invalid")
+	case target.ownerScope == "":
+		return target, errors.New("owner_scope is invalid")
+	case target.ownerID == "":
+		return target, errors.New("owner_id is required")
 	}
-	statusKey := strings.TrimSpace(req.StatusKey)
-	if !statusSchemaValidKey(statusKey) {
-		return store.StatusSchemaDefinition{}, store.StatusCurrentValue{}, errors.New("status_key is invalid")
+	return target, nil
+}
+
+func (target statusWriteTarget) definition(ctx context.Context, registry store.StatusSchemaRegistryStore) (store.StatusSchemaDefinition, error) {
+	definition, err := registry.GetStatusSchemaDefinitionByKey(ctx, target.sid, target.statusKey, target.ownerScope)
+	if err != nil {
+		return definition, statusRegistryError{err}
 	}
-	ownerScope := statusSchemaNormalizeOwnerScope(req.OwnerScope)
-	if ownerScope == "" {
-		return store.StatusSchemaDefinition{}, store.StatusCurrentValue{}, errors.New("owner_scope is invalid")
-	}
-	ownerID := strings.TrimSpace(req.OwnerID)
-	if ownerID == "" {
-		return store.StatusSchemaDefinition{}, store.StatusCurrentValue{}, errors.New("owner_id is required")
+	return definition, nil
+}
+
+func statusCurrentValueFromWriteRequest(ctx context.Context, registry store.StatusSchemaRegistryStore, req statusCurrentValueWriteRequest) (definition store.StatusSchemaDefinition, value store.StatusCurrentValue, err error) {
+	target, err := newStatusWriteTarget(req.ChatSessionID, req.StatusKey, req.OwnerScope, req.OwnerID)
+	if err != nil {
+		return definition, value, err
 	}
 	valueJSON, err := statusSchemaCompactRawJSON(req.ValueJSON, "value_json")
 	if err != nil {
-		return store.StatusSchemaDefinition{}, store.StatusCurrentValue{}, err
+		return definition, value, err
 	}
 	evidenceJSON, err := statusSchemaCompactRawJSON(req.EvidenceJSON, "evidence_json")
 	if err != nil {
-		return store.StatusSchemaDefinition{}, store.StatusCurrentValue{}, err
+		return definition, value, err
 	}
-	definition, err := registry.GetStatusSchemaDefinitionByKey(ctx, sid, statusKey, ownerScope)
-	if err != nil {
-		return store.StatusSchemaDefinition{}, store.StatusCurrentValue{}, err
+	if definition, err = target.definition(ctx, registry); err != nil {
+		return definition, value, err
 	}
 	valueKind := statusSchemaNormalizeValueKind(definition.ValueKind)
 	if valueKind == "" {
-		return store.StatusSchemaDefinition{}, store.StatusCurrentValue{}, errors.New("registered value_kind is invalid")
+		return definition, value, errors.New("registered value_kind is invalid")
 	}
 	if err := statusCurrentValueMatchesKind(valueJSON, valueKind); err != nil {
-		return store.StatusSchemaDefinition{}, store.StatusCurrentValue{}, err
+		return definition, value, err
 	}
 	return definition, store.StatusCurrentValue{
-		ChatSessionID: sid,
+		ChatSessionID: target.sid,
 		RegistryID:    definition.ID,
 		StatusKey:     definition.StatusKey,
 		OwnerScope:    definition.OwnerScope,
-		OwnerID:       ownerID,
+		OwnerID:       target.ownerID,
 		OwnerLabel:    strings.TrimSpace(req.OwnerLabel),
 		ValueKind:     valueKind,
 		ValueJSON:     valueJSON,
@@ -60,60 +78,47 @@ func statusCurrentValueFromWriteRequest(ctx context.Context, registry store.Stat
 	}, nil
 }
 
-func statusChangeEventFromWriteRequest(ctx context.Context, registry store.StatusSchemaRegistryStore, req statusChangeEventWriteRequest) (store.StatusSchemaDefinition, store.StatusChangeEvent, error) {
-	sid := strings.TrimSpace(req.ChatSessionID)
-	if sid == "" {
-		return store.StatusSchemaDefinition{}, store.StatusChangeEvent{}, errors.New("chat_session_id is required")
-	}
-	statusKey := strings.TrimSpace(req.StatusKey)
-	if !statusSchemaValidKey(statusKey) {
-		return store.StatusSchemaDefinition{}, store.StatusChangeEvent{}, errors.New("status_key is invalid")
-	}
-	ownerScope := statusSchemaNormalizeOwnerScope(req.OwnerScope)
-	if ownerScope == "" {
-		return store.StatusSchemaDefinition{}, store.StatusChangeEvent{}, errors.New("owner_scope is invalid")
-	}
-	ownerID := strings.TrimSpace(req.OwnerID)
-	if ownerID == "" {
-		return store.StatusSchemaDefinition{}, store.StatusChangeEvent{}, errors.New("owner_id is required")
+func statusChangeEventFromWriteRequest(ctx context.Context, registry store.StatusSchemaRegistryStore, req statusChangeEventWriteRequest) (definition store.StatusSchemaDefinition, event store.StatusChangeEvent, err error) {
+	target, err := newStatusWriteTarget(req.ChatSessionID, req.StatusKey, req.OwnerScope, req.OwnerID)
+	if err != nil {
+		return definition, event, err
 	}
 	eventKind := statusNormalizeEventKind(req.EventKind)
 	if eventKind == "" {
-		return store.StatusSchemaDefinition{}, store.StatusChangeEvent{}, errors.New("event_kind must be one of set, increase, decrease, clear, effect_applied, effect_expired, effect_cleared")
+		return definition, event, errors.New("event_kind must be one of " + strings.Join(statusEventKinds, ", "))
 	}
 	evidenceJSON, err := statusSchemaCompactRawJSON(req.EvidenceJSON, "evidence_json")
 	if err != nil {
-		return store.StatusSchemaDefinition{}, store.StatusChangeEvent{}, err
+		return definition, event, err
 	}
 	previousValueJSON, err := statusSchemaCompactOptionalRawJSON(req.PreviousValueJSON, "previous_value_json")
 	if err != nil {
-		return store.StatusSchemaDefinition{}, store.StatusChangeEvent{}, err
+		return definition, event, err
 	}
 	newValueJSON, err := statusSchemaCompactOptionalRawJSON(req.NewValueJSON, "new_value_json")
 	if err != nil {
-		return store.StatusSchemaDefinition{}, store.StatusChangeEvent{}, err
+		return definition, event, err
 	}
 	if eventKind != "clear" && eventKind != "effect_expired" && eventKind != "effect_cleared" && newValueJSON == "" {
-		return store.StatusSchemaDefinition{}, store.StatusChangeEvent{}, errors.New("new_value_json is required for this event_kind")
+		return definition, event, errors.New("new_value_json is required for this event_kind")
 	}
 	storyClockJSON, err := statusSchemaCompactOptionalRawJSON(req.StoryClockJSON, "story_clock_json")
 	if err != nil {
-		return store.StatusSchemaDefinition{}, store.StatusChangeEvent{}, err
+		return definition, event, err
 	}
-	definition, err := registry.GetStatusSchemaDefinitionByKey(ctx, sid, statusKey, ownerScope)
-	if err != nil {
-		return store.StatusSchemaDefinition{}, store.StatusChangeEvent{}, err
+	if definition, err = target.definition(ctx, registry); err != nil {
+		return definition, event, err
 	}
 	if statusSchemaNormalizeValueKind(definition.ValueKind) == "derived" {
-		return store.StatusSchemaDefinition{}, store.StatusChangeEvent{}, errors.New("derived status events are projection-only")
+		return definition, event, errors.New("derived status events are projection-only")
 	}
 	return definition, store.StatusChangeEvent{
-		ChatSessionID:     sid,
+		ChatSessionID:     target.sid,
 		RegistryID:        definition.ID,
 		StatusValueID:     req.StatusValueID,
 		StatusKey:         definition.StatusKey,
 		OwnerScope:        definition.OwnerScope,
-		OwnerID:           ownerID,
+		OwnerID:           target.ownerID,
 		EventKind:         eventKind,
 		PreviousValueJSON: previousValueJSON,
 		NewValueJSON:      newValueJSON,
@@ -124,67 +129,54 @@ func statusChangeEventFromWriteRequest(ctx context.Context, registry store.Statu
 	}, nil
 }
 
-func statusEffectFromWriteRequest(ctx context.Context, registry store.StatusSchemaRegistryStore, req statusEffectWriteRequest) (store.StatusSchemaDefinition, store.StatusEffect, error) {
-	sid := strings.TrimSpace(req.ChatSessionID)
-	if sid == "" {
-		return store.StatusSchemaDefinition{}, store.StatusEffect{}, errors.New("chat_session_id is required")
-	}
-	statusKey := strings.TrimSpace(req.StatusKey)
-	if !statusSchemaValidKey(statusKey) {
-		return store.StatusSchemaDefinition{}, store.StatusEffect{}, errors.New("status_key is invalid")
-	}
-	ownerScope := statusSchemaNormalizeOwnerScope(req.OwnerScope)
-	if ownerScope == "" {
-		return store.StatusSchemaDefinition{}, store.StatusEffect{}, errors.New("owner_scope is invalid")
-	}
-	ownerID := strings.TrimSpace(req.OwnerID)
-	if ownerID == "" {
-		return store.StatusSchemaDefinition{}, store.StatusEffect{}, errors.New("owner_id is required")
+func statusEffectFromWriteRequest(ctx context.Context, registry store.StatusSchemaRegistryStore, req statusEffectWriteRequest) (definition store.StatusSchemaDefinition, effect store.StatusEffect, err error) {
+	target, err := newStatusWriteTarget(req.ChatSessionID, req.StatusKey, req.OwnerScope, req.OwnerID)
+	if err != nil {
+		return definition, effect, err
 	}
 	effectKind := statusNormalizeEffectKind(req.EffectKind)
 	if effectKind == "" {
-		return store.StatusSchemaDefinition{}, store.StatusEffect{}, errors.New("effect_kind must be one of temporary_effect, buff, debuff, injury, cooldown")
+		return definition, effect, errors.New("effect_kind must be one of temporary_effect, buff, debuff, injury, cooldown")
 	}
 	state := statusNormalizeEffectState(firstNonEmptyStringLocal(req.EffectState, "active"))
 	if state == "" {
-		return store.StatusSchemaDefinition{}, store.StatusEffect{}, errors.New("effect_state must be one of pending, active, expired, cleared")
+		return definition, effect, errors.New("effect_state must be one of pending, active, expired, cleared")
 	}
 	evidenceJSON, err := statusSchemaCompactRawJSON(req.EvidenceJSON, "evidence_json")
 	if err != nil {
-		return store.StatusSchemaDefinition{}, store.StatusEffect{}, err
+		return definition, effect, err
 	}
 	startClockJSON, err := statusSchemaCompactJSONObject(req.StartClockJSON, "start_clock_json")
 	if err != nil {
-		return store.StatusSchemaDefinition{}, store.StatusEffect{}, err
+		return definition, effect, err
 	}
 	durationJSON, err := statusSchemaCompactOptionalJSONObject(req.DurationJSON, "duration_json")
 	if err != nil {
-		return store.StatusSchemaDefinition{}, store.StatusEffect{}, err
+		return definition, effect, err
 	}
 	expiresJSON, err := statusSchemaCompactOptionalJSONObject(req.ExpiresAtClockJSON, "expires_at_clock_json")
 	if err != nil {
-		return store.StatusSchemaDefinition{}, store.StatusEffect{}, err
+		return definition, effect, err
 	}
 	if durationJSON == "" && expiresJSON == "" {
-		return store.StatusSchemaDefinition{}, store.StatusEffect{}, errors.New("duration_json or expires_at_clock_json is required")
+		return definition, effect, errors.New("duration_json or expires_at_clock_json is required")
 	}
 	payloadJSON, err := statusSchemaCompactOptionalRawJSON(req.EffectPayloadJSON, "effect_payload_json")
 	if err != nil {
-		return store.StatusSchemaDefinition{}, store.StatusEffect{}, err
+		return definition, effect, err
 	}
-	definition, err := registry.GetStatusSchemaDefinitionByKey(ctx, sid, statusKey, ownerScope)
-	if err != nil {
-		return store.StatusSchemaDefinition{}, store.StatusEffect{}, err
+	if definition, err = target.definition(ctx, registry); err != nil {
+		return definition, effect, err
 	}
 	if statusSchemaNormalizeValueKind(definition.ValueKind) == "derived" {
-		return store.StatusSchemaDefinition{}, store.StatusEffect{}, errors.New("derived status effects are projection-only")
+		return definition, effect, errors.New("derived status effects are projection-only")
 	}
 	return definition, store.StatusEffect{
-		ChatSessionID:      sid,
+		ChatSessionID:      target.sid,
 		RegistryID:         definition.ID,
 		StatusKey:          definition.StatusKey,
 		OwnerScope:         definition.OwnerScope,
-		OwnerID:            ownerID,
+		OwnerID:            target.ownerID,
 		EffectKind:         effectKind,
 		EffectLabel:        strings.TrimSpace(req.EffectLabel),
 		EffectPayloadJSON:  payloadJSON,
