@@ -200,7 +200,6 @@ type prepareTurnRun struct {
 	// From describeRetrieval.
 
 	// From prepareGuidance.
-	inputAnchorGovernor          map[string]any
 	boundedMemoryDeliveryLineage map[string]any
 	responseExecutionContract    map[string]any
 	preprocessingNotes           map[string]any
@@ -1314,9 +1313,8 @@ func (run *prepareTurnRun) buildInputPacks() {
 
 // prepareGuidance decides whether the Publisher may guide this turn.
 func (run *prepareTurnRun) prepareGuidance() (answered bool) {
-	run.inputAnchorGovernor = buildInputAnchorGovernor(run.rawUserInput, run.inputContextText, run.inputContextTruncated, run.maxInputContextChars, run.chatLogs, run.resumePack, run.activeStates, run.canonicalLayers, run.episodeSums, run.pendingThreads, run.storylines)
 	run.boundedMemoryDeliveryLineage = boundedPrepareTurnMemoryDeliveryLineage(run.sid, run.injectionAssembly.MemoryDeliveryLineage, run.chatLogs)
-	run.responseExecutionContract = buildResponseExecutionContractWithMemoryLineage(run.sid, run.inputAnchorGovernor, run.selectedStorylines, run.pendingThreads, run.activeStates, run.canonicalLayers, run.worldRules, run.injectionAssembly, run.languageContext, run.currentInputDecision, run.hostContextReferenceEvidence, run.inputContextText)
+	run.responseExecutionContract = buildResponseExecutionContractWithMemoryLineage(run.sid, run.inputAnchorCount(), run.selectedStorylines, run.pendingThreads, run.activeStates, run.canonicalLayers, run.worldRules, run.injectionAssembly, run.languageContext, run.currentInputDecision, run.hostContextReferenceEvidence, run.inputContextText)
 	supervisorSupportPacket := buildSupervisorSupportPacket(run.sid, run.rawUserInput, run.responseExecutionContract, run.injectionAssembly.MemoryDeliveryLineage, run.inputContextText, run.injectionAssembly.CharacterMemorySupport, run.injectionAssembly.MemoryDeliveryPlan)
 	attachPrepareTurnLorebookPublisherSupport(run.responseExecutionContract, supervisorSupportPacket, &run.lorebookReference)
 	run.preprocessingNotes = buildPrepareTurnPreprocessingNotes(run.injectionAssembly.Preprocessing, run.injectionAssembly.MemoryDeliveryPlan, &run.lorebookReference)

@@ -535,10 +535,7 @@ func buildPrepareTurnGuideEligibility(guideMode, guideStrength string, injection
 	}
 }
 
-func buildResponseExecutionContractWithMemoryLineage(sessionID string, inputAnchorGovernor map[string]any, selectedStorylines []store.Storyline, pendingThreads []store.PendingThread, activeStates []store.ActiveState, canonicalLayers []store.CanonicalStateLayer, worldRules []store.WorldRule, assembly prepareTurnInjectionAssembly, languageContext map[string]any, currentInput dto.PrepareTurnCurrentInputDecisionV1, hostEvidence dto.PrepareTurnHostContextReferenceEvidenceV1, inputContextTextArg ...string) map[string]any {
-	selectedAnchors := stringSliceFromAny(inputAnchorGovernor["selected_slot_names"])
-	droppedAnchors := stringSliceFromAny(inputAnchorGovernor["dropped_slot_names"])
-
+func buildResponseExecutionContractWithMemoryLineage(sessionID string, anchorCount int, selectedStorylines []store.Storyline, pendingThreads []store.PendingThread, activeStates []store.ActiveState, canonicalLayers []store.CanonicalStateLayer, worldRules []store.WorldRule, assembly prepareTurnInjectionAssembly, languageContext map[string]any, currentInput dto.PrepareTurnCurrentInputDecisionV1, hostEvidence dto.PrepareTurnHostContextReferenceEvidenceV1, inputContextTextArg ...string) map[string]any {
 	protectedCount := intFromAny(assembly.Counts["protected_secret_count"], 0) +
 		intFromAny(assembly.Counts["identity_accuracy_count"], 0) +
 		intFromAny(assembly.Counts["protected_memory_guarded_count"], 0)
@@ -567,8 +564,8 @@ func buildResponseExecutionContractWithMemoryLineage(sessionID string, inputAnch
 			"priority_order": []string{"current_user_input", "explicit_user_correction", "direct_evidence", "canonical_state", "retrieved_support", "response_execution_contract"},
 		},
 		"read_surface_alignment": map[string]any{
-			"selected_anchor_count":       len(selectedAnchors),
-			"dropped_anchor_count":        len(droppedAnchors),
+			"selected_anchor_count":       anchorCount,
+			"dropped_anchor_count":        inputAnchorKinds - anchorCount,
 			"selected_storyline_count":    len(selectedStorylines),
 			"pending_thread_count":        len(pendingThreads),
 			"active_state_count":          len(activeStates),
