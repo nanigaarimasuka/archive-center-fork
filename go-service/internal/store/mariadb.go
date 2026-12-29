@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"database/sql"
-	"database/sql/driver"
 	"strconv"
 	"strings"
 	"sync"
@@ -155,12 +154,8 @@ func (m *mariadbStore) ResetAll(ctx context.Context) (AdminResetResult, error) {
 	if _, err := conn.ExecContext(ctx, "SET FOREIGN_KEY_CHECKS=0"); err != nil {
 		return result, err
 	}
-	defer func() {
-		if _, err := conn.ExecContext(context.Background(), "SET FOREIGN_KEY_CHECKS=1"); err != nil {
-			// No later call may get a connection that does not check.
-			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
-		}
-	}()
+	// No later call may get a connection that does not check.
+	defer restoreConnection(conn, "SET FOREIGN_KEY_CHECKS=1")
 	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {
 		return result, err

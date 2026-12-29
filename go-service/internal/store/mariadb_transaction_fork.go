@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 )
 
 // inTransaction keeps what do wrote only if it returns no error.
@@ -32,4 +33,12 @@ func finishRows(rows *sql.Rows) error {
 		err = closed
 	}
 	return err
+}
+
+// restoreConnection undoes what a call set for its connection, which goes on
+// to other calls. A connection that cannot be restored is closed instead.
+func restoreConnection(conn *sql.Conn, statement string, args ...any) {
+	if _, err := conn.ExecContext(context.Background(), statement, args...); err != nil {
+		_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+	}
 }

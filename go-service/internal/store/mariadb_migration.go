@@ -331,12 +331,16 @@ func validateSessionMigrationManifestSchema(ctx context.Context, db *sql.DB) err
 			_ = tx.Rollback()
 		}
 	}()
+	schemas, err := readSessionMigrationSchemasTx(ctx, tx)
+	if err != nil {
+		return err
+	}
 	for _, entry := range SessionMigrationManifest() {
 		plan, ok := SessionMigrationExecutionPlanFor(entry.Table)
 		if !ok {
 			return fmt.Errorf("session migration manifest plan missing for %s", entry.Table)
 		}
-		if err := sessionMigrationValidateSchemaTx(ctx, tx, plan); err != nil {
+		if err := sessionMigrationValidateSchema(schemas, plan); err != nil {
 			return err
 		}
 	}
@@ -546,6 +550,10 @@ func completeSessionMigrationManifestTx(ctx context.Context, tx *sql.Tx, req Ses
 	readSource := func(entry SessionMigrationManifestEntry, plan SessionMigrationExecutionPlan) ([]sessionMigrationRow, error) {
 		return sessionMigrationReadManifestRows(ctx, tx, entry, plan, req.SourceSessionID)
 	}
+	schemas, err := readSessionMigrationSchemasTx(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
 	for _, entry := range manifest {
 		if !entry.Implemented {
 			return nil, fmt.Errorf("session migration manifest entry %s is not implemented", entry.Table)
@@ -554,7 +562,7 @@ func completeSessionMigrationManifestTx(ctx context.Context, tx *sql.Tx, req Ses
 		if !ok {
 			return nil, fmt.Errorf("session migration manifest plan missing for %s", entry.Table)
 		}
-		if err := sessionMigrationValidateSchemaTx(ctx, tx, plan); err != nil {
+		if err := sessionMigrationValidateSchema(schemas, plan); err != nil {
 			return nil, err
 		}
 		sourcePlan := plan
@@ -1087,97 +1095,6 @@ func sessionMigrationMemoryProjectionOperations(rows, sourceRevisions []sessionM
 		out[documentID] = projection
 	}
 	return out, nil
-}
-
-func sessionMigrationValidateSchemaTx(ctx context.Context, tx *sql.Tx, plan SessionMigrationExecutionPlan) error {
-	rows, err := tx.QueryContext(ctx, `
-		SELECT COLUMN_NAME, EXTRA, GENERATION_EXPRESSION
-		FROM INFORMATION_SCHEMA.COLUMNS
-		WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?
-		ORDER BY ORDINAL_POSITION
-	`, plan.Table)
-	if err != nil {
-		return fmt.Errorf("session migration schema validation %s: %w", plan.Table, err)
-	}
-	defer rows.Close()
-	actual := []string{}
-	generated := []string{}
-	for rows.Next() {
-		var column, extra string
-		var generationExpression sql.NullString
-		if err := rows.Scan(&column, &extra, &generationExpression); err != nil {
-			return err
-		}
-		actual = append(actual, column)
-		if strings.Contains(strings.ToUpper(extra), "GENERATED") ||
-			(generationExpression.Valid && strings.TrimSpace(generationExpression.String) != "") {
-			generated = append(generated, column)
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	if missing, extra, duplicates := sessionMigrationColumnSetDiff(actual, plan.Columns); len(missing) > 0 || len(extra) > 0 || len(duplicates) > 0 {
-		return fmt.Errorf("session migration schema mismatch for %s: actual=%q manifest=%q missing=%q extra=%q duplicates=%q",
-			plan.Table, strings.Join(actual, ","), strings.Join(plan.Columns, ","),
-			strings.Join(missing, ","), strings.Join(extra, ","), strings.Join(duplicates, ","))
-	}
-	if missing, extra, duplicates := sessionMigrationColumnSetDiff(generated, plan.DatabaseGenerated); len(missing) > 0 || len(extra) > 0 || len(duplicates) > 0 {
-		return fmt.Errorf(
-			"session migration generated-column mismatch for %s: actual=%q manifest=%q missing=%q extra=%q duplicates=%q",
-			plan.Table, strings.Join(generated, ","), strings.Join(plan.DatabaseGenerated, ","),
-			strings.Join(missing, ","), strings.Join(extra, ","), strings.Join(duplicates, ","),
-		)
-	}
-	primaryRows, err := tx.QueryContext(ctx, `
-		SELECT COLUMN_NAME
-		FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE
-		WHERE TABLE_SCHEMA = DATABASE()
-		  AND TABLE_NAME = ?
-		  AND CONSTRAINT_NAME = 'PRIMARY'
-		ORDER BY ORDINAL_POSITION
-	`, plan.Table)
-	if err != nil {
-		return fmt.Errorf("session migration primary-key validation %s: %w", plan.Table, err)
-	}
-	defer primaryRows.Close()
-	primary := []string{}
-	for primaryRows.Next() {
-		var column string
-		if err := primaryRows.Scan(&column); err != nil {
-			return err
-		}
-		primary = append(primary, column)
-	}
-	if err := primaryRows.Err(); err != nil {
-		return err
-	}
-	if strings.Join(primary, ",") != strings.Join(plan.PrimaryKey, ",") {
-		return fmt.Errorf(
-			"session migration primary-key mismatch for %s: actual=%q manifest=%q",
-			plan.Table, strings.Join(primary, ","), strings.Join(plan.PrimaryKey, ","),
-		)
-	}
-	if entry, ok := sessionMigrationManifestEntryByTable(plan.Table); ok && entry.Direct {
-		var indexedRanges int
-		if err := tx.QueryRowContext(ctx, `
-			SELECT COUNT(*)
-			FROM INFORMATION_SCHEMA.STATISTICS
-			WHERE TABLE_SCHEMA = DATABASE()
-			  AND TABLE_NAME = ?
-			  AND COLUMN_NAME = ?
-			  AND SEQ_IN_INDEX = 1
-		`, plan.Table, entry.SessionColumn).Scan(&indexedRanges); err != nil {
-			return fmt.Errorf("session migration range-index validation %s: %w", plan.Table, err)
-		}
-		if indexedRanges == 0 {
-			return fmt.Errorf(
-				"session migration range-lock index missing for %s.%s",
-				plan.Table, entry.SessionColumn,
-			)
-		}
-	}
-	return nil
 }
 
 func sessionMigrationColumnSetDiff(actual, expected []string) (missing, extra, duplicates []string) {
@@ -1976,6 +1893,7 @@ func sessionMigrationVerifyAndPersistRelationalParity(
 	targetSessionID string,
 	keyMaps *sessionMigrationKeyMaps,
 ) error {
+	var proven []any // One row a table.
 	for _, entry := range manifest {
 		plan, _ := SessionMigrationExecutionPlanFor(entry.Table)
 		targetRows, err := sessionMigrationReadManifestRows(ctx, tx, entry, plan, targetSessionID)
@@ -1988,24 +1906,22 @@ func sessionMigrationVerifyAndPersistRelationalParity(
 		if err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO session_migration_artifact_parity (
-				migration_id, manifest_version, table_name, parent_table_name,
-				session_column_name, migration_policy, source_row_count,
-				source_content_hash, target_row_count, target_content_hash,
-				row_map_expected_count, row_map_verified_count,
-				fk_expected_count, fk_verified_count, parity_state,
-				blocker_code, verified_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, CURRENT_TIMESTAMP(3))
-		`, migrationID, SessionMigrationManifestVersion, entry.Table,
+		proven = append(proven, migrationID, SessionMigrationManifestVersion, entry.Table,
 			nullableString(entry.ParentTable), nullableString(entry.SessionColumn), entry.Policy,
 			len(sourceRows[entry.Table]), sourceHash, len(targetRows), targetHash,
 			evaluation.RowMapExpected, evaluation.RowMapVerified,
-			evaluation.FKExpected, evaluation.FKVerified, evaluation.ParityState); err != nil {
-			return err
-		}
+			evaluation.FKExpected, evaluation.FKVerified, evaluation.ParityState)
 	}
-	return nil
+	_, err := tx.ExecContext(ctx, `
+		INSERT INTO session_migration_artifact_parity (
+			migration_id, manifest_version, table_name, parent_table_name,
+			session_column_name, migration_policy, source_row_count,
+			source_content_hash, target_row_count, target_content_hash,
+			row_map_expected_count, row_map_verified_count,
+			fk_expected_count, fk_verified_count, parity_state,
+			blocker_code, verified_at
+		) VALUES `+strings.TrimPrefix(strings.Repeat(",(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, CURRENT_TIMESTAMP(3))", len(manifest)), ","), proven...)
+	return err
 }
 
 type sessionMigrationArtifactParityEvaluation struct {

@@ -77,7 +77,7 @@ func (m *mariadbStore) StitchSessions(ctx context.Context, req SessionStitchRequ
 	if acquired != 1 {
 		return nil, errors.New("session stitch is still processing; retry this operation")
 	}
-	defer conn.ExecContext(context.Background(), `SELECT RELEASE_LOCK(?)`, target)
+	defer restoreConnection(conn, `SELECT RELEASE_LOCK(?)`, target)
 	// Use the existing migration ledger for retry and restart recovery.
 	var migrationID int64
 	var note string
@@ -99,12 +99,16 @@ func (m *mariadbStore) StitchSessions(ctx context.Context, req SessionStitchRequ
 		return nil, err
 	}
 	defer tx.Rollback()
+	schemas, err := readSessionMigrationSchemasTx(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
 	manifest := SessionMigrationManifest()
 	snapshots := make([]map[string][]sessionMigrationRow, len(ids))
 	targetRows := map[string][]sessionMigrationRow{}
 	for _, entry := range manifest {
 		plan, _ := SessionMigrationExecutionPlanFor(entry.Table)
-		if err := sessionMigrationValidateSchemaTx(ctx, tx, plan); err != nil {
+		if err := sessionMigrationValidateSchema(schemas, plan); err != nil {
 			return nil, err
 		}
 		for i, id := range ids {

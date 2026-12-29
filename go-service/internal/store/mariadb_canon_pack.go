@@ -9,6 +9,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 )
@@ -39,10 +41,11 @@ func (m *mariadbStore) InstallCanonPack(ctx context.Context, input CanonPackInst
 		!canonSHA256(input.ArchiveSHA256) {
 		return nil, ErrInvalidReference
 	}
-	installID, err := canonRandomID()
+	validationJSON, err := canonValidationJSON(input.ValidationReportJSON, input.ArchiveSHA256)
 	if err != nil {
 		return nil, err
 	}
+	installID := canonRandomID()
 	tx, err := m.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return nil, err
@@ -79,7 +82,6 @@ func (m *mariadbStore) InstallCanonPack(ctx context.Context, input CanonPackInst
 	`, packID, packVersion).Scan(&generation); err != nil {
 		return nil, err
 	}
-	validationJSON := canonValidationJSON(input.ValidationReportJSON, input.ArchiveSHA256)
 	coverageJSON := canonJSON(canonObject(manifest["coverage_report"]))
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE canon_pack_installs SET lifecycle_status = 'inactive'
@@ -190,7 +192,8 @@ func insertCanonSources(ctx context.Context, tx *sql.Tx, installID, workID, edit
 		if err != nil {
 			return nil, ErrInvalidReference
 		}
-		for continuityKey, continuityID := range continuityRows {
+		for _, continuityKey := range slices.Sorted(maps.Keys(continuityRows)) {
+			continuityID := continuityRows[continuityKey]
 			documentID := canonStableID("canon-document", workID, continuityID, documentHash)
 			provenance := canonJSON(map[string]any{"origin": "canon_pack", "source_id": sourceID, "title": canonString(source["title"])})
 			if _, err := tx.ExecContext(ctx, `
@@ -258,7 +261,7 @@ func insertCanonContent(ctx context.Context, tx *sql.Tx, installID, packID, pack
 					canonJSON(record), canonReviewState(record), "installed from "+packID+"@"+packVersion); err != nil {
 					return referenceStoreError(err)
 				}
-				if err := insertCanonOrigin(ctx, tx, installID, workID, editionRowID, "entity", entityID, localID, canonReviewState(record)); err != nil {
+				if err := insertCanonOrigin(ctx, tx, installID, continuityKey, workID, editionRowID, "entity", entityID, localID, canonReviewState(record)); err != nil {
 					return err
 				}
 				if err := insertCanonEvidence(ctx, tx, "entity", entityID, continuityKey, record, sources); err != nil {
@@ -284,7 +287,6 @@ func insertCanonContent(ctx context.Context, tx *sql.Tx, installID, packID, pack
 		}
 	}
 
-	nodeIDs := map[string]string{}
 	for index, raw := range canonArray(content["events"]) {
 		record := canonObject(raw)
 		if canonString(record["review_state"]) == "rejected" {
@@ -304,13 +306,12 @@ func insertCanonContent(ctx context.Context, tx *sql.Tx, installID, packID, pack
 				canonJSON(record), canonReviewState(record), "installed from "+packID+"@"+packVersion); err != nil {
 				return referenceStoreError(err)
 			}
-			if err := insertCanonOrigin(ctx, tx, installID, workID, editionRowID, "timeline", nodeID, localID, canonReviewState(record)); err != nil {
+			if err := insertCanonOrigin(ctx, tx, installID, continuityKey, workID, editionRowID, "timeline", nodeID, localID, canonReviewState(record)); err != nil {
 				return err
 			}
 			if err := insertCanonEvidence(ctx, tx, "timeline", nodeID, continuityKey, record, sources); err != nil {
 				return err
 			}
-			nodeIDs[continuityKey+"\x00"+localID] = nodeID
 			entityNames[localID] = name
 		}
 	}
@@ -348,7 +349,7 @@ func insertCanonContent(ctx context.Context, tx *sql.Tx, installID, packID, pack
 				if err != nil {
 					return err
 				}
-				if err := insertCanonOrigin(ctx, tx, installID, workID, editionRowID, "claim", claimID, localID, canonReviewState(record)); err != nil {
+				if err := insertCanonOrigin(ctx, tx, installID, continuityKey, workID, editionRowID, "claim", claimID, localID, canonReviewState(record)); err != nil {
 					return err
 				}
 				if err := insertCanonEvidence(ctx, tx, "claim", claimID, continuityKey, record, sources); err != nil {
@@ -357,7 +358,6 @@ func insertCanonContent(ctx context.Context, tx *sql.Tx, installID, packID, pack
 			}
 		}
 	}
-	_ = nodeIDs
 	return nil
 }
 
@@ -432,7 +432,10 @@ func canonFactIdentity(editionRowID, continuityID, claimType, statement string) 
 	return applicabilityDigest, exactFingerprint
 }
 
-func insertCanonOrigin(ctx context.Context, tx *sql.Tx, installID, workID, editionRowID, kind, targetID, sourceItemID, reviewState string) error {
+// insertCanonOrigin notes which pack an item came from. The owner is the pack
+// in one continuity: an owner has an item once, and an item may belong to
+// several continuities.
+func insertCanonOrigin(ctx context.Context, tx *sql.Tx, installID, continuityKey, workID, editionRowID, kind, targetID, sourceItemID, reviewState string) error {
 	node, entity, claim := any(nil), any(nil), any(nil)
 	switch kind {
 	case "timeline":
@@ -441,8 +444,6 @@ func insertCanonOrigin(ctx context.Context, tx *sql.Tx, installID, workID, editi
 		entity = targetID
 	case "claim":
 		claim = targetID
-	default:
-		return ErrInvalidReference
 	}
 	_, err := tx.ExecContext(ctx, `
 		INSERT INTO reference_item_origins
@@ -451,7 +452,7 @@ func insertCanonOrigin(ctx context.Context, tx *sql.Tx, installID, workID, editi
 			 source_item_id, review_state)
 		VALUES (?, ?, ?, ?, ?, ?, ?, 'canon_pack', ?, ?, ?, ?)
 	`, canonStableID("canon-origin", installID, kind, sourceItemID, targetID), workID, editionRowID,
-		kind, node, entity, claim, installID, installID, sourceItemID, reviewState)
+		kind, node, entity, claim, installID+":"+canonHash(continuityKey)[:16], installID, sourceItemID, reviewState)
 	return referenceStoreError(err)
 }
 
@@ -694,15 +695,13 @@ func canonStableID(namespace string, values ...string) string {
 	raw := hex.EncodeToString(b)
 	return raw[:8] + "-" + raw[8:12] + "-" + raw[12:16] + "-" + raw[16:20] + "-" + raw[20:32]
 }
-func canonRandomID() (string, error) {
+func canonRandomID() string {
 	b := make([]byte, 16)
-	if _, err := rand.Read(b); err != nil {
-		return "", err
-	}
+	_, _ = rand.Read(b) // Never returns an error.
 	b[6] = (b[6] & 0x0f) | 0x40
 	b[8] = (b[8] & 0x3f) | 0x80
 	raw := hex.EncodeToString(b)
-	return raw[:8] + "-" + raw[8:12] + "-" + raw[12:16] + "-" + raw[16:20] + "-" + raw[20:32], nil
+	return raw[:8] + "-" + raw[8:12] + "-" + raw[12:16] + "-" + raw[16:20] + "-" + raw[20:32]
 }
 func canonNormalize(v string) string { return strings.ToLower(strings.Join(strings.Fields(v), " ")) }
 func canonReviewState(record map[string]any) string {
@@ -717,11 +716,20 @@ func canonDisplayName(names map[string]string, id string) string {
 	}
 	return id
 }
-func canonValidationJSON(raw []byte, archiveSHA string) string {
+
+// canonValidationJSON adds the archive to a report; no report is an empty one.
+func canonValidationJSON(raw []byte, archiveSHA string) (string, error) {
 	value := map[string]any{}
-	_ = json.Unmarshal(raw, &value)
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &value); err != nil {
+			return "", ErrInvalidReference
+		}
+	}
+	if value == nil { // The report was null.
+		value = map[string]any{}
+	}
 	value["archive_sha256"] = archiveSHA
-	return canonJSON(value)
+	return canonJSON(value), nil
 }
 
 func canonPackActiveOriginClause(kind, idColumn, outerID string) string {

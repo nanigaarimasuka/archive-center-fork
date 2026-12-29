@@ -15,15 +15,12 @@ func (m *mariadbStore) SaveSourceDiscoveryJob(ctx context.Context, input SourceD
 	if strings.TrimSpace(input.WorkQuery) == "" || !sourceDiscoveryState(state) {
 		return nil, ErrInvalidReference
 	}
-	jobID, err := canonRandomID()
-	if err != nil {
-		return nil, err
-	}
+	jobID := canonRandomID()
 	inputJSON, _ := json.Marshal(input)
 	resultJSON, _ := json.Marshal(result)
 	coverageJSON, _ := json.Marshal(coverage)
 	var saved *SourceDiscoveryJob
-	err = m.inTransaction(ctx, func(tx *sql.Tx) error {
+	err := m.inTransaction(ctx, func(tx *sql.Tx) (err error) {
 		if _, err := tx.ExecContext(ctx, `
 		INSERT INTO source_discovery_jobs
 			(job_id, contract_version, work_query, original_title, language_code,
@@ -84,7 +81,7 @@ func (m *mariadbStore) UpdateSourceDiscoveryJob(ctx context.Context, jobID, stat
 	resultJSON, _ := json.Marshal(result)
 	coverageJSON, _ := json.Marshal(coverage)
 	var saved *SourceDiscoveryJob
-	err := m.inTransaction(ctx, func(tx *sql.Tx) error {
+	err := m.inTransaction(ctx, func(tx *sql.Tx) (err error) {
 		// The new revision always changes the row, so 0 rows means there is none.
 		updated, err := tx.ExecContext(ctx, `
 			UPDATE source_discovery_jobs
