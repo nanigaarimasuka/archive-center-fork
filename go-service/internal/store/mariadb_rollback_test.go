@@ -191,32 +191,31 @@ func TestMariaDBDeleteSession(t *testing.T) {
 	mock.ExpectQuery("SELECT id FROM world_rules").
 		WithArgs(sid, 1).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}))
-	mock.ExpectQuery("SELECT DISTINCT document_id").
+	mock.ExpectQuery("SELECT DISTINCT source_revision, document_id").
 		WithArgs(sid, "revision-delete").
-		WillReturnRows(sqlmock.NewRows([]string{"document_id"}).
-			AddRow("precise_memory:sess-delete:unit"))
+		WillReturnRows(sqlmock.NewRows([]string{"source_revision", "document_id"}).
+			AddRow("revision-delete", "precise_memory:sess-delete:unit"))
+	mock.ExpectQuery("SELECT operation_key FROM memory_vector_outbox").
+		WillReturnRows(sqlmock.NewRows([]string{"operation_key"}))
 	mock.ExpectExec("INSERT INTO memory_vector_outbox").
 		WillReturnResult(sqlmock.NewResult(1, 1))
 	mock.ExpectExec("UPDATE memory_derivation_dependencies").
 		WithArgs(sqlmock.AnyArg(), sqlmock.AnyArg(), sid, "revision-delete").
 		WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectExec("UPDATE precise_memory_units").
-		WithArgs("deleted", "deleted", "deleted", "deleted", "deleted",
-			sqlmock.AnyArg(), sid, "revision-delete").
+	mock.ExpectExec("(?s)UPDATE precise_memory_units.*evidence_excerpt = ''").
+		WithArgs(sqlmock.AnyArg(), sid, "revision-delete").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec("UPDATE memory_reprocessing_jobs").
 		WithArgs("session_deleted", sqlmock.AnyArg(), sid, "revision-delete").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec("UPDATE memory_vector_outbox").
-		WithArgs("deleted", "session_deleted", sqlmock.AnyArg(), sid, "revision-delete").
+		WithArgs("session_deleted", sqlmock.AnyArg(), sid, "revision-delete").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec("UPDATE memory_vector_outbox").
 		WithArgs(sqlmock.AnyArg(), sid, "revision-delete").
 		WillReturnResult(sqlmock.NewResult(0, 2))
-	mock.ExpectExec("UPDATE memory_source_revisions").
+	mock.ExpectExec("(?s)UPDATE memory_source_revisions.*raw_user_content = ''").
 		WithArgs("deleted", nil, "session_deleted", sqlmock.AnyArg(), sqlmock.AnyArg(),
-			"deleted", "deleted", "deleted", "deleted", "deleted",
-			"deleted", "deleted",
 			sid, "revision-delete").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec("DELETE FROM chat_logs").WithArgs(sid).WillReturnResult(sqlmock.NewResult(0, 10))

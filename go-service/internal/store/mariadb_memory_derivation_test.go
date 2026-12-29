@@ -1285,26 +1285,21 @@ func TestMariaDBInvalidationQueuesEachVectorDocumentOnceWithNewestCausalFence(t 
 	mock.ExpectQuery("SELECT id FROM world_rules").
 		WithArgs(sid, 3).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}))
-	mock.ExpectQuery("SELECT DISTINCT document_id").
-		WithArgs(sid, oldRevision).
-		WillReturnRows(sqlmock.NewRows([]string{"document_id"}).
-			AddRow("precise_memory:session:old-only").
-			AddRow("precise_memory:session:shared"))
-	mock.ExpectQuery("SELECT DISTINCT document_id").
-		WithArgs(sid, newRevision).
-		WillReturnRows(sqlmock.NewRows([]string{"document_id"}).
-			AddRow("precise_memory:session:new-only").
-			AddRow("precise_memory:session:shared"))
+	mock.ExpectQuery("SELECT DISTINCT source_revision, document_id").
+		WithArgs(sid, oldRevision, newRevision).
+		WillReturnRows(sqlmock.NewRows([]string{"source_revision", "document_id"}).
+			AddRow(newRevision, "precise_memory:session:new-only").
+			AddRow(oldRevision, "precise_memory:session:old-only").
+			AddRow(oldRevision, "precise_memory:session:shared").
+			AddRow(newRevision, "precise_memory:session:shared"))
 
+	var keys, inserted []driver.Value
 	expectDelete := func(revision, documentID string) {
-		mock.ExpectExec("INSERT INTO memory_vector_outbox").
-			WithArgs(
-				MemoryVectorOutboxContract,
-				memoryVectorOperationKey("delete:inactive", sid, revision, documentID),
-				"delete", sid, revision, documentID, memoryVectorDeleteAuditJSON(reason), true, "inactive",
-				"pending", 0, nil, nil, nil, nil, now, now,
-			).
-			WillReturnResult(sqlmock.NewResult(1, 1))
+		key := memoryVectorOperationKey("delete:inactive", sid, revision, documentID)
+		keys = append(keys, key)
+		inserted = append(inserted, MemoryVectorOutboxContract, key,
+			"delete", sid, revision, documentID, memoryVectorDeleteAuditJSON(reason), true, "inactive",
+			"pending", 0, nil, nil, nil, nil, now, now)
 	}
 	expectDelete(oldRevision, "precise_memory:session:old-only")
 	expectDelete(newRevision, "precise_memory:session:shared")
@@ -1313,14 +1308,15 @@ func TestMariaDBInvalidationQueuesEachVectorDocumentOnceWithNewestCausalFence(t 
 	expectDelete(newRevision, "memory:7")
 	expectDelete(newRevision, "evidence:session:8")
 	expectDelete(newRevision, "evidence:8")
-
-	for range 2 {
-		mock.ExpectExec("UPDATE memory_derivation_dependencies").WillReturnResult(sqlmock.NewResult(0, 1))
-		mock.ExpectExec("UPDATE precise_memory_units").WillReturnResult(sqlmock.NewResult(0, 1))
-		mock.ExpectExec("UPDATE memory_reprocessing_jobs").WillReturnResult(sqlmock.NewResult(0, 1))
-		mock.ExpectExec("UPDATE memory_vector_outbox").WillReturnResult(sqlmock.NewResult(0, 1))
-		mock.ExpectExec("UPDATE memory_source_revisions").WillReturnResult(sqlmock.NewResult(0, 1))
-	}
+	mock.ExpectQuery("SELECT operation_key FROM memory_vector_outbox").WithArgs(keys...).
+		WillReturnRows(sqlmock.NewRows([]string{"operation_key"}))
+	mock.ExpectExec("INSERT INTO memory_vector_outbox").WithArgs(inserted...).
+		WillReturnResult(sqlmock.NewResult(1, 7))
+	mock.ExpectExec("UPDATE memory_derivation_dependencies").WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec("UPDATE precise_memory_units").WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec("UPDATE memory_reprocessing_jobs").WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec("UPDATE memory_vector_outbox").WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectExec("UPDATE memory_source_revisions").WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectCommit()
 
 	if err := m.InvalidateSourceRevisions(context.Background(), sid, 3, "invalidated", reason, now); err != nil {
@@ -1362,20 +1358,17 @@ func TestMariaDBLogicalReplacementInvalidatesDescendantsAndQueuesVectorDeletes(t
 	mock.ExpectQuery("SELECT id FROM world_rules").
 		WithArgs(source.ChatSessionID, source.TurnIndex).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}))
-	mock.ExpectQuery("SELECT DISTINCT document_id").
+	mock.ExpectQuery("SELECT DISTINCT source_revision, document_id").
 		WithArgs(source.ChatSessionID, "sar_old").
-		WillReturnRows(sqlmock.NewRows([]string{"document_id"}).AddRow("precise_memory:session:unit"))
-	for range 5 {
-		mock.ExpectExec("INSERT INTO memory_vector_outbox").WillReturnResult(sqlmock.NewResult(1, 1))
-	}
+		WillReturnRows(sqlmock.NewRows([]string{"source_revision", "document_id"}).AddRow("sar_old", "precise_memory:session:unit"))
+	mock.ExpectQuery("SELECT operation_key FROM memory_vector_outbox").WillReturnRows(sqlmock.NewRows([]string{"operation_key"}))
+	mock.ExpectExec("INSERT INTO memory_vector_outbox").WillReturnResult(sqlmock.NewResult(1, 5))
 	mock.ExpectExec("UPDATE memory_derivation_dependencies").WillReturnResult(sqlmock.NewResult(0, 2))
 	mock.ExpectExec("UPDATE precise_memory_units").WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec("UPDATE memory_reprocessing_jobs").WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec("UPDATE memory_vector_outbox").WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec("UPDATE memory_source_revisions").
 		WithArgs("superseded", source.SourceRevision, "logical_turn_replaced", now, now,
-			"superseded", "superseded", "superseded", "superseded", "superseded",
-			"superseded", "superseded",
 			source.ChatSessionID, "sar_old").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec("UPDATE memory_source_revisions").

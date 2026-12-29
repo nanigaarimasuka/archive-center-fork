@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -493,76 +494,8 @@ func invalidateMemorySourcesTx(
 	if err := enqueueKnownVectorDeletesTx(ctx, tx, chatSessionID, revisions, fromTurn, exactTurn, reason, now); err != nil {
 		return err
 	}
-	for _, revision := range revisions {
-		if _, err := tx.ExecContext(ctx, `
-			UPDATE memory_derivation_dependencies
-			SET lifecycle_state = 'invalidated', invalidated_at = ?, updated_at = ?
-			WHERE chat_session_id = ? AND source_revision = ? AND lifecycle_state = 'active'
-		`, now, now, chatSessionID, revision); err != nil {
-			return err
-		}
-		preciseStatePredicate := "AND lifecycle_state = 'active'"
-		if lifecycleState == "deleted" {
-			preciseStatePredicate = ""
-		}
-		if _, err := tx.ExecContext(ctx, `
-			UPDATE precise_memory_units
-			SET lifecycle_state = 'invalidated',
-			    evidence_excerpt = CASE WHEN ? = 'deleted' THEN '' ELSE evidence_excerpt END,
-			    direct_evidence_ids_json = CASE WHEN ? = 'deleted' THEN JSON_ARRAY() ELSE direct_evidence_ids_json END,
-			    payload_json = CASE WHEN ? = 'deleted' THEN JSON_OBJECT() ELSE payload_json END,
-			    relationship_key = CASE WHEN ? = 'deleted' THEN NULL ELSE relationship_key END,
-			    reveal_condition = CASE WHEN ? = 'deleted' THEN NULL ELSE reveal_condition END,
-			    updated_at = ?
-			WHERE chat_session_id = ? AND source_revision = ? `+preciseStatePredicate+`
-		`, lifecycleState, lifecycleState, lifecycleState, lifecycleState,
-			lifecycleState, now, chatSessionID, revision); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `
-			UPDATE memory_reprocessing_jobs
-			SET status = 'stale_rejected', lease_owner = NULL, lease_until = NULL,
-			    last_error = ?, updated_at = ?
-			WHERE chat_session_id = ? AND source_revision = ?
-			  AND status IN ('pending', 'leased', 'retryable')
-		`, reason, now, chatSessionID, revision); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, `
-			UPDATE memory_vector_outbox
-			SET status = 'stale_rejected', lease_owner = NULL, lease_until = NULL,
-			    document_json = CASE WHEN ? = 'deleted' THEN NULL ELSE document_json END,
-			    last_error = ?, updated_at = ?
-			WHERE chat_session_id = ? AND source_revision = ? AND operation = 'upsert'
-			  AND status IN ('pending', 'leased', 'retryable', 'needs_embedding')
-		`, lifecycleState, reason, now, chatSessionID, revision); err != nil {
-			return err
-		}
-		if lifecycleState == "deleted" {
-			if _, err := tx.ExecContext(ctx, `
-				UPDATE memory_vector_outbox
-				SET document_json = NULL, updated_at = ?
-				WHERE chat_session_id = ? AND source_revision = ? AND operation = 'upsert'
-			`, now, chatSessionID, revision); err != nil {
-				return err
-			}
-		}
-		if _, err := tx.ExecContext(ctx, `
-			UPDATE memory_source_revisions
-			SET lifecycle_state = ?, superseded_by_revision = ?,
-			    invalidation_reason = ?, invalidated_at = ?, updated_at = ?
-			    , raw_user_content = CASE WHEN ? = 'deleted' THEN '' ELSE raw_user_content END
-			    , raw_assistant_content = CASE WHEN ? = 'deleted' THEN '' ELSE raw_assistant_content END
-			    , source_message_id = CASE WHEN ? = 'deleted' THEN NULL ELSE source_message_id END
-			    , source_generation_id = CASE WHEN ? = 'deleted' THEN NULL ELSE source_generation_id END
-			    , derived_result_json = CASE WHEN ? = 'deleted' THEN NULL ELSE derived_result_json END
-			    , critic_input_snapshot_json = CASE WHEN ? = 'deleted' THEN NULL ELSE critic_input_snapshot_json END
-			    , critic_input_snapshot_hash = CASE WHEN ? = 'deleted' THEN NULL ELSE critic_input_snapshot_hash END
-			WHERE chat_session_id = ? AND source_revision = ? AND `+sourceStatePredicate+`
-		`, lifecycleState, nullableString(supersededByRevision), nullableString(reason),
-			now, now, lifecycleState, lifecycleState, lifecycleState,
-			lifecycleState, lifecycleState, lifecycleState, lifecycleState,
-			chatSessionID, revision); err != nil {
+	for some := range slices.Chunk(revisions, withdrawnRevisionsAtOnce) {
+		if err := withdrawMemorySourcesTx(ctx, tx, chatSessionID, some, supersededByRevision, lifecycleState, reason, now, sourceStatePredicate); err != nil {
 			return err
 		}
 	}
@@ -625,35 +558,24 @@ func enqueueKnownVectorDeletesTx(ctx context.Context, tx *sql.Tx, sid string, re
 		deleteIndexes[documentID] = len(deletes)
 		deletes = append(deletes, vectorDelete{documentID: documentID, sourceRevision: sourceRevision})
 	}
-	for _, revision := range revisions {
-		rows, err := tx.QueryContext(ctx, `
-			SELECT DISTINCT document_id
-			FROM memory_vector_outbox
-			WHERE chat_session_id = ? AND source_revision = ? AND operation = 'upsert'
-			  AND document_id <> ''
-			ORDER BY document_id
-		`, sid, revision)
+	for some := range slices.Chunk(revisions, withdrawnRevisionsAtOnce) {
+		documents, err := queuedVectorDocumentsTx(ctx, tx, sid, some)
 		if err != nil {
 			return err
 		}
-		for rows.Next() {
-			var documentID string
-			if err := rows.Scan(&documentID); err != nil {
-				_ = rows.Close()
-				return err
+		for _, revision := range some {
+			for _, documentID := range documents[revision] {
+				addDelete(documentID, revision)
 			}
-			addDelete(documentID, revision)
-		}
-		if err := rows.Close(); err != nil {
-			return err
 		}
 	}
 	for _, row := range vectors {
 		addDelete(fmt.Sprintf("%s:%s:%d", row.tier, sid, row.id), revisions[len(revisions)-1])
 		addDelete(fmt.Sprintf("%s:%d", row.tier, row.id), revisions[len(revisions)-1])
 	}
+	items := make([]*MemoryVectorOutboxItem, 0, len(deletes))
 	for _, delete := range deletes {
-		item := &MemoryVectorOutboxItem{
+		items = append(items, &MemoryVectorOutboxItem{
 			ContractVersion:     MemoryVectorOutboxContract,
 			OperationKey:        memoryVectorOperationKey("delete:inactive", sid, delete.sourceRevision, delete.documentID),
 			Operation:           "delete",
@@ -666,12 +588,9 @@ func enqueueKnownVectorDeletesTx(ctx context.Context, tx *sql.Tx, sid string, re
 			Status:              "pending",
 			CreatedAt:           now,
 			UpdatedAt:           now,
-		}
-		if _, err := enqueueMemoryVectorOperation(ctx, tx, item); err != nil {
-			return err
-		}
+		})
 	}
-	return nil
+	return enqueueNewMemoryVectorOperationsTx(ctx, tx, items)
 }
 
 func memoryVectorOperationKey(operation, sid, revision, documentID string) string {
@@ -1111,20 +1030,7 @@ func enqueueMemoryVectorOperation(ctx context.Context, exec memoryDerivationSQLE
 	if item.Operation == "upsert" && documentJSON == "" {
 		return false, fmt.Errorf("memory vector upsert document is required")
 	}
-	_, err := exec.ExecContext(ctx, `
-		INSERT INTO memory_vector_outbox (
-			contract_version, operation_key, operation, chat_session_id,
-			source_revision, document_id, document_json, embedding_ready,
-			required_source_state, status, attempts, retry_after, lease_owner,
-			lease_until, last_error, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, item.ContractVersion, item.OperationKey, item.Operation,
-		item.ChatSessionID, item.SourceRevision, item.DocumentID,
-		nullableString(documentJSON), item.EmbeddingReady,
-		item.RequiredSourceState, item.Status, item.Attempts,
-		nullableTime(item.RetryAfter), nullableString(item.LeaseOwner),
-		nullableTime(item.LeaseUntil), nullableString(item.LastError),
-		nonZeroTime(item.CreatedAt), nonZeroTime(item.UpdatedAt))
+	_, err := exec.ExecContext(ctx, insertMemoryVectorOperation+memoryVectorOperationRow, memoryVectorOperationValues(item)...)
 	if preciseMemoryDuplicateKeyError(err) {
 		var operation, sid, revision, documentID, existingJSON, requiredSourceState string
 		var embeddingReady bool
