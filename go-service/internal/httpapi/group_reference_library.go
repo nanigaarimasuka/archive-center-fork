@@ -8,8 +8,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/risulongmemory/archive-center-go/internal/dto"
@@ -378,13 +380,8 @@ func (s *Server) handleReferenceWorkCreate(w http.ResponseWriter, r *http.Reques
 		writeBadRequest(w, "title is required")
 		return
 	}
-	workID, err := newReferenceID()
-	if err != nil {
-		writeInternalError(w, err.Error())
-		return
-	}
 	metadata, _ := json.Marshal(req.Metadata)
-	item := &store.ReferenceWork{WorkID: workID, Title: strings.TrimSpace(req.Title), WorkType: strings.TrimSpace(req.WorkType), DefaultLanguage: strings.TrimSpace(req.DefaultLanguage), Status: "draft", MetadataJSON: string(metadata)}
+	item := &store.ReferenceWork{WorkID: newReferenceID(), Title: strings.TrimSpace(req.Title), WorkType: strings.TrimSpace(req.WorkType), DefaultLanguage: strings.TrimSpace(req.DefaultLanguage), Status: "draft", MetadataJSON: string(metadata)}
 	if err := ref.CreateReferenceWork(r.Context(), item); err != nil {
 		writeReferenceStoreError(w, err)
 		return
@@ -487,7 +484,8 @@ func (s *Server) handleReferenceDocumentCreate(w http.ResponseWriter, r *http.Re
 		return
 	}
 	content := strings.TrimSpace(req.Content)
-	if strings.TrimSpace(req.ContinuityID) == "" || content == "" {
+	req.ContinuityID = strings.TrimSpace(req.ContinuityID)
+	if req.ContinuityID == "" || content == "" {
 		writeBadRequest(w, "continuity_id and content are required")
 		return
 	}
@@ -499,7 +497,7 @@ func (s *Server) handleReferenceDocumentCreate(w http.ResponseWriter, r *http.Re
 	contentHash := hex.EncodeToString(hashBytes[:])
 	documentID := referenceStableID("document", r.PathValue("work_id"), req.ContinuityID, contentHash)
 	if existing, err := ref.GetReferenceDocument(r.Context(), documentID); err == nil {
-		if existing.WorkID != r.PathValue("work_id") || existing.ContinuityID != strings.TrimSpace(req.ContinuityID) {
+		if existing.WorkID != r.PathValue("work_id") || existing.ContinuityID != req.ContinuityID {
 			writeError(w, http.StatusConflict, "reference_document_scope_conflict", "document hash belongs to another reference scope")
 			return
 		}
@@ -511,7 +509,7 @@ func (s *Server) handleReferenceDocumentCreate(w http.ResponseWriter, r *http.Re
 	}
 	provenance := map[string]any{"filename": strings.TrimSpace(req.Filename), "source_uri": strings.TrimSpace(req.SourceURI), "metadata": req.Metadata}
 	provenanceJSON, _ := json.Marshal(provenance)
-	item := &store.ReferenceDocument{DocumentID: documentID, WorkID: r.PathValue("work_id"), ContinuityID: strings.TrimSpace(req.ContinuityID), SourceType: defaultReferenceString(req.SourceType, "file"), SourceURI: strings.TrimSpace(req.SourceURI), ContentHash: contentHash, RawRetention: "full", RawText: content, ImportStatus: "pending", ProvenanceJSON: string(provenanceJSON)}
+	item := &store.ReferenceDocument{DocumentID: documentID, WorkID: r.PathValue("work_id"), ContinuityID: req.ContinuityID, SourceType: defaultReferenceString(req.SourceType, "file"), SourceURI: strings.TrimSpace(req.SourceURI), ContentHash: contentHash, RawRetention: "full", RawText: content, ImportStatus: "pending", ProvenanceJSON: string(provenanceJSON)}
 	if err := ref.SaveReferenceDocument(r.Context(), item); err != nil {
 		writeReferenceStoreError(w, err)
 		return
@@ -661,7 +659,12 @@ func (s *Server) handleReferenceJob(w http.ResponseWriter, r *http.Request) {
 
 func decodeReferenceJSON(w http.ResponseWriter, r *http.Request, target any) bool {
 	r.Body = http.MaxBytesReader(w, r.Body, referenceDocumentMaxBytes+(1<<20))
-	if err := json.NewDecoder(r.Body).Decode(target); err != nil {
+	err := json.NewDecoder(r.Body).Decode(target)
+	if _, large := errors.AsType[*http.MaxBytesError](err); large {
+		writeError(w, http.StatusRequestEntityTooLarge, "reference_request_too_large", err.Error())
+		return false
+	}
+	if err != nil {
 		writeBadRequest(w, err.Error())
 		return false
 	}
@@ -692,15 +695,13 @@ func referenceStableID(namespace string, values ...string) string {
 	return raw[:8] + "-" + raw[8:12] + "-" + raw[12:16] + "-" + raw[16:20] + "-" + raw[20:32]
 }
 
-func newReferenceID() (string, error) {
+func newReferenceID() string {
 	b := make([]byte, 16)
-	if _, err := rand.Read(b); err != nil {
-		return "", err
-	}
+	rand.Read(b) // never fails
 	b[6] = (b[6] & 0x0f) | 0x40
 	b[8] = (b[8] & 0x3f) | 0x80
 	raw := hex.EncodeToString(b)
-	return raw[:8] + "-" + raw[8:12] + "-" + raw[12:16] + "-" + raw[16:20] + "-" + raw[20:32], nil
+	return raw[:8] + "-" + raw[8:12] + "-" + raw[12:16] + "-" + raw[16:20] + "-" + raw[20:32]
 }
 
 func defaultReferenceString(value, fallback string) string {
@@ -873,18 +874,21 @@ func analyzeReferenceLibrary(timeline []store.ReferenceTimelineNode, entities []
 		groups[key] = append(groups[key], item.ClaimID)
 		labels[key] = item.ClaimText
 		if factKey := referenceMetadataString(item.MetadataJSON, "fact_key"); factKey != "" {
-			factGroups[strings.ToLower(strings.TrimSpace(item.ClaimType))+"\x00"+strings.TrimSpace(item.SubjectEntityID)+"\x00"+strings.ToLower(factKey)] = append(factGroups[strings.ToLower(strings.TrimSpace(item.ClaimType))+"\x00"+strings.TrimSpace(item.SubjectEntityID)+"\x00"+strings.ToLower(factKey)], item)
+			factKey = strings.ToLower(strings.TrimSpace(item.ClaimType)) + "\x00" + strings.TrimSpace(item.SubjectEntityID) + "\x00" + strings.ToLower(factKey)
+			factGroups[factKey] = append(factGroups[factKey], item)
 		}
 		if strings.HasPrefix(item.ReviewSource, "user_") {
 			userLocked++
 		}
 	}
-	for key, ids := range groups {
+	for _, key := range slices.Sorted(maps.Keys(groups)) {
+		ids := groups[key]
 		if len(ids) > 1 {
 			duplicateGroups = append(duplicateGroups, map[string]any{"key": key, "label": labels[key], "ids": ids, "count": len(ids)})
 		}
 	}
-	for key, items := range factGroups {
+	for _, key := range slices.Sorted(maps.Keys(factGroups)) {
+		items := factGroups[key]
 		texts := map[string]struct{}{}
 		ids := []string{}
 		for _, item := range items {
@@ -979,6 +983,11 @@ Rules: factual concise summaries, no prose continuation, no ads/navigation, no m
 
 SOURCE:
 %s`, doc.WorkID, doc.ContinuityID, doc.SourceURI, chunkIndex+1, chunkTotal, chunk)
+	return askReferenceLLM(ctx, cfg, systemPrompt, userPrompt)
+}
+
+// askReferenceLLM asks for one JSON object.
+func askReferenceLLM(ctx context.Context, cfg completeTurnLLMConfig, systemPrompt, userPrompt string) (map[string]any, error) {
 	maxTokens := cfg.MaxTokens
 	maxCompletion := cfg.MaxCompletionTokens
 	if maxCompletion <= 0 {
@@ -1029,6 +1038,11 @@ func (s *Server) runReferenceExtractionJob(ctx context.Context, ref store.Refere
 	for i, chunk := range chunks {
 		progress(map[string]any{"stage": "critic_extract", "processed": i, "candidate_count": len(chunks), "progress_percent": adminJobProgressPercent(i, len(chunks)), "chunk": i + 1})
 		parsed, err := callReferenceExtractor(ctx, s.llmConfigWithBackup(extractionCfg.Critic, backupRoleReferenceLibrary), doc, chunk, i, len(chunks))
+		if ctx.Err() != nil {
+			// Stopped: what is saved stays, and the document can be extracted again.
+			err := ref.UpdateReferenceDocumentStatus(context.WithoutCancel(ctx), doc.DocumentID, "failed")
+			return nil, errors.Join(ctx.Err(), err)
+		}
 		if err != nil {
 			warnings = append(warnings, fmt.Sprintf("chunk %d: %v", i+1, err))
 			continue
@@ -1045,8 +1059,8 @@ func (s *Server) runReferenceExtractionJob(ctx context.Context, ref store.Refere
 		succeeded++
 	}
 	if len(chunks) > 0 && succeeded == 0 {
-		_ = ref.UpdateReferenceDocumentStatus(ctx, doc.DocumentID, "failed")
-		return map[string]any{"counts": counts, "warnings": warnings}, errors.New("reference_extraction_all_chunks_failed")
+		err := ref.UpdateReferenceDocumentStatus(ctx, doc.DocumentID, "failed")
+		return map[string]any{"counts": counts, "warnings": warnings}, errors.Join(errors.New("reference_extraction_all_chunks_failed"), err)
 	}
 	var autoReviewResult map[string]any
 	if autoReview && len(chunks) > 0 {
@@ -1120,7 +1134,8 @@ type referenceReviewCandidate struct {
 	FactKey       string  `json:"fact_key,omitempty"`
 }
 
-func loadReferencePendingCandidates(ctx context.Context, ref store.ReferenceLibraryStore, workID, continuityID string) ([]referenceReviewCandidate, error) {
+// loadReferenceCandidates returns the events, entities and claims in a review state.
+func loadReferenceCandidates(ctx context.Context, ref store.ReferenceLibraryStore, workID, continuityID, status string) ([]referenceReviewCandidate, error) {
 	timeline, err := ref.ListReferenceTimelineNodes(ctx, workID, continuityID, "")
 	if err != nil {
 		return nil, err
@@ -1129,50 +1144,18 @@ func loadReferencePendingCandidates(ctx context.Context, ref store.ReferenceLibr
 	if err != nil {
 		return nil, err
 	}
-	claims, err := ref.ListReferenceClaims(ctx, workID, continuityID, "pending", "")
+	claims, err := ref.ListReferenceClaims(ctx, workID, continuityID, status, "")
 	if err != nil {
 		return nil, err
 	}
 	items := []referenceReviewCandidate{}
 	for _, item := range timeline {
-		if item.ReviewStatus != "pending" {
-			continue
-		}
-		items = append(items, referenceReviewCandidate{Kind: "timeline", ID: item.NodeID, Title: item.Label, Detail: item.NodeKey + " / " + item.NodeKind, Evidence: referenceMetadataEvidence(item.MetadataJSON)})
-	}
-	for _, item := range entities {
-		if item.ReviewStatus != "pending" {
-			continue
-		}
-		items = append(items, referenceReviewCandidate{Kind: "entity", ID: item.EntityID, Title: item.CanonicalName, Detail: item.EntityType + " / " + item.DescriptionText, Evidence: referenceMetadataEvidence(item.MetadataJSON)})
-	}
-	for _, item := range claims {
-		items = append(items, referenceReviewCandidate{Kind: "claim", ID: item.ClaimID, Title: item.ClaimText, Detail: item.ClaimType + " / " + item.KnowledgeScope, Evidence: item.EvidenceExcerpt, TemporalScope: item.TemporalScope, Confidence: item.Confidence, FactKey: referenceMetadataString(item.MetadataJSON, "fact_key")})
-	}
-	return items, nil
-}
-
-func loadReferenceApprovedCandidates(ctx context.Context, ref store.ReferenceLibraryStore, workID, continuityID string) ([]referenceReviewCandidate, error) {
-	timeline, err := ref.ListReferenceTimelineNodes(ctx, workID, continuityID, "")
-	if err != nil {
-		return nil, err
-	}
-	entities, err := ref.ListReferenceEntities(ctx, workID, continuityID, "")
-	if err != nil {
-		return nil, err
-	}
-	claims, err := ref.ListReferenceClaims(ctx, workID, continuityID, "approved", "")
-	if err != nil {
-		return nil, err
-	}
-	items := []referenceReviewCandidate{}
-	for _, item := range timeline {
-		if item.ReviewStatus == "approved" {
+		if item.ReviewStatus == status {
 			items = append(items, referenceReviewCandidate{Kind: "timeline", ID: item.NodeID, Title: item.Label, Detail: item.NodeKey + " / " + item.NodeKind, Evidence: referenceMetadataEvidence(item.MetadataJSON)})
 		}
 	}
 	for _, item := range entities {
-		if item.ReviewStatus == "approved" {
+		if item.ReviewStatus == status {
 			items = append(items, referenceReviewCandidate{Kind: "entity", ID: item.EntityID, Title: item.CanonicalName, Detail: item.EntityType + " / " + item.DescriptionText, Evidence: referenceMetadataEvidence(item.MetadataJSON)})
 		}
 	}
@@ -1211,19 +1194,7 @@ CANDIDATES:
 
 EXISTING_APPROVED_REFERENCE (context only; never return decisions for these IDs):
 ` + string(baselineJSON)
-	maxTokens := cfg.MaxTokens
-	maxCompletion := cfg.MaxCompletionTokens
-	if maxCompletion <= 0 {
-		maxCompletion = maxTokens
-	}
-	temp := cfg.Temperature
-	req := dto.ProxyPluginMainRequest{APIKey: &cfg.APIKey, Endpoint: &cfg.Endpoint, Model: &cfg.Model, Provider: &cfg.Provider, Messages: []any{map[string]any{"role": "system", "content": systemPrompt}, map[string]any{"role": "user", "content": userPrompt}}, MaxTokens: &maxTokens, MaxCompletionTokens: &maxCompletion, Temperature: &temp, TimeoutMs: &cfg.TimeoutMs}
-	applyProxyOverridesFromLLMConfig(&req, cfg)
-	upstream, _, err := performProxyPluginMainWithRetryBudgetAndPolicy(ctx, req, cfg.RetryBudget, proxyRequestPolicy{ExpectJSON: true, Backup: cfg.Backup})
-	if err != nil {
-		return nil, err
-	}
-	return parseJSONFromLLMContent(chatCompletionText(upstream))
+	return askReferenceLLM(ctx, cfg, systemPrompt, userPrompt)
 }
 
 type referenceTimelineChronologyItem struct {
@@ -1244,19 +1215,7 @@ func callReferenceTimelineChronology(ctx context.Context, cfg completeTurnLLMCon
 
 TIMELINE ITEMS:
 ` + string(itemJSON)
-	maxTokens := cfg.MaxTokens
-	maxCompletion := cfg.MaxCompletionTokens
-	if maxCompletion <= 0 {
-		maxCompletion = maxTokens
-	}
-	temp := cfg.Temperature
-	req := dto.ProxyPluginMainRequest{APIKey: &cfg.APIKey, Endpoint: &cfg.Endpoint, Model: &cfg.Model, Provider: &cfg.Provider, Messages: []any{map[string]any{"role": "system", "content": systemPrompt}, map[string]any{"role": "user", "content": userPrompt}}, MaxTokens: &maxTokens, MaxCompletionTokens: &maxCompletion, Temperature: &temp, TimeoutMs: &cfg.TimeoutMs}
-	applyProxyOverridesFromLLMConfig(&req, cfg)
-	upstream, _, err := performProxyPluginMainWithRetryBudgetAndPolicy(ctx, req, cfg.RetryBudget, proxyRequestPolicy{ExpectJSON: true, Backup: cfg.Backup})
-	if err != nil {
-		return nil, err
-	}
-	return parseJSONFromLLMContent(chatCompletionText(upstream))
+	return askReferenceLLM(ctx, cfg, systemPrompt, userPrompt)
 }
 
 func (s *Server) runReferenceTimelineChronologyJob(ctx context.Context, ref store.ReferenceLibraryStore, workID, continuityID string, cfg completeTurnLLMConfig, progress adminJobProgressFunc) (map[string]any, error) {
@@ -1328,14 +1287,14 @@ func referenceTimelineItemIDs(items []referenceTimelineChronologyItem) []string 
 }
 
 func (s *Server) runReferenceAutoReviewJob(ctx context.Context, ref store.ReferenceLibraryStore, workID, continuityID string, cfg completeTurnLLMConfig, progress adminJobProgressFunc) (map[string]any, error) {
-	candidates, err := loadReferencePendingCandidates(ctx, ref, workID, continuityID)
+	candidates, err := loadReferenceCandidates(ctx, ref, workID, continuityID, "pending")
 	if err != nil {
 		return nil, err
 	}
 	if len(candidates) == 0 {
 		return map[string]any{"status": "completed", "mode": "recommendation_only", "approved": 0, "rejected": 0, "recommended_approved": 0, "recommended_rejected": 0, "recommended_pending": 0, "remaining_pending": 0, "vector_index": map[string]any{"status": "skipped", "reason": "manual_approval_required"}}, nil
 	}
-	approvedBaseline, err := loadReferenceApprovedCandidates(ctx, ref, workID, continuityID)
+	approvedBaseline, err := loadReferenceCandidates(ctx, ref, workID, continuityID, "approved")
 	if err != nil {
 		return nil, err
 	}
@@ -1343,10 +1302,7 @@ func (s *Server) runReferenceAutoReviewJob(ctx context.Context, ref store.Refere
 	counts := map[string]int{"recommended_approved": 0, "recommended_rejected": 0, "recommended_pending": 0, "invalid": 0}
 	processed := 0
 	for start := 0; start < len(candidates); start += batchSize {
-		end := start + batchSize
-		if end > len(candidates) {
-			end = len(candidates)
-		}
+		end := min(start+batchSize, len(candidates))
 		batch := candidates[start:end]
 		allowed := map[string]referenceReviewCandidate{}
 		for _, item := range batch {
@@ -1397,153 +1353,12 @@ func (s *Server) runReferenceAutoReviewJob(ctx context.Context, ref store.Refere
 		}
 		processed = end
 	}
-	remaining, err := loadReferencePendingCandidates(ctx, ref, workID, continuityID)
+	remaining, err := loadReferenceCandidates(ctx, ref, workID, continuityID, "pending")
 	if err != nil {
 		return nil, err
 	}
 	progress(map[string]any{"stage": "pending_review", "processed": len(candidates), "candidate_count": len(candidates), "progress_percent": 100})
 	return map[string]any{"status": "completed", "mode": "recommendation_only", "approved": 0, "rejected": 0, "recommended_approved": counts["recommended_approved"], "recommended_rejected": counts["recommended_rejected"], "recommended_pending": counts["recommended_pending"], "invalid_decisions": counts["invalid"], "remaining_pending": len(remaining), "vector_index": map[string]any{"status": "skipped", "reason": "manual_approval_required"}}, nil
-}
-
-func saveReferenceExtractionCandidates(ctx context.Context, ref store.ReferenceLibraryStore, doc *store.ReferenceDocument, parsed map[string]any, sourceChunk string, chunkIndex int) (map[string]int, []string, error) {
-	counts := map[string]int{"timeline": 0, "entities": 0, "claims": 0}
-	warnings := append([]string{}, stringSliceFromAny(parsed["warnings"])...)
-	timelineMap := map[string]string{}
-	existingTimeline, err := ref.ListReferenceTimelineNodes(ctx, doc.WorkID, doc.ContinuityID, "")
-	if err != nil {
-		return counts, warnings, err
-	}
-	for _, node := range existingTimeline {
-		timelineMap[strings.ToLower(strings.TrimSpace(node.NodeKey))] = node.NodeID
-	}
-	timelineCandidates := []map[string]any{}
-	for _, raw := range sliceFromAny(parsed["timeline"]) {
-		item := mapFromAny(raw)
-		key := strings.TrimSpace(stringFromMap(item, "node_key"))
-		label := strings.TrimSpace(stringFromMap(item, "label"))
-		if key == "" || label == "" {
-			continue
-		}
-		branch := defaultReferenceString(stringFromMap(item, "branch_key"), "main")
-		nodeID := timelineMap[strings.ToLower(key)]
-		if nodeID == "" {
-			nodeID = referenceStableID("timeline", doc.WorkID, doc.ContinuityID, branch, key)
-		}
-		timelineMap[strings.ToLower(key)] = nodeID
-		item["resolved_node_id"] = nodeID
-		timelineCandidates = append(timelineCandidates, item)
-	}
-	for _, item := range timelineCandidates {
-		key := strings.TrimSpace(stringFromMap(item, "node_key"))
-		nodeID := stringFromMap(item, "resolved_node_id")
-		parentID := timelineMap[strings.ToLower(strings.TrimSpace(stringFromMap(item, "parent_node_key")))]
-		rawEvidence := stringFromMap(item, "evidence_excerpt")
-		evidence := referenceGroundedSourceExcerpt(sourceChunk, rawEvidence)
-		if strings.TrimSpace(rawEvidence) != "" && evidence == "" {
-			warnings = append(warnings, "timeline evidence excerpt was not found in source: "+truncateRunes(key, 100))
-		}
-		metadata := referenceCandidateMetadata(doc.DocumentID, chunkIndex, evidence)
-		node := &store.ReferenceTimelineNode{NodeID: nodeID, WorkID: doc.WorkID, ContinuityID: doc.ContinuityID, NodeKey: key, Label: strings.TrimSpace(stringFromMap(item, "label")), Ordinal: int64(intFromAny(item["ordinal"], 0)), ParentNodeID: parentID, BranchKey: defaultReferenceString(stringFromMap(item, "branch_key"), "main"), NodeKind: defaultReferenceString(stringFromMap(item, "node_kind"), "event"), MetadataJSON: metadata, ReviewStatus: "pending"}
-		if err := ref.UpsertReferenceTimelineNode(ctx, node); err != nil {
-			return counts, warnings, err
-		}
-		counts["timeline"]++
-	}
-	entityMap := map[string]string{}
-	existingEntities, err := ref.ListReferenceEntities(ctx, doc.WorkID, doc.ContinuityID, "")
-	if err != nil {
-		return counts, warnings, err
-	}
-	entityAliases, err := referenceEntityAliasReader(ctx, ref, doc.WorkID, doc.ContinuityID)
-	if err != nil {
-		return counts, warnings, err
-	}
-	for _, entity := range existingEntities {
-		entityMap[normalizeReferenceText(entity.CanonicalName)] = entity.EntityID
-		aliases, aliasErr := entityAliases(entity.EntityID)
-		if aliasErr != nil {
-			return counts, warnings, aliasErr
-		}
-		for _, alias := range aliases {
-			entityMap[normalizeReferenceText(alias.AliasText)] = entity.EntityID
-		}
-	}
-	for _, raw := range sliceFromAny(parsed["entities"]) {
-		item := mapFromAny(raw)
-		name := strings.TrimSpace(stringFromMap(item, "canonical_name"))
-		if name == "" {
-			continue
-		}
-		nameKey := normalizeReferenceText(name)
-		entityID := entityMap[nameKey]
-		if entityID == "" {
-			entityID = referenceStableID("entity", doc.WorkID, doc.ContinuityID, nameKey)
-		}
-		entityMap[nameKey] = entityID
-		rawEvidence := stringFromMap(item, "evidence_excerpt")
-		evidence := referenceGroundedSourceExcerpt(sourceChunk, rawEvidence)
-		if strings.TrimSpace(rawEvidence) != "" && evidence == "" {
-			warnings = append(warnings, "entity evidence excerpt was not found in source: "+truncateRunes(name, 100))
-		}
-		metadata := referenceCandidateMetadata(doc.DocumentID, chunkIndex, evidence)
-		entity := &store.ReferenceEntity{EntityID: entityID, WorkID: doc.WorkID, ContinuityID: doc.ContinuityID, EntityType: defaultReferenceString(stringFromMap(item, "entity_type"), "character"), CanonicalName: name, DescriptionText: stringFromMap(item, "description"), MetadataJSON: metadata, ReviewStatus: "pending"}
-		if err := ref.UpsertReferenceEntity(ctx, entity); err != nil {
-			return counts, warnings, err
-		}
-		for _, alias := range stringSliceFromAny(item["aliases"]) {
-			alias = strings.TrimSpace(alias)
-			if alias == "" {
-				continue
-			}
-			_ = ref.UpsertReferenceEntityAlias(ctx, &store.ReferenceEntityAlias{WorkID: doc.WorkID, ContinuityID: doc.ContinuityID, EntityID: entityID, AliasText: alias, NormalizedAlias: strings.ToLower(alias)})
-		}
-		counts["entities"]++
-	}
-	existingClaims, err := ref.ListReferenceClaims(ctx, doc.WorkID, doc.ContinuityID, "", "")
-	if err != nil {
-		return counts, warnings, err
-	}
-	claimMap := map[string]string{}
-	for _, claim := range existingClaims {
-		claimMap[strings.ToLower(strings.TrimSpace(claim.ClaimType))+"\x00"+normalizeReferenceText(claim.ClaimText)] = claim.ClaimID
-	}
-	for _, raw := range sliceFromAny(parsed["claims"]) {
-		item := mapFromAny(raw)
-		text := strings.TrimSpace(stringFromMap(item, "claim_text"))
-		if text == "" {
-			continue
-		}
-		subjectName := normalizeReferenceText(stringFromMap(item, "subject"))
-		claimType := defaultReferenceString(stringFromMap(item, "claim_type"), "event")
-		claimKey := strings.ToLower(strings.TrimSpace(claimType)) + "\x00" + normalizeReferenceText(text)
-		claimID := claimMap[claimKey]
-		if claimID == "" {
-			claimID = referenceStableID("claim", doc.WorkID, doc.ContinuityID, claimType, subjectName, normalizeReferenceText(text))
-		}
-		rawEvidence := stringFromMap(item, "evidence_excerpt")
-		evidence := referenceGroundedSourceExcerpt(sourceChunk, rawEvidence)
-		if strings.TrimSpace(rawEvidence) != "" && evidence == "" {
-			warnings = append(warnings, "claim evidence excerpt was not found in source: "+truncateRunes(text, 100))
-		}
-		claim := &store.ReferenceClaim{ClaimID: claimID, WorkID: doc.WorkID, ContinuityID: doc.ContinuityID, DocumentID: doc.DocumentID, ClaimType: claimType, SubjectEntityID: entityMap[subjectName], ClaimText: text, EvidenceExcerpt: truncateRunes(evidence, 800), TemporalScope: defaultReferenceString(stringFromMap(item, "temporal_scope"), "bounded"), ValidFromNodeID: timelineMap[strings.ToLower(stringFromMap(item, "valid_from_node_key"))], ValidToNodeID: timelineMap[strings.ToLower(stringFromMap(item, "valid_to_node_key"))], RevealFromNodeID: timelineMap[strings.ToLower(stringFromMap(item, "reveal_from_node_key"))], BranchKey: defaultReferenceString(stringFromMap(item, "branch_key"), "main"), KnowledgeScope: defaultReferenceString(stringFromMap(item, "knowledge_scope"), "public_world"), Confidence: floatFromAny(item["confidence"]), ReviewStatus: "pending", MetadataJSON: referenceCandidateMetadataWithFactKey(doc.DocumentID, chunkIndex, stringFromMap(item, "fact_key"), evidence != "")}
-		if claim.TemporalScope != "timeless" && claim.ValidFromNodeID == "" {
-			warnings = append(warnings, "claim chronology unresolved: "+truncateRunes(text, 100))
-		}
-		if err := ref.UpsertReferenceClaim(ctx, claim); err != nil {
-			return counts, warnings, err
-		}
-		knowers := []string{}
-		for _, name := range stringSliceFromAny(item["knowers"]) {
-			if id := entityMap[strings.ToLower(strings.TrimSpace(name))]; id != "" {
-				knowers = append(knowers, id)
-			}
-		}
-		if err := ref.ReplaceReferenceClaimKnowers(ctx, claimID, knowers); err != nil {
-			return counts, warnings, err
-		}
-		counts["claims"]++
-	}
-	return counts, warnings, nil
 }
 
 func referenceCandidateMetadata(documentID string, chunkIndex int, evidenceExcerpt string) string {

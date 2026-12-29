@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"mime"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -218,5 +219,33 @@ func TestDiscoveryPageDetails(t *testing.T) {
 	}
 	if discoveryRobotsDenied(http.Header{}, []byte(robots), "text/plain") {
 		t.Error("plain text has no robots line")
+	}
+}
+
+func TestDiscoveryFollowsFourRedirects(t *testing.T) {
+	fakeInternet(t, map[string][]string{"wiki.example": {"1.1.1.1"}}, func(w http.ResponseWriter, r *http.Request) {
+		left := len(r.URL.Path) - 1
+		switch {
+		case r.URL.Path == "/choice":
+			w.WriteHeader(300)
+		case left > 0:
+			http.Redirect(w, r, r.URL.Path[:left], http.StatusFound)
+		}
+	})
+	anything := func(string, error) error { return nil }
+	for path, want := range map[string]string{"/xxxx": "", "/xxxxx": "redirect limit exceeded", "/choice": "source returned HTTP 300"} {
+		_, err := downloadDiscovery(context.Background(), "http://wiki.example"+path, "*/*", false, anything)
+		if (err == nil) != (want == "") || !strings.Contains(errorString(err), want) {
+			t.Errorf("%s: %v", path, err)
+		}
+	}
+}
+
+func TestDiscoveryImageType(t *testing.T) {
+	for header, ok := range map[string]bool{"image/png": true, "image/svg+xml; charset=utf-8": true, "text/html": false, "": false, "image/png; broken": false} {
+		kind, _, err := mime.ParseMediaType(header)
+		if err := discoveryImageType(kind, err); (err == nil) != ok {
+			t.Errorf("%q: %v", header, err)
+		}
 	}
 }

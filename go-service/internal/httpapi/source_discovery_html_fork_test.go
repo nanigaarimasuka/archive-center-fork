@@ -250,3 +250,21 @@ func TestDiscoverySectionsOfTexts(t *testing.T) {
 		}
 	}
 }
+
+// Only links and pictures count, not everything with an address.
+func TestDiscoveryPageOtherAddresses(t *testing.T) {
+	base, _ := url.Parse("https://wiki.example/")
+	page := pageOf(t, `<link href="/style.css"><script src="/code.js"></script><p>a</p><a href="/a">A</a><img src="/i.png"><iframe src="/frame"></iframe>`)
+	if links := discoveryHTMLInternalLinks(base, page); len(links) != 1 || links[0] != "https://wiki.example/a" {
+		t.Errorf("%v", links)
+	}
+	if images := discoveryHTMLImageAssets(base, page); len(images) != 1 || images[0]["url"] != "https://wiki.example/i.png" {
+		t.Errorf("%v", images)
+	}
+	sections := pageSections(t, []byte(`<p>plain</p><p><a href="/x"> </a>empty link</p><p><a href="/a">A</a></p>`))
+	for i, want := range []bool{false, false, true} {
+		if _, linked := sections[i]["anchors"]; linked != want {
+			t.Errorf("%v", sections[i])
+		}
+	}
+}

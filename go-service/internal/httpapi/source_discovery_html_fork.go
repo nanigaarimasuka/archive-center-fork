@@ -203,7 +203,7 @@ func (d *discoveryHTMLDivider) read(node *html.Node) {
 	}
 	before := d.block.text.Len()
 	d.readChildren(node)
-	if tag == "a" && d.block.tag != "" && d.block.text.Len() > before {
+	if tag == "a" && d.block.tag != "" {
 		if text := strings.Join(strings.Fields(d.block.text.String()[before:]), " "); text != "" {
 			d.block.anchors = append(d.block.anchors, map[string]any{"text": text, "href": discoveryHTMLAttribute(node, "href")})
 		}
