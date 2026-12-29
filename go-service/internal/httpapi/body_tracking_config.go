@@ -146,15 +146,6 @@ func writeBodyTrackingSettings(settings bodyTrackingSettingsFile) error {
 	if err != nil {
 		return err
 	}
-	if err = os.MkdirAll(filepath.Dir(path), 0700); err != nil {
-		return err
-	}
-	tmp, err := os.CreateTemp(filepath.Dir(path), ".body-tracking-*")
-	if err != nil {
-		return err
-	}
-	name := tmp.Name()
-	defer os.Remove(name)
 	// Session JSON retains only the model. The legacy API still exposes both
 	// toggles through bodyTrackingConfig, populated from Global on every read.
 	type model struct {
@@ -171,17 +162,7 @@ func writeBodyTrackingSettings(settings bodyTrackingSettingsFile) error {
 		Sessions        map[string]model       `json:"sessions"`
 		Migration       *bodyTrackingMigration `json:"migration,omitempty"`
 	}{settings.ContractVersion, settings.Global, models, settings.Migration}
-	if err = json.NewEncoder(tmp).Encode(payload); err == nil {
-		err = tmp.Sync()
-	}
-	closeErr := tmp.Close()
-	if err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		return err
-	}
-	return os.Rename(name, path)
+	return writeDataFileAtomic(path, append(mustJSON(payload), '\n'))
 }
 
 func (s *Server) storedBodyTrackingConfig(sid string) (bodyTrackingConfig, bool, error) {

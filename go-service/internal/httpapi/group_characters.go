@@ -363,10 +363,10 @@ func (s *Server) characterIdentityRoot(ctx context.Context, sid, entityID string
 		return entityID
 	}
 	root, err := resolver.ResolveReviewedCanonicalEntityID(ctx, sid, entityID)
-	if err == nil && strings.TrimSpace(root) != "" {
-		return strings.TrimSpace(root)
+	if err != nil {
+		return entityID
 	}
-	return entityID
+	return extractionFirstNonEmpty(root, entityID)
 }
 
 func (s *Server) characterIdentityRootForWrite(ctx context.Context, sid, entityID string) (string, error) {

@@ -306,28 +306,7 @@ func (s *Server) handleMultiAgentSettings(w http.ResponseWriter, r *http.Request
 			var path string
 			path, err = multiAgentSettingsPath()
 			if err == nil {
-				err = os.MkdirAll(filepath.Dir(path), 0700)
-			}
-			if err == nil {
-				var tmp *os.File
-				tmp, err = os.CreateTemp(filepath.Dir(path), ".preprocessing-*")
-				if err == nil {
-					name := tmp.Name()
-					err = json.NewEncoder(tmp).Encode(next)
-					if err == nil {
-						err = tmp.Sync()
-					}
-					closeErr := tmp.Close()
-					if err == nil {
-						err = closeErr
-					}
-					if err == nil {
-						err = os.Rename(name, path)
-					}
-					if err != nil {
-						_ = os.Remove(name)
-					}
-				}
+				err = writeDataFileAtomic(path, append(mustJSON(next), '\n'))
 			}
 		}
 		s.RuntimeConfigMu.Unlock()

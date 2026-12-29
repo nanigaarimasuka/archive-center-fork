@@ -17,6 +17,9 @@ func silent(map[string]any) {}
 // stages collects what a job tells of its progress.
 func stages(out *[]string) adminJobProgressFunc {
 	return func(p map[string]any) {
+		if chunk, given := p["chunk"]; given && chunk != p["processed"].(int)+1 {
+			*out = append(*out, fmt.Sprint("wrong chunk ", chunk))
+		}
 		*out = append(*out, fmt.Sprint(p["stage"], " ", p["processed"], "/", p["candidate_count"], " ", p["progress_percent"]))
 	}
 }
@@ -216,6 +219,20 @@ func TestLibraryExtractionWithReview(t *testing.T) {
 	result, err := srv.runReferenceExtractionJob(context.Background(), st, doc, cfg, true, silent)
 	if err != nil || result["status"] != "parsed" || result["pending_review"] != 1 || mapFromAny(result["auto_review"])["status"] != "completed" || st.timeline[1].Ordinal != 10 {
 		t.Errorf("%v %v", result, err)
+	}
+	// A page of which nothing is left asks nobody.
+	srv, st, doc = extractionLibrary("<html><body><nav>Home</nav></body></html>", nil)
+	answerWith(t)
+	result, err = srv.runReferenceExtractionJob(context.Background(), st, doc, cfg, true, silent)
+	if err != nil || result["status"] != "parsed" || result["pending_review"] != 0 || len(result["auto_review"].(map[string]any)) != 0 {
+		t.Errorf("nothing to read: %v %v", result, err)
+	}
+	// Whatever was found waits for a review.
+	srv, st, doc = extractionLibrary("Mina found the key", nil)
+	answerWith(t, criticAnswer(`{"entities": [{"canonical_name": "Mina", "evidence_excerpt": "Mina"}], "timeline": [{"node_key": "key_found", "label": "The key is found", "evidence_excerpt": "Mina found the key"}], "claims": [{"subject": "Mina", "predicate": "found", "object": "key", "claim_text": "Mina found the key", "temporal_scope": "timeless", "evidence_excerpt": "Mina found the key"}]}`))
+	result, err = srv.runReferenceExtractionJob(context.Background(), st, doc, cfg, false, silent)
+	if want := map[string]int{"timeline": 1, "entities": 1, "claims": 1}; err != nil || result["pending_review"] != 3 || !reflect.DeepEqual(result["counts"], want) {
+		t.Errorf("three to review: %v %v", result, err)
 	}
 	// The review fails, then the order: the extraction itself is kept.
 	srv, st, doc = extractionLibrary("Mina", nil)

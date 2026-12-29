@@ -1,17 +1,18 @@
 package httpapi
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
+	"path"
 	"path/filepath"
-	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -79,11 +80,6 @@ type updateDownloadRequest struct {
 	AssetName      string `json:"asset_name"`
 }
 
-type updateApplyRequest struct {
-	CurrentVersion string `json:"current_version"`
-	Platform       string `json:"platform"`
-}
-
 type pendingPackageUpdate struct {
 	ContractVersion string   `json:"contract_version"`
 	CurrentVersion  string   `json:"current_version"`
@@ -100,162 +96,148 @@ func (s *Server) registerUpdateRoutes(mux *http.ServeMux) {
 }
 
 func (s *Server) handleUpdateStatus(w http.ResponseWriter, _ *http.Request) {
-	root, err := s.updateStagingRoot()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "update_staging_invalid", err.Error())
-		return
-	}
+	root := s.updateStagingRoot()
 	out := map[string]any{
 		"status":          "idle",
 		"policy_version":  "update-status.v1",
 		"apply_supported": s.updateApplySupported(),
 	}
-	pendingExists := false
-	stateStatus := ""
-	var pendingValue map[string]any
-	var stateValue map[string]any
-	for _, item := range []struct {
-		name string
-		path string
-	}{
-		{name: "pending", path: filepath.Join(root, "pending-update.json")},
-		{name: "state", path: filepath.Join(root, "update-state.json")},
-	} {
-		data, readErr := os.ReadFile(item.path)
-		if errors.Is(readErr, os.ErrNotExist) {
+	files := map[string]map[string]any{}
+	for name, file := range map[string]string{"pending": "pending-update.json", "state": "update-state.json"} {
+		data, err := os.ReadFile(filepath.Join(root, file))
+		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
-		if readErr != nil {
-			writeError(w, http.StatusInternalServerError, "update_status_read_failed", readErr.Error())
+		var value map[string]any
+		if err == nil {
+			err = json.Unmarshal(data, &value)
+		}
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "update_status_read_failed", file+": "+err.Error())
 			return
 		}
-		var value map[string]any
-		if json.Unmarshal(data, &value) == nil {
-			out[item.name] = value
-			if item.name == "pending" {
-				pendingExists = true
-				pendingValue = value
-			}
-			if item.name == "state" {
-				stateValue = value
-				if status, ok := value["status"].(string); ok {
-					stateStatus = strings.TrimSpace(status)
-				}
-			}
-		}
+		files[name], out[name] = value, value
 	}
-	var versionSource map[string]any
-	if stateStatus == "applying" || stateStatus == "applied_pending_health" {
-		out["status"] = stateStatus
-		versionSource = stateValue
-	} else if pendingExists {
-		out["status"] = "pending_next_start"
-		versionSource = pendingValue
-	} else if stateStatus != "" {
-		out["status"] = stateStatus
-		versionSource = stateValue
+	// An update that is being applied comes before one that waits, and that
+	// before how the last one ended.
+	source, state := files["state"], stringFromMap(files["state"], "status")
+	if pending := files["pending"]; pending != nil && state != "applying" && state != "applied_pending_health" {
+		source, state = pending, "pending_next_start"
 	}
-	for _, key := range []string{"current_version", "target_version"} {
-		if value, ok := versionSource[key].(string); ok && strings.TrimSpace(value) != "" {
-			out[key] = strings.TrimSpace(value)
+	if state != "" {
+		out["status"] = state
+		for _, key := range []string{"current_version", "target_version"} {
+			if version := stringFromMap(source, key); version != "" {
+				out[key] = version
+			}
 		}
 	}
 	writeJSON(w, http.StatusOK, out)
 }
 
-func (s *Server) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
+// updateRequested tells whether updates can be asked for here. If not it has
+// answered why.
+func (s *Server) updateRequested(w http.ResponseWriter, what string) bool {
 	if refuseForkUpdate(w) {
-		return
+		return false
 	}
 	if !s.Cfg.UpdateEnabled {
-		writeError(w, http.StatusServiceUnavailable, "update_disabled", "update checks are disabled")
-		return
+		writeError(w, http.StatusServiceUnavailable, "update_disabled", what+" are disabled")
+		return false
 	}
-	current := strings.TrimSpace(s.Cfg.BuildVersion)
-	if supplied := strings.TrimSpace(r.URL.Query().Get("current_version")); supplied != "" && !strings.EqualFold(supplied, current) {
+	return true
+}
+
+// readUpdateRequest reads what is asked for; an empty body asks for nothing
+// special. If ok is false it has answered with what is wrong.
+func (s *Server) readUpdateRequest(w http.ResponseWriter, r *http.Request, what string) (req updateDownloadRequest, ok bool) {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil && err != io.EOF {
+		writeBadRequest(w, "invalid update "+what+" request: "+err.Error())
+		return req, false
+	}
+	return req, s.isRunningVersion(w, req.CurrentVersion)
+}
+
+// isRunningVersion refuses a request that takes this for another version.
+func (s *Server) isRunningVersion(w http.ResponseWriter, supplied string) bool {
+	supplied = strings.TrimSpace(supplied)
+	if supplied != "" && !strings.EqualFold(supplied, strings.TrimSpace(s.Cfg.BuildVersion)) {
 		writeBadRequest(w, "current_version must match the running backend version")
-		return
+		return false
 	}
-	platform := strings.TrimSpace(r.URL.Query().Get("platform"))
-	result, err := s.resolveLatestUpdate(r.Context(), current, platform)
-	if err != nil {
-		if writeUpdatePlatformError(w, err) {
-			return
-		}
+	return true
+}
+
+// latestUpdate looks for an update. If ok is false it has answered why it
+// could not.
+func (s *Server) latestUpdate(w http.ResponseWriter, r *http.Request, platform string) (result *updateCheckResult, ok bool) {
+	result, err := s.resolveLatestUpdate(r.Context(), strings.TrimSpace(s.Cfg.BuildVersion), strings.TrimSpace(platform))
+	switch {
+	case err == nil:
+		return result, true
+	case errors.Is(err, errUpdatePlatformMismatch):
+		writeError(w, http.StatusBadRequest, "update_platform_mismatch", err.Error())
+	case errors.Is(err, errUpdatePlatformUnsupported):
+		writeError(w, http.StatusBadRequest, "update_platform_unsupported", err.Error())
+	default:
 		writeError(w, http.StatusBadGateway, "update_check_failed", err.Error())
+	}
+	return nil, false
+}
+
+func (s *Server) handleUpdateCheck(w http.ResponseWriter, r *http.Request) {
+	if !s.updateRequested(w, "update checks") || !s.isRunningVersion(w, r.URL.Query().Get("current_version")) {
 		return
 	}
-	writeJSON(w, http.StatusOK, result)
+	if result, ok := s.latestUpdate(w, r, r.URL.Query().Get("platform")); ok {
+		writeJSON(w, http.StatusOK, result)
+	}
 }
 
 func (s *Server) handleUpdateDownload(w http.ResponseWriter, r *http.Request) {
-	if refuseForkUpdate(w) {
+	if !s.updateRequested(w, "update downloads") {
 		return
 	}
-	if !s.Cfg.UpdateEnabled {
-		writeError(w, http.StatusServiceUnavailable, "update_disabled", "update downloads are disabled")
+	req, ok := s.readUpdateRequest(w, r, "download")
+	if !ok {
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
-	var req updateDownloadRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && err != io.EOF {
-		writeBadRequest(w, "invalid update download request: "+err.Error())
-		return
+	if staged, _, ok := s.stageLatestUpdate(w, r, req); ok {
+		writeJSON(w, http.StatusOK, staged)
 	}
-	current := strings.TrimSpace(s.Cfg.BuildVersion)
-	if supplied := strings.TrimSpace(req.CurrentVersion); supplied != "" && !strings.EqualFold(supplied, current) {
-		writeBadRequest(w, "current_version must match the running backend version")
-		return
-	}
-	result, err := s.resolveLatestUpdate(r.Context(), current, strings.TrimSpace(req.Platform))
-	if err != nil {
-		if writeUpdatePlatformError(w, err) {
-			return
-		}
-		writeError(w, http.StatusBadGateway, "update_check_failed", err.Error())
-		return
+}
+
+// stageLatestUpdate downloads the update there is. If ok is false it has
+// answered why it did not.
+func (s *Server) stageLatestUpdate(w http.ResponseWriter, r *http.Request, req updateDownloadRequest) (staged map[string]any, result *updateCheckResult, ok bool) {
+	if result, ok = s.latestUpdate(w, r, req.Platform); !ok {
+		return nil, nil, false
 	}
 	if !result.UpdateAvailable {
-		writeUpdateUnavailable(w, result)
-		return
-	}
-	asset := result.SelectedAsset
-	if strings.TrimSpace(req.AssetName) != "" {
-		asset = nil
-		for _, candidate := range result.assetsForInternalUse() {
-			if candidate.Name == req.AssetName {
-				assetCopy := candidate
-				asset = &assetCopy
-				break
-			}
+		code := result.CompatibilityStatus
+		if code == "not_newer" {
+			code = "update_not_newer"
 		}
-		if asset == nil {
-			writeBadRequest(w, "requested update asset is not part of the latest release")
-			return
-		}
+		writeError(w, http.StatusConflict, code, result.CompatibilityReason)
+		return nil, nil, false
 	}
-	if asset == nil || strings.TrimSpace(asset.DownloadURL) == "" {
-		writeError(w, http.StatusNotFound, "update_asset_not_found", "no compatible update asset was found")
-		return
+	if req.AssetName != "" && req.AssetName != result.SelectedAsset.Name {
+		writeBadRequest(w, "requested update asset is not part of the latest release")
+		return nil, nil, false
 	}
-	staged, err := s.downloadAndStageUpdateAsset(r.Context(), current, result.LatestVersion, *asset)
+	staged, err := s.downloadAndStageUpdateAsset(r.Context(), result.CurrentVersion, result.LatestVersion, *result.SelectedAsset)
 	if err != nil {
 		writeError(w, http.StatusBadGateway, "update_download_failed", err.Error())
-		return
+		return nil, nil, false
 	}
-	writeJSON(w, http.StatusOK, staged)
+	return staged, result, true
 }
 
 func (s *Server) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
-	if refuseForkUpdate(w) {
+	if !s.updateRequested(w, "updates") {
 		return
 	}
-	if !s.Cfg.UpdateEnabled {
-		writeError(w, http.StatusServiceUnavailable, "update_disabled", "updates are disabled")
-		return
-	}
-	requestShutdown := s.RequestShutdown
-	if requestShutdown == nil {
+	if s.RequestShutdown == nil {
 		writeError(w, http.StatusServiceUnavailable, "update_apply_unmanaged", "the backend was not started by an update-aware managed launcher")
 		return
 	}
@@ -264,56 +246,24 @@ func (s *Server) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "update_ack_flush_unsupported", "the HTTP transport cannot flush the update acknowledgement")
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
-	decoder := json.NewDecoder(r.Body)
-	var req updateApplyRequest
-	if err := decoder.Decode(&req); err != nil && err != io.EOF {
-		writeBadRequest(w, "invalid update apply request: "+err.Error())
+	req, ok := s.readUpdateRequest(w, r, "apply")
+	if !ok {
 		return
 	}
-	current := strings.TrimSpace(s.Cfg.BuildVersion)
-	if supplied := strings.TrimSpace(req.CurrentVersion); supplied != "" && !strings.EqualFold(supplied, current) {
-		writeBadRequest(w, "current_version must match the running backend version")
-		return
-	}
-	root, err := s.updateStagingRoot()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "update_staging_invalid", err.Error())
-		return
-	}
-	if err := validateUpdateApplyHelper(root); err != nil {
+	if err := validateUpdateApplyHelper(s.updateStagingRoot()); err != nil {
 		writeError(w, http.StatusServiceUnavailable, "update_apply_helper_invalid", err.Error())
 		return
 	}
-	result, err := s.resolveLatestUpdate(r.Context(), current, strings.TrimSpace(req.Platform))
-	if err != nil {
-		if writeUpdatePlatformError(w, err) {
-			return
-		}
-		writeError(w, http.StatusBadGateway, "update_check_failed", err.Error())
-		return
-	}
-	if !result.UpdateAvailable {
-		writeUpdateUnavailable(w, result)
-		return
-	}
-	asset := result.SelectedAsset
-	if asset == nil || strings.TrimSpace(asset.DownloadURL) == "" {
-		writeError(w, http.StatusNotFound, "update_asset_not_found", "no compatible update asset was found")
-		return
-	}
-	staged, err := s.downloadAndStageUpdateAsset(r.Context(), current, result.LatestVersion, *asset)
-	if err != nil {
-		writeError(w, http.StatusBadGateway, "update_download_failed", err.Error())
+	req.AssetName = ""
+	staged, result, ok := s.stageLatestUpdate(w, r, req)
+	if !ok {
 		return
 	}
 	staged["status"] = "accepted"
 	staged["policy_version"] = "update-apply.v1"
 	staged["runtime_os"] = result.RuntimeOS
 	staged["runtime_arch"] = result.RuntimeArch
-	if result.Distribution != "" {
-		staged["distribution"] = result.Distribution
-	}
+	staged["distribution"] = result.Distribution
 	staged["platform"] = result.Platform
 	staged["apply_timing"] = "after_backend_exit"
 	staged["shutdown_requested"] = true
@@ -321,7 +271,7 @@ func (s *Server) handleUpdateApply(w http.ResponseWriter, r *http.Request) {
 	staged["next_step"] = "managed_launcher_apply_pending_update"
 	writeJSON(w, http.StatusOK, staged)
 	flusher.Flush()
-	requestShutdown(UpdateApplyExitCode)
+	s.RequestShutdown(UpdateApplyExitCode)
 }
 
 func (s *Server) resolveLatestUpdate(ctx context.Context, currentVersion, platform string) (*updateCheckResult, error) {
@@ -329,8 +279,7 @@ func (s *Server) resolveLatestUpdate(ctx context.Context, currentVersion, platfo
 	if !isSafeGitHubRepo(repo) {
 		return nil, fmt.Errorf("invalid update repository %q", repo)
 	}
-	var err error
-	platform, err = authoritativeUpdatePlatform(platform, runtime.GOOS, runtime.GOARCH)
+	platform, err := authoritativeUpdatePlatform(platform, runtime.GOOS, runtime.GOARCH)
 	if err != nil {
 		return nil, err
 	}
@@ -351,7 +300,7 @@ func (s *Server) resolveLatestUpdate(ctx context.Context, currentVersion, platfo
 		Platform:            platform,
 		RuntimeOS:           runtime.GOOS,
 		RuntimeArch:         runtime.GOARCH,
-		Distribution:        detectRuntimeDistribution(runtime.GOOS),
+		Distribution:        detectRuntimeDistribution(runtime.GOOS, "/etc/os-release"),
 		SelectedAsset:       selected,
 		ApplySupported:      s.updateApplySupported(),
 		DownloadSupported:   selected != nil,
@@ -377,12 +326,7 @@ func (s *Server) resolveLatestUpdate(ctx context.Context, currentVersion, platfo
 		result.CompatibilityReason = "the release does not contain a package for the running OS and CPU"
 		return result, nil
 	}
-	root, err := s.updateStagingRoot()
-	if err != nil {
-		result.CompatibilityStatus = "installed_package_invalid"
-		result.CompatibilityReason = err.Error()
-		return result, nil
-	}
+	root := s.updateStagingRoot()
 	if err := validateUpdateApplyHelper(root); err != nil {
 		result.CompatibilityStatus = "apply_helper_unavailable"
 		result.CompatibilityReason = err.Error()
@@ -399,24 +343,6 @@ func (s *Server) resolveLatestUpdate(ctx context.Context, currentVersion, platfo
 	return result, nil
 }
 
-func writeUpdateUnavailable(w http.ResponseWriter, result *updateCheckResult) {
-	if result != nil && result.CompatibilityStatus == "not_newer" {
-		writeError(w, http.StatusConflict, "update_not_newer", result.CompatibilityReason)
-		return
-	}
-	status := "update_incompatible"
-	message := "the latest release cannot be applied directly to this installation"
-	if result != nil {
-		if strings.TrimSpace(result.CompatibilityStatus) != "" {
-			status = result.CompatibilityStatus
-		}
-		if strings.TrimSpace(result.CompatibilityReason) != "" {
-			message = result.CompatibilityReason
-		}
-	}
-	writeError(w, http.StatusConflict, status, message)
-}
-
 func updateCompatibilityStatus(err error) string {
 	var updateErr *packageupdate.UpdateError
 	if errors.As(err, &updateErr) && strings.TrimSpace(updateErr.Code) != "" {
@@ -425,30 +351,32 @@ func updateCompatibilityStatus(err error) string {
 	return "preflight_failed"
 }
 
-func (r *updateCheckResult) assetsForInternalUse() []updateAssetInfo {
-	if r == nil || r.SelectedAsset == nil {
-		return nil
+// getForUpdate opens an HTTPS address. what names it in an error.
+func getForUpdate(ctx context.Context, what, address string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSpace(address), nil)
+	if err != nil || req.URL.Scheme != "https" || req.URL.Hostname() == "" {
+		return nil, fmt.Errorf("%s needs an HTTPS address", what)
 	}
-	return []updateAssetInfo{*r.SelectedAsset}
-}
-
-func fetchGitHubLatestRelease(ctx context.Context, repo string) (*githubReleaseResponse, error) {
-	url := "https://api.github.com/repos/" + repo + "/releases/latest"
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("Accept", "application/vnd.github+json, */*")
 	req.Header.Set("User-Agent", "Archive-Center-Updater")
 	resp, err := updateHTTPClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
-	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		defer resp.Body.Close()
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return nil, fmt.Errorf("github latest release returned %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return nil, fmt.Errorf("%s returned %d: %s", what, resp.StatusCode, strings.TrimSpace(string(body)))
 	}
+	return resp, nil
+}
+
+func fetchGitHubLatestRelease(ctx context.Context, repo string) (*githubReleaseResponse, error) {
+	resp, err := getForUpdate(ctx, "github latest release", "https://api.github.com/repos/"+repo+"/releases/latest")
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
 	var release githubReleaseResponse
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&release); err != nil {
 		return nil, err
@@ -460,7 +388,6 @@ func fetchGitHubLatestRelease(ctx context.Context, repo string) (*githubReleaseR
 }
 
 func selectUpdateAsset(platform string, assets []githubAssetRecord) *updateAssetInfo {
-	platform = normalizeUpdatePlatform(platform)
 	for _, preferUpdatePayload := range []bool{true, false} {
 		for _, asset := range assets {
 			if !strings.HasSuffix(strings.ToLower(asset.Name), ".zip") {
@@ -485,7 +412,7 @@ func selectUpdateAsset(platform string, assets []githubAssetRecord) *updateAsset
 
 func assetMatchesPlatform(name, platform string) bool {
 	comparable := comparableAssetName(name)
-	switch normalizeUpdatePlatform(platform) {
+	switch platform {
 	case "windows-x64":
 		return strings.Contains(comparable, "windows") &&
 			!strings.Contains(comparable, "windows arm64") &&
@@ -503,9 +430,8 @@ func assetMatchesPlatform(name, platform string) bool {
 		return strings.Contains(comparable, "macos apple silicon")
 	case "termux-arm64":
 		return strings.Contains(comparable, "termux arm64")
-	default:
-		return false
 	}
+	return false
 }
 
 func comparableAssetName(name string) string {
@@ -515,42 +441,24 @@ func comparableAssetName(name string) string {
 }
 
 func (s *Server) downloadAndStageUpdateAsset(ctx context.Context, currentVersion, latestVersion string, asset updateAssetInfo) (map[string]any, error) {
-	root, err := s.updateStagingRoot()
+	root := s.updateStagingRoot()
+	targetDir := filepath.Join(root, cmp.Or(sanitizePathSegment(latestVersion), "latest"))
+	target, n, err := s.downloadUpdateAsset(ctx, asset, targetDir)
 	if err != nil {
 		return nil, err
 	}
-	versionDir := sanitizePathSegment(latestVersion)
-	if versionDir == "" {
-		versionDir = "latest"
-	}
-	targetDir := filepath.Join(root, versionDir)
-	if err := os.MkdirAll(targetDir, 0o755); err != nil {
-		return nil, err
-	}
-	fileName := sanitizeAssetFileName(asset.Name)
-	if fileName == "" {
-		return nil, fmt.Errorf("invalid update asset filename")
-	}
-	target := filepath.Join(targetDir, fileName)
-	if !pathInside(target, root) {
-		return nil, fmt.Errorf("refusing to stage update outside staging directory")
-	}
-	n, err := s.downloadUpdateAsset(ctx, asset, target)
-	if err != nil {
-		return nil, err
-	}
-	applySupported := updateApplyHelperAvailable(root)
+	applySupported := validateUpdateApplyHelper(root) == nil
 	pendingPath := ""
 	if applySupported {
-		pending := pendingPackageUpdate{
+		pendingPath = filepath.Join(root, "pending-update.json")
+		pending, _ := json.MarshalIndent(pendingPackageUpdate{
 			ContractVersion: "archive-center.pending-update.v1",
-			CurrentVersion:  strings.TrimSpace(currentVersion),
-			TargetVersion:   strings.TrimSpace(latestVersion),
+			CurrentVersion:  currentVersion,
+			TargetVersion:   latestVersion,
 			AssetPath:       target,
 			RequiredFiles:   requiredUpdatePackageFiles(runtime.GOOS),
-		}
-		pendingPath = filepath.Join(root, "pending-update.json")
-		if err := writePendingPackageUpdate(pendingPath, pending); err != nil {
+		}, "", "  ")
+		if err := writeDataFileAtomic(pendingPath, append(pending, '\n')); err != nil {
 			return nil, err
 		}
 	}
@@ -570,17 +478,12 @@ func (s *Server) downloadAndStageUpdateAsset(ctx context.Context, currentVersion
 }
 
 func (s *Server) preflightUpdateAsset(ctx context.Context, packageRoot, currentVersion, targetVersion string, asset updateAssetInfo) error {
-	tempRoot, err := os.MkdirTemp("", "archive-center-update-check-")
+	dir, err := os.MkdirTemp("", "archive-center-update-check-")
 	if err != nil {
 		return err
 	}
-	defer os.RemoveAll(tempRoot)
-	fileName := sanitizeAssetFileName(asset.Name)
-	if fileName == "" {
-		return fmt.Errorf("invalid update asset filename")
-	}
-	target := filepath.Join(tempRoot, fileName)
-	_, err = s.downloadUpdateAsset(ctx, asset, target)
+	defer os.RemoveAll(dir)
+	target, _, err := s.downloadUpdateAsset(ctx, asset, dir)
 	if err != nil {
 		return err
 	}
@@ -592,59 +495,57 @@ func (s *Server) preflightUpdateAsset(ctx context.Context, packageRoot, currentV
 	})
 }
 
-func (s *Server) downloadUpdateAsset(ctx context.Context, asset updateAssetInfo, target string) (int64, error) {
-	if err := validateUpdateDownloadURL(asset.DownloadURL); err != nil {
-		return 0, err
+// downloadUpdateAsset saves the package in dir. A download that fails leaves
+// no file, and the one of an earlier download as it was.
+func (s *Server) downloadUpdateAsset(ctx context.Context, asset updateAssetInfo, dir string) (target string, size int64, err error) {
+	name := sanitizeAssetFileName(asset.Name)
+	if name == "" {
+		return "", 0, errors.New("invalid update asset filename")
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, asset.DownloadURL, nil)
+	resp, err := getForUpdate(ctx, "asset download", asset.DownloadURL)
 	if err != nil {
-		return 0, err
-	}
-	req.Header.Set("User-Agent", "Archive-Center-Updater")
-	resp, err := updateHTTPClient.Do(req)
-	if err != nil {
-		return 0, err
+		return "", 0, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-		return 0, fmt.Errorf("asset download returned %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	limit := s.Cfg.UpdateMaxDownloadBytes
+	if limit <= 0 {
+		limit = 1024 * 1024 * 1024
 	}
-	maxBytes := s.Cfg.UpdateMaxDownloadBytes
-	if maxBytes <= 0 {
-		maxBytes = 1024 * 1024 * 1024
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", 0, err
 	}
-	if err := os.MkdirAll(filepath.Dir(target), 0o700); err != nil {
-		return 0, err
-	}
-	tmp := target + ".tmp"
-	out, err := os.Create(tmp)
+	target = filepath.Join(dir, name)
+	out, err := os.Create(target + ".tmp")
 	if err != nil {
-		return 0, err
+		return "", 0, err
 	}
-	n, copyErr := io.Copy(out, io.LimitReader(resp.Body, maxBytes+1))
-	closeErr := out.Close()
-	if copyErr != nil {
-		_ = os.Remove(tmp)
-		return 0, copyErr
+	size, err = io.Copy(out, io.LimitReader(resp.Body, limit+1))
+	err = errors.Join(err, out.Close())
+	if err == nil && size > limit {
+		err = errors.New("download exceeded configured limit")
 	}
-	if closeErr != nil {
-		_ = os.Remove(tmp)
-		return 0, closeErr
+	if err == nil {
+		err = os.Rename(out.Name(), target)
 	}
-	if n > maxBytes {
-		_ = os.Remove(tmp)
-		return 0, fmt.Errorf("download exceeded configured limit")
+	if err != nil {
+		_ = os.Remove(out.Name())
+		return "", 0, err
 	}
-	_ = os.Remove(target)
-	if err := os.Rename(tmp, target); err != nil {
-		_ = os.Remove(tmp)
-		return 0, err
-	}
-	return n, nil
+	return target, size, nil
 }
 
 func requiredUpdatePackageFiles(goos string) []string {
+	posix := func(starter string) []string {
+		return []string{
+			"bin/archive-center-go",
+			"bin/archive-center-updater",
+			"bin/mariadb-schema",
+			packageupdate.PackageReleaseStatusName,
+			"scripts/start-full-posix.sh",
+			starter,
+			"Archive Center.js",
+		}
+	}
 	switch strings.ToLower(strings.TrimSpace(goos)) {
 	case "windows":
 		return []string{
@@ -657,97 +558,32 @@ func requiredUpdatePackageFiles(goos string) []string {
 			"Archive Center.js",
 		}
 	case "darwin":
-		return []string{
-			"bin/archive-center-go",
-			"bin/archive-center-updater",
-			"bin/mariadb-schema",
-			packageupdate.PackageReleaseStatusName,
-			"scripts/start-full-posix.sh",
-			"scripts/start-full-macos.sh",
-			"Archive Center.js",
-		}
+		return posix("scripts/start-full-macos.sh")
 	case "android":
-		return []string{
-			"bin/archive-center-go",
-			"bin/archive-center-updater",
-			"bin/mariadb-schema",
-			packageupdate.PackageReleaseStatusName,
-			"scripts/start-full-posix.sh",
-			"scripts/install-and-start-termux.sh",
-			"Archive Center.js",
-		}
-	default:
-		return []string{
-			"bin/archive-center-go",
-			"bin/archive-center-updater",
-			"bin/mariadb-schema",
-			packageupdate.PackageReleaseStatusName,
-			"scripts/start-full-posix.sh",
-			"scripts/start-full-linux.sh",
-			"Archive Center.js",
-		}
+		return posix("scripts/install-and-start-termux.sh")
 	}
+	return posix("scripts/start-full-linux.sh")
 }
 
-func (s *Server) updateStagingRoot() (string, error) {
-	root := strings.TrimSpace(s.Cfg.UpdateStagingDir)
-	if root == "" {
-		root = ".updates"
+func (s *Server) updateStagingRoot() string {
+	root := cmp.Or(strings.TrimSpace(s.Cfg.UpdateStagingDir), ".updates")
+	if full, err := filepath.Abs(root); err == nil {
+		root = full
 	}
-	return filepath.Abs(root)
+	return root
 }
 
 func (s *Server) updateApplySupported() bool {
-	if s.RequestShutdown == nil {
-		return false
-	}
-	root, err := s.updateStagingRoot()
-	return err == nil && updateApplyHelperAvailable(root)
-}
-
-func updateApplyHelperAvailable(stagingRoot string) bool {
-	return validateUpdateApplyHelper(stagingRoot) == nil
+	return s.RequestShutdown != nil && validateUpdateApplyHelper(s.updateStagingRoot()) == nil
 }
 
 func validateUpdateApplyHelper(stagingRoot string) error {
-	cleanStagingRoot := filepath.Clean(stagingRoot)
-	root := filepath.Dir(cleanStagingRoot)
-	if !strings.EqualFold(filepath.Base(cleanStagingRoot), ".updates") {
+	if !strings.EqualFold(filepath.Base(stagingRoot), ".updates") {
 		return fmt.Errorf("update staging directory must be the package .updates directory")
 	}
-	if err := packageupdate.ValidateInstalledApplyHelper(root); err != nil {
+	if err := packageupdate.ValidateInstalledApplyHelper(filepath.Dir(stagingRoot)); err != nil {
 		return fmt.Errorf("installed update helper validation failed: %w", err)
 	}
-	return nil
-}
-
-func writePendingPackageUpdate(path string, pending pendingPackageUpdate) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	data, err := json.MarshalIndent(pending, "", "  ")
-	if err != nil {
-		return err
-	}
-	data = append(data, '\n')
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return err
-	}
-	previous := path + ".previous"
-	_ = os.Remove(previous)
-	if _, err := os.Stat(path); err == nil {
-		if err := os.Rename(path, previous); err != nil {
-			_ = os.Remove(tmp)
-			return err
-		}
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Rename(previous, path)
-		_ = os.Remove(tmp)
-		return err
-	}
-	_ = os.Remove(previous)
 	return nil
 }
 
@@ -795,35 +631,18 @@ func authoritativeUpdatePlatform(supplied, goos, goarch string) (string, error) 
 }
 
 func isSupportedUpdatePlatform(platform string) bool {
-	switch normalizeUpdatePlatform(platform) {
+	switch platform {
 	case "windows-x64", "windows-arm64", "linux-x64", "linux-arm64", "macos-intel", "macos-apple-silicon", "termux-arm64":
 		return true
-	default:
-		return false
 	}
+	return false
 }
 
-func writeUpdatePlatformError(w http.ResponseWriter, err error) bool {
-	switch {
-	case errors.Is(err, errUpdatePlatformMismatch):
-		writeError(w, http.StatusBadRequest, "update_platform_mismatch", err.Error())
-		return true
-	case errors.Is(err, errUpdatePlatformUnsupported):
-		writeError(w, http.StatusBadRequest, "update_platform_unsupported", err.Error())
-		return true
-	default:
-		return false
-	}
-}
-
-func detectRuntimeDistribution(goos string) string {
-	if !strings.EqualFold(strings.TrimSpace(goos), "linux") {
+func detectRuntimeDistribution(goos, osRelease string) string {
+	if goos != "linux" {
 		return ""
 	}
-	data, err := os.ReadFile("/etc/os-release")
-	if err != nil {
-		return ""
-	}
+	data, _ := os.ReadFile(osRelease) // Without it the distribution is unknown.
 	return parseOSReleaseDistribution(string(data))
 }
 
@@ -875,18 +694,14 @@ func versionFromTag(tag string) string {
 func compareVersions(a, b string) int {
 	ap, apre := parseVersion(a)
 	bp, bpre := parseVersion(b)
-	for i := 0; i < 3; i++ {
-		if ap[i] > bp[i] {
-			return 1
-		}
-		if ap[i] < bp[i] {
-			return -1
-		}
+	if order := slices.Compare(ap[:], bp[:]); order != 0 || apre == bpre {
+		return order
 	}
-	if apre == "" && bpre != "" {
+	// The final version comes after all of its prereleases.
+	if apre == "" {
 		return 1
 	}
-	if apre != "" && bpre == "" {
+	if bpre == "" {
 		return -1
 	}
 	return comparePrerelease(apre, bpre)
@@ -906,86 +721,46 @@ func parseVersion(version string) ([3]int, string) {
 	}
 	parts := strings.Split(clean, ".")
 	var out [3]int
-	for i := 0; i < len(parts) && i < 3; i++ {
-		n, _ := strconv.Atoi(keptPattern(`[^0-9]`).ReplaceAllString(parts[i], ""))
-		out[i] = n
+	for i := range min(len(parts), len(out)) {
+		out[i], _ = strconv.Atoi(keptPattern(`[^0-9]`).ReplaceAllString(parts[i], ""))
 	}
 	return out, strings.ToLower(pre)
 }
 
+// comparePrerelease compares the parts one by one: numbers by value and before
+// words, words by letters, and fewer parts before more.
 func comparePrerelease(a, b string) int {
-	if a == b {
-		return 0
-	}
-	left, right := prereleaseParts(a), prereleaseParts(b)
-	for i := 0; i < len(left) || i < len(right); i++ {
-		if i >= len(left) {
-			return -1
-		}
-		if i >= len(right) {
-			return 1
-		}
-		ln, lnum := strconv.Atoi(left[i])
-		rn, rnum := strconv.Atoi(right[i])
+	return slices.CompareFunc(prereleaseParts(a), prereleaseParts(b), func(left, right string) int {
+		ln, lerr := strconv.Atoi(left)
+		rn, rerr := strconv.Atoi(right)
 		switch {
-		case lnum == nil && rnum == nil && ln != rn:
-			if ln < rn {
-				return -1
-			}
-			return 1
-		case lnum == nil && rnum != nil:
+		case lerr == nil && rerr == nil:
+			return cmp.Compare(ln, rn)
+		case lerr == nil:
 			return -1
-		case lnum != nil && rnum == nil:
-			return 1
-		case left[i] != right[i]:
-			if left[i] < right[i] {
-				return -1
-			}
+		case rerr == nil:
 			return 1
 		}
-	}
-	return 0
+		return cmp.Compare(left, right)
+	})
 }
 
 func prereleaseParts(value string) []string {
-	value = regexp.MustCompile(`([A-Za-z]+)([0-9]+)`).ReplaceAllString(value, `$1.$2`)
+	value = keptPattern(`([A-Za-z]+)([0-9]+)`).ReplaceAllString(value, `$1.$2`)
 	return strings.FieldsFunc(value, func(r rune) bool { return r == '.' || r == '-' || r == '_' })
 }
 
-func validateUpdateDownloadURL(raw string) error {
-	parsed, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || !strings.EqualFold(parsed.Scheme, "https") || strings.TrimSpace(parsed.Hostname()) == "" {
-		return fmt.Errorf("update download URL must use HTTPS")
-	}
-	return nil
-}
-
+// sanitizeAssetFileName is the last part of a name; "" if that is no file.
 func sanitizeAssetFileName(name string) string {
-	base := filepath.Base(strings.ReplaceAll(strings.TrimSpace(name), "\\", "/"))
-	if base == "." || base == string(filepath.Separator) {
+	base := path.Base(strings.ReplaceAll(strings.TrimSpace(name), "\\", "/"))
+	base = strings.ReplaceAll(base, "\x00", "")
+	if base == "." || base == ".." || base == "/" {
 		return ""
 	}
-	base = strings.ReplaceAll(base, "\x00", "")
 	return base
 }
 
 func sanitizePathSegment(value string) string {
 	s := keptPattern(`[^A-Za-z0-9_.-]+`).ReplaceAllString(strings.TrimSpace(value), "_")
 	return strings.Trim(s, "._-")
-}
-
-func pathInside(child, parent string) bool {
-	childFull, err := filepath.Abs(child)
-	if err != nil {
-		return false
-	}
-	parentFull, err := filepath.Abs(parent)
-	if err != nil {
-		return false
-	}
-	rel, err := filepath.Rel(parentFull, childFull)
-	if err != nil {
-		return false
-	}
-	return rel == "." || (!strings.HasPrefix(rel, ".."+string(filepath.Separator)) && rel != "..")
 }

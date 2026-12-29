@@ -39,9 +39,7 @@ func (s *Server) indexStatusDocument(ctx context.Context, doc archvector.VectorD
 		return out
 	}
 	out.DocumentChars = len([]rune(doc.DocumentText))
-	if len(doc.Embedding) > 0 {
-		out.EmbeddingMode = "request_vector"
-	}
+	out.EmbeddingMode = "request_vector"
 	for _, key := range vectorKeys {
 		if len(doc.Embedding) > 0 {
 			break

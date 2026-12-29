@@ -129,14 +129,6 @@ func TestLooseValues(t *testing.T) {
 	}
 	for _, test := range []struct {
 		value any
-		want  string
-	}{{"a ", "a "}, {time.Second, "1s"}, {nil, ""}, {1e6, "1000000"}, {0.1, "0.1"}, {true, "true"}, {3, "3"}} {
-		if got := extractionStringFromAny(test.value); got != test.want {
-			t.Errorf("%#v as text: %q", test.value, got)
-		}
-	}
-	for _, test := range []struct {
-		value any
 		want  int
 	}{{3, 3}, {int64(4), 4}, {5.9, 5}, {json.Number("6"), 6}, {json.Number("6.5"), -1}, {" 7 ", 7}, {"x", -1}, {nil, -1}, {true, -1}} {
 		if got := intFromAny(test.value, -1); got != test.want {
@@ -281,6 +273,21 @@ func TestStateLayers(t *testing.T) {
 	for key, want := range map[string]float64{"relationship_memory": 0.7, "state_deltas": 0.7, "world_state": 0.75} {
 		if got := extractConfidenceForStateKey(nil, key); got != want {
 			t.Errorf("confidence of %s when none is given: %v", key, got)
+		}
+	}
+}
+
+func TestExtractionStringFromAny(t *testing.T) {
+	for _, test := range []struct {
+		value any
+		want  string
+	}{
+		{nil, ""}, {" a ", " a "}, {true, "true"}, {7, "7"}, {int64(9007199254740993), "9007199254740993"}, {json.Number("1.50"), "1.50"},
+		{0.0, "0"}, {-1.5, "-1.5"}, {999999.0, "999999"}, {1000000.0, "1000000"}, {1234567.0, "1234567"}, {0.000001, "0.000001"},
+		{2 * time.Second, "2s"}, {[]any{"a", 1}, "[a 1]"},
+	} {
+		if got := extractionStringFromAny(test.value); got != test.want {
+			t.Errorf("%#v: %q, want %q", test.value, got, test.want)
 		}
 	}
 }

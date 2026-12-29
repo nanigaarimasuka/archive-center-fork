@@ -267,7 +267,7 @@ func statusSchemaCompactJSONObject(raw json.RawMessage, field string) (string, e
 		return "", err
 	}
 	var obj map[string]any
-	if err := json.Unmarshal([]byte(compact), &obj); err != nil || obj == nil {
+	if err := json.Unmarshal([]byte(compact), &obj); err != nil {
 		return "", errors.New(field + " must be a JSON object")
 	}
 	return compact, nil

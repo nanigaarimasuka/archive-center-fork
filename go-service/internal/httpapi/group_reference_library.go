@@ -251,9 +251,7 @@ func referenceDocumentTitle(item store.ReferenceDocument) string {
 	mediaType := stringFromMap(provenance, "media_type")
 	if strings.EqualFold(strings.TrimSpace(mediaType), "text/html") || strings.Contains(strings.ToLower(item.RawText), "<html") {
 		titleBody := []byte(item.RawText)
-		if len(titleBody) > referenceDocumentTitleScanBytes {
-			titleBody = titleBody[:referenceDocumentTitleScanBytes]
-		}
+		titleBody = titleBody[:min(len(titleBody), referenceDocumentTitleScanBytes)]
 		// A page that cannot be read is named by its address.
 		if sections, err := discoveryHTMLSections(titleBody); err == nil {
 			if title := discoveryDocumentTitleFromSections(sections); title != "" {
@@ -279,13 +277,8 @@ func referenceDocumentTitle(item store.ReferenceDocument) string {
 }
 
 func compactReferenceDocumentTitle(value string) string {
-	value = strings.Join(strings.Fields(strings.TrimSpace(value)), " ")
-	const maxRunes = 240
-	runes := []rune(value)
-	if len(runes) > maxRunes {
-		value = string(runes[:maxRunes])
-	}
-	return value
+	runes := []rune(strings.Join(strings.Fields(value), " "))
+	return string(runes[:min(len(runes), 240)])
 }
 
 func (s *Server) handleReferenceLibraryItemPatch(w http.ResponseWriter, r *http.Request) {
@@ -1007,10 +1000,7 @@ func splitReferenceDocument(raw string, maxRunes int) []string {
 	}
 	chunks := []string{}
 	for len(runes) > 0 {
-		n := maxRunes
-		if len(runes) < n {
-			n = len(runes)
-		}
+		n := min(maxRunes, len(runes))
 		chunks = append(chunks, string(runes[:n]))
 		runes = runes[n:]
 	}
@@ -1031,7 +1021,7 @@ func (s *Server) runReferenceExtractionJob(ctx context.Context, ref store.Refere
 	chunks := splitReferenceDocument(extractionText, sourceCandidateExtractionPromptRuneBudget(extractionCfg.Critic))
 	counts := map[string]int{"timeline": 0, "entities": 0, "claims": 0}
 	warnings := []string{}
-	succeeded := 0
+	succeeded := false
 	for i, chunk := range chunks {
 		progress(map[string]any{"stage": "critic_extract", "processed": i, "candidate_count": len(chunks), "progress_percent": adminJobProgressPercent(i, len(chunks)), "chunk": i + 1})
 		parsed, err := callReferenceExtractor(ctx, s.llmConfigWithBackup(extractionCfg.Critic, backupRoleReferenceLibrary), doc, chunk, i, len(chunks))
@@ -1053,9 +1043,9 @@ func (s *Server) runReferenceExtractionJob(ctx context.Context, ref store.Refere
 			counts[key] += value
 		}
 		warnings = append(warnings, saveWarnings...)
-		succeeded++
+		succeeded = true
 	}
-	if len(chunks) > 0 && succeeded == 0 {
+	if len(chunks) > 0 && !succeeded {
 		err := ref.UpdateReferenceDocumentStatus(ctx, doc.DocumentID, "failed")
 		return map[string]any{"counts": counts, "warnings": warnings}, errors.Join(errors.New("reference_extraction_all_chunks_failed"), err)
 	}
@@ -1080,10 +1070,7 @@ func (s *Server) runReferenceExtractionJob(ctx context.Context, ref store.Refere
 	if err := ref.UpdateReferenceDocumentStatus(ctx, doc.DocumentID, status); err != nil {
 		return nil, err
 	}
-	remainingPending := counts["timeline"] + counts["entities"] + counts["claims"]
-	if autoReviewResult != nil {
-		remainingPending = intFromAny(autoReviewResult["remaining_pending"], remainingPending)
-	}
+	remainingPending := intFromAny(autoReviewResult["remaining_pending"], counts["timeline"]+counts["entities"]+counts["claims"])
 	progress(map[string]any{"stage": "pending_review", "processed": len(chunks), "candidate_count": len(chunks), "progress_percent": 100})
 	return map[string]any{"status": status, "document_id": doc.DocumentID, "counts": counts, "warnings": warnings, "auto_review": autoReviewResult, "vector_index": vectorIndexResult, "pending_review": remainingPending}, nil
 }
@@ -1298,9 +1285,7 @@ func (s *Server) runReferenceAutoReviewJob(ctx context.Context, ref store.Refere
 	const batchSize = 50
 	counts := map[string]int{"recommended_approved": 0, "recommended_rejected": 0, "recommended_pending": 0, "invalid": 0}
 	processed := 0
-	for start := 0; start < len(candidates); start += batchSize {
-		end := min(start+batchSize, len(candidates))
-		batch := candidates[start:end]
+	for batch := range slices.Chunk(candidates, batchSize) {
 		allowed := map[string]referenceReviewCandidate{}
 		for _, item := range batch {
 			allowed[item.Kind+"\x00"+item.ID] = item
@@ -1348,7 +1333,7 @@ func (s *Server) runReferenceAutoReviewJob(ctx context.Context, ref store.Refere
 				counts["invalid"]++
 			}
 		}
-		processed = end
+		processed += len(batch)
 	}
 	remaining, err := loadReferenceCandidates(ctx, ref, workID, continuityID, "pending")
 	if err != nil {
