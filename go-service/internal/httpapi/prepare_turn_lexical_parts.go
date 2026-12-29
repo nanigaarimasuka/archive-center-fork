@@ -4,6 +4,7 @@ import (
 	"iter"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 	"unsafe"
@@ -51,7 +52,6 @@ type prepareTurnLexicalParts struct {
 	byText    map[string]*prepareTurnLexicalPart
 	byStorage map[prepareTurnTextStorage]*prepareTurnLexicalPart
 	byRun     map[*prepareTurnLinkedRun]*prepareTurnLexicalPart
-	seenInRun []*prepareTurnLinkedRun // by term id: see run
 	count     int32
 }
 
@@ -171,30 +171,39 @@ func (l *prepareTurnLexicalParts) part(text string) *prepareTurnLexicalPart {
 	return l.byText[text]
 }
 
-// run is the analysis of a linked run, whose values are primed.
-func (l *prepareTurnLexicalParts) run(run *prepareTurnLinkedRun) *prepareTurnLexicalPart {
-	if part, ok := l.byRun[run]; ok {
-		return part
-	}
-	part := &prepareTurnLexicalPart{id: l.nextID()}
-	// Terms are marked with the run they were last seen in.
-	if missing := len(l.lexicon.terms) - len(l.seenInRun); missing > 0 {
-		l.seenInRun = append(l.seenInRun, make([]*prepareTurnLinkedRun, missing)...)
-	}
-	var needle strings.Builder
-	for _, value := range run.parts {
-		one := l.part(value.Value)
-		needle.WriteString(one.needle)
-		for _, id := range one.termIDs {
-			if l.seenInRun[id] != run {
-				l.seenInRun[id] = run
-				part.termIDs = append(part.termIDs, id)
-			}
+// primeRuns analyzes the linked runs that are new, whose values are primed, on
+// several CPUs. Only their ids depend on the order given.
+func (l *prepareTurnLexicalParts) primeRuns(runs []*prepareTurnLinkedRun) {
+	missing := []*prepareTurnLinkedRun{}
+	parts := []*prepareTurnLexicalPart{}
+	for _, run := range runs {
+		if l.byRun[run] == nil {
+			part := &prepareTurnLexicalPart{id: l.nextID()}
+			l.byRun[run] = part
+			missing, parts = append(missing, run), append(parts, part)
 		}
 	}
-	part.needle = needle.String()
-	l.byRun[run] = part
-	return part
+	// Terms are marked, by id, with the run they were last seen in.
+	marks := sync.Pool{New: func() any {
+		seenIn := make([]int32, len(l.lexicon.terms))
+		return &seenIn
+	}}
+	prepareTurnParallelFor(len(missing), func(i int) {
+		seenIn := marks.Get().(*[]int32)
+		defer marks.Put(seenIn)
+		var needle strings.Builder
+		for _, value := range missing[i].parts {
+			one := l.part(value.Value)
+			needle.WriteString(one.needle)
+			for _, id := range one.termIDs {
+				if (*seenIn)[id] != int32(i+1) {
+					(*seenIn)[id] = int32(i + 1)
+					parts[i].termIDs = append(parts[i].termIDs, id)
+				}
+			}
+		}
+		parts[i].needle = needle.String()
+	})
 }
 
 // reading is the analysis of values joined by "\n"; their parts and run are
@@ -280,9 +289,7 @@ func (p *prepareTurnRequestPreparation) primeJoinedLexicalTexts(items []prepareT
 			}
 		}
 	}))
-	for _, run := range runs {
-		p.lexParts.run(run)
-	}
+	p.lexParts.primeRuns(runs)
 	analyzed := make([]prepareTurnPriorityLexicalText, len(pending))
 	prepareTurnParallelFor(len(pending), func(i int) { analyzed[i] = p.lexParts.reading(pending[i].values) })
 	for i, item := range pending {
