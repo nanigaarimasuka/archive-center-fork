@@ -265,7 +265,7 @@ func TestMariaDBStoreApplyReversibleStatusTransitionExactReplayDoesNotWriteAgain
 	mock.ExpectBegin()
 	expectActiveReversibleSource(mock, event.ChatSessionID, transition.SourceRevision)
 	mock.ExpectQuery("FROM status_change_events").
-		WithArgs(event.ChatSessionID, transition.SourceRevision, transition.SourceUnitID).
+		WithArgs(event.ChatSessionID, transition.SourceRevision, transition.SourceUnitID, event.SourceTurn).
 		WillReturnRows(reversibleStatusEventRows(202, 101, event))
 	mock.ExpectQuery("FROM status_current_values").
 		WithArgs(current.ChatSessionID, current.OwnerScope, current.OwnerID, current.StatusKey).
@@ -297,7 +297,7 @@ func TestMariaDBStoreApplyReversibleStatusTransitionRejectsStaleSource(t *testin
 	mock.ExpectBegin()
 	mock.ExpectQuery("SELECT lifecycle_state").
 		WithArgs(transition.Event.ChatSessionID, transition.SourceRevision).
-		WillReturnRows(sqlmock.NewRows([]string{"lifecycle_state"}).AddRow("superseded"))
+		WillReturnRows(sqlmock.NewRows([]string{"lifecycle_state", "turn_index"}).AddRow("superseded", 3))
 	mock.ExpectRollback()
 
 	if _, err := m.ApplyReversibleStatusTransition(context.Background(), transition); !errors.Is(err, ErrSourceRevisionStale) {
@@ -540,12 +540,12 @@ func reversibleStatusTestTime() time.Time {
 func expectActiveReversibleSource(mock sqlmock.Sqlmock, chatSessionID, sourceRevision string) {
 	mock.ExpectQuery("SELECT lifecycle_state").
 		WithArgs(chatSessionID, sourceRevision).
-		WillReturnRows(sqlmock.NewRows([]string{"lifecycle_state"}).AddRow("active"))
+		WillReturnRows(sqlmock.NewRows([]string{"lifecycle_state", "turn_index"}).AddRow("active", 3))
 }
 
 func expectNoReversibleStatusEvent(mock sqlmock.Sqlmock, chatSessionID, sourceRevision, sourceUnitID string) {
 	mock.ExpectQuery("FROM status_change_events").
-		WithArgs(chatSessionID, sourceRevision, sourceUnitID).
+		WithArgs(chatSessionID, sourceRevision, sourceUnitID, 3).
 		WillReturnRows(sqlmock.NewRows(reversibleStatusEventColumns))
 }
 
