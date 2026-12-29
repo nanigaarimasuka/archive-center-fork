@@ -143,10 +143,7 @@ func (m *mariadbStore) UpdateStatusSchemaProposalReview(ctx context.Context, id 
 	if err != nil {
 		return err
 	}
-	if affected, err := res.RowsAffected(); err == nil && affected == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return m.foundWhenUnchanged(ctx, res, "SELECT 1 FROM status_schema_proposals WHERE id = ?", id)
 }
 
 func (m *mariadbStore) ListStatusSchemaDefinitions(ctx context.Context, chatSessionID, registryState string, limit int) ([]StatusSchemaDefinition, error) {
@@ -696,11 +693,7 @@ func restoreActiveStatusCurrentValuesTx(ctx context.Context, tx *sql.Tx, chatSes
 	return nil
 }
 
-type statusCurrentValueQueryer interface {
-	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
-}
-
-func (m *mariadbStore) listStatusCurrentValuesWithExecutor(ctx context.Context, exec statusCurrentValueQueryer, chatSessionID, ownerScope, ownerID, statusKey string) ([]StatusCurrentValue, error) {
+func (m *mariadbStore) listStatusCurrentValuesWithExecutor(ctx context.Context, exec mariaQueryer, chatSessionID, ownerScope, ownerID, statusKey string) ([]StatusCurrentValue, error) {
 	rows, err := exec.QueryContext(ctx, `
 		SELECT current_value.id, current_value.chat_session_id, current_value.registry_id, current_value.status_key, current_value.owner_scope, current_value.owner_id,
 		       current_value.owner_label, current_value.value_kind, current_value.value_json, current_value.evidence_json, current_value.source_turn,
@@ -1021,10 +1014,7 @@ func (m *mariadbStore) UpdateStatusEffectState(ctx context.Context, id int64, ef
 	if err != nil {
 		return err
 	}
-	if affected, err := res.RowsAffected(); err == nil && affected == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return m.foundWhenUnchanged(ctx, res, "SELECT 1 FROM status_effects WHERE id = ?", id)
 }
 
 func (m *mariadbStore) DeleteSession(ctx context.Context, chatSessionID string) error {

@@ -350,6 +350,9 @@ func (m *mariadbStore) DeleteLorebookReferencePast(ctx context.Context, chatSess
 		return 0, err
 	}
 	chatSessionID, snapshotID = strings.TrimSpace(chatSessionID), strings.TrimSpace(snapshotID)
+	if chatSessionID == "" {
+		return 0, ErrInvalidLorebookReference
+	}
 	tx, err := m.db.BeginTx(ctx, nil)
 	if err != nil {
 		return 0, err

@@ -268,6 +268,9 @@ func (m *mariadbStore) SaveChapterSummary(ctx context.Context, item *ChapterSumm
 	if err := m.ensureDB(); err != nil {
 		return err
 	}
+	if item == nil || strings.TrimSpace(item.ChatSessionID) == "" {
+		return ErrInvalidRecord
+	}
 	res, err := m.db.ExecContext(ctx, `
 		INSERT INTO chapter_summaries (
 			chat_session_id, from_turn, to_turn, chapter_index, chapter_title, summary_text,
@@ -352,6 +355,9 @@ func (m *mariadbStore) SearchChapterSummaries(ctx context.Context, chatSessionID
 func (m *mariadbStore) SaveArcSummary(ctx context.Context, chatSessionID string, item *ArcSummary) error {
 	if err := m.ensureDB(); err != nil {
 		return err
+	}
+	if item == nil || strings.TrimSpace(chatSessionID) == "" {
+		return ErrInvalidRecord
 	}
 	if item.ChatSessionID == "" {
 		item.ChatSessionID = chatSessionID
@@ -467,6 +473,9 @@ func (m *mariadbStore) SearchArcSummaries(ctx context.Context, chatSessionID, qu
 func (m *mariadbStore) SaveSagaDigest(ctx context.Context, chatSessionID string, item *SagaDigest) error {
 	if err := m.ensureDB(); err != nil {
 		return err
+	}
+	if item == nil || strings.TrimSpace(chatSessionID) == "" {
+		return ErrInvalidRecord
 	}
 	if item.ChatSessionID == "" {
 		item.ChatSessionID = chatSessionID

@@ -66,6 +66,9 @@ func (m *mariadbStore) SaveConsequenceRecord(ctx context.Context, record Consequ
 	if err := m.ensureDB(); err != nil {
 		return record, err
 	}
+	if strings.TrimSpace(record.ChatSessionID) == "" {
+		return record, ErrInvalidRecord
+	}
 	now := nonZeroTime(record.CreatedAt)
 	res, err := m.db.ExecContext(ctx, `
 		INSERT INTO consequence_records (
@@ -112,10 +115,7 @@ func (m *mariadbStore) UpdateConsequenceRecordStatus(ctx context.Context, id int
 	if err != nil {
 		return err
 	}
-	if affected, err := res.RowsAffected(); err == nil && affected == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return m.foundWhenUnchanged(ctx, res, "SELECT 1 FROM consequence_records WHERE id = ?", id)
 }
 
 func (m *mariadbStore) ListPsychologyBranches(ctx context.Context, chatSessionID string, limit int) ([]PsychologyBranch, error) {
@@ -170,6 +170,9 @@ func (m *mariadbStore) SavePsychologyBranch(ctx context.Context, branch Psycholo
 	if err := m.ensureDB(); err != nil {
 		return branch, err
 	}
+	if strings.TrimSpace(branch.ChatSessionID) == "" {
+		return branch, ErrInvalidRecord
+	}
 	now := nonZeroTime(branch.CreatedAt)
 	res, err := m.db.ExecContext(ctx, `
 		INSERT INTO psychology_branches (
@@ -211,10 +214,7 @@ func (m *mariadbStore) UpdatePsychologyBranchStatus(ctx context.Context, id int6
 	if err != nil {
 		return err
 	}
-	if affected, err := res.RowsAffected(); err == nil && affected == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return m.foundWhenUnchanged(ctx, res, "SELECT 1 FROM psychology_branches WHERE id = ?", id)
 }
 
 func (m *mariadbStore) ListForkLineageRecords(ctx context.Context, chatSessionID, scopeID string, limit int) ([]ForkLineageRecord, error) {
@@ -390,11 +390,7 @@ func (m *mariadbStore) saveAutomaticForkLineageRecord(ctx context.Context, recor
 	return *readback, nil
 }
 
-type forkLineageQueryer interface {
-	QueryRowContext(context.Context, string, ...any) *sql.Row
-}
-
-func selectForkLineageByIdempotencyKey(ctx context.Context, queryer forkLineageQueryer, chatSessionID, key string, forUpdate bool) (*ForkLineageRecord, error) {
+func selectForkLineageByIdempotencyKey(ctx context.Context, queryer rowQueryer, chatSessionID, key string, forUpdate bool) (*ForkLineageRecord, error) {
 	query := `
 		SELECT ` + forkLineageColumns + `
 		FROM session_fork_lineage
@@ -494,6 +490,9 @@ func (m *mariadbStore) SaveThemeOffscreenCarry(ctx context.Context, record Theme
 	if err := m.ensureDB(); err != nil {
 		return record, err
 	}
+	if strings.TrimSpace(record.ChatSessionID) == "" {
+		return record, ErrInvalidRecord
+	}
 	now := nonZeroTime(record.CreatedAt)
 	res, err := m.db.ExecContext(ctx, `
 		INSERT INTO theme_offscreen_carries (
@@ -537,10 +536,7 @@ func (m *mariadbStore) UpdateThemeOffscreenCarryStatus(ctx context.Context, id i
 	if err != nil {
 		return err
 	}
-	if affected, err := res.RowsAffected(); err == nil && affected == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return m.foundWhenUnchanged(ctx, res, "SELECT 1 FROM theme_offscreen_carries WHERE id = ?", id)
 }
 
 func (m *mariadbStore) ListCaptureVerifications(ctx context.Context, chatSessionID string, limit int) ([]CaptureVerificationRecord, error) {
@@ -598,6 +594,9 @@ func (m *mariadbStore) ListCaptureVerifications(ctx context.Context, chatSession
 func (m *mariadbStore) SaveCaptureVerification(ctx context.Context, record CaptureVerificationRecord) (CaptureVerificationRecord, error) {
 	if err := m.ensureDB(); err != nil {
 		return record, err
+	}
+	if strings.TrimSpace(record.ChatSessionID) == "" {
+		return record, ErrInvalidRecord
 	}
 	now := nonZeroTime(record.CreatedAt)
 	res, err := m.db.ExecContext(ctx, `
@@ -658,8 +657,5 @@ func (m *mariadbStore) UpdateCaptureVerificationRepair(ctx context.Context, id i
 	if err != nil {
 		return err
 	}
-	if affected, err := res.RowsAffected(); err == nil && affected == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return m.foundWhenUnchanged(ctx, res, "SELECT 1 FROM capture_verification_records WHERE id = ?", id)
 }

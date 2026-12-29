@@ -303,7 +303,9 @@ func (m *mariadbStore) UpdateReferenceDocumentSource(ctx context.Context, item *
 	if err != nil {
 		return referenceStoreError(err)
 	}
-	return referenceRowsChanged(result)
+	return m.foundWhenUnchanged(ctx, result, `
+		SELECT 1 FROM reference_documents WHERE document_id = ? AND work_id = ? AND continuity_id = ? AND content_hash = ?
+	`, strings.TrimSpace(item.DocumentID), strings.TrimSpace(item.WorkID), strings.TrimSpace(item.ContinuityID), strings.TrimSpace(item.ContentHash))
 }
 
 func (m *mariadbStore) GetReferenceDocument(ctx context.Context, documentID string) (*ReferenceDocument, error) {
@@ -347,7 +349,7 @@ func (m *mariadbStore) UpdateReferenceDocumentStatus(ctx context.Context, docume
 	if err != nil {
 		return referenceStoreError(err)
 	}
-	return referenceRowsChanged(result)
+	return m.foundWhenUnchanged(ctx, result, "SELECT 1 FROM reference_documents WHERE document_id = ?", strings.TrimSpace(documentID))
 }
 
 func (m *mariadbStore) ListReferenceDocuments(ctx context.Context, workID, continuityID, status string) ([]ReferenceDocument, error) {
@@ -818,6 +820,13 @@ func (m *mariadbStore) ReplaceReferenceClaimKnowers(ctx context.Context, claimID
 	return tx.Commit()
 }
 
+// The table of each kind of reviewed reference data, and its key.
+var referenceReviewTables = map[string][2]string{
+	"timeline": {"reference_timeline_nodes", "node_id"},
+	"entity":   {"reference_entities", "entity_id"},
+	"claim":    {"reference_claims", "claim_id"},
+}
+
 func (m *mariadbStore) UpdateReferenceCandidateReview(ctx context.Context, workID, kind, id, status, source, reason string) error {
 	if referenceRequired(workID, kind, id, status, source) != nil {
 		return ErrInvalidReference
@@ -825,12 +834,7 @@ func (m *mariadbStore) UpdateReferenceCandidateReview(ctx context.Context, workI
 	if status != "approved" && status != "rejected" && status != "pending" {
 		return ErrInvalidReference
 	}
-	tableAndKey := map[string][2]string{
-		"timeline": {"reference_timeline_nodes", "node_id"},
-		"entity":   {"reference_entities", "entity_id"},
-		"claim":    {"reference_claims", "claim_id"},
-	}
-	target, ok := tableAndKey[strings.TrimSpace(kind)]
+	target, ok := referenceReviewTables[strings.TrimSpace(kind)]
 	if !ok {
 		return ErrInvalidReference
 	}
@@ -843,7 +847,7 @@ func (m *mariadbStore) UpdateReferenceCandidateReview(ctx context.Context, workI
 	if err != nil {
 		return referenceStoreError(err)
 	}
-	return referenceRowsChanged(result)
+	return m.foundWhenUnchanged(ctx, result, "SELECT 1 FROM "+target[0]+" WHERE work_id = ? AND "+target[1]+" = ?", strings.TrimSpace(workID), strings.TrimSpace(id))
 }
 
 func (m *mariadbStore) UpdateReferenceLibraryItem(ctx context.Context, item *ReferenceLibraryItemUpdate) error {
@@ -903,7 +907,8 @@ func (m *mariadbStore) UpdateReferenceLibraryItem(ctx context.Context, item *Ref
 	if err != nil {
 		return referenceStoreError(err)
 	}
-	return referenceRowsChanged(result)
+	target := referenceReviewTables[strings.TrimSpace(item.Kind)]
+	return m.foundWhenUnchanged(ctx, result, "SELECT 1 FROM "+target[0]+" WHERE work_id = ? AND "+target[1]+" = ?", strings.TrimSpace(item.WorkID), strings.TrimSpace(item.ID))
 }
 
 func (m *mariadbStore) UpsertSessionReferenceBinding(ctx context.Context, item *SessionReferenceBinding, expectedRevision int64) error {

@@ -13,6 +13,9 @@ func (m *mariadbStore) SaveEntityIdentity(ctx context.Context, item *EntityIdent
 	if err := m.ensureDB(); err != nil {
 		return err
 	}
+	if item == nil || strings.TrimSpace(item.ChatSessionID) == "" {
+		return ErrInvalidRecord
+	}
 	return m.withActiveEntitySourceWrite(ctx, item.SourceContract, item.ChatSessionID, item.SourceRevision, func(exec memoryDerivationSQLExecutor) error {
 		_, err := exec.ExecContext(ctx, `
 		INSERT INTO entity_identities (
@@ -40,6 +43,9 @@ func (m *mariadbStore) SaveEntityIdentity(ctx context.Context, item *EntityIdent
 func (m *mariadbStore) SaveEntityIdentitySurface(ctx context.Context, item *EntityIdentitySurface) error {
 	if err := m.ensureDB(); err != nil {
 		return err
+	}
+	if item == nil || strings.TrimSpace(item.ChatSessionID) == "" {
+		return ErrInvalidRecord
 	}
 	return m.withActiveEntitySourceWrite(ctx, item.SourceContract, item.ChatSessionID, item.SourceRevision, func(exec memoryDerivationSQLExecutor) error {
 		saved, err := exec.ExecContext(ctx, `
@@ -69,6 +75,9 @@ func (m *mariadbStore) SaveEntityIdentityArtifactBinding(ctx context.Context, it
 	if err := m.ensureDB(); err != nil {
 		return err
 	}
+	if item == nil || strings.TrimSpace(item.ChatSessionID) == "" {
+		return ErrInvalidRecord
+	}
 	return m.withActiveEntitySourceWrite(ctx, item.SourceContract, item.ChatSessionID, item.SourceRevision, func(exec memoryDerivationSQLExecutor) error {
 		_, err := exec.ExecContext(ctx, `
 		INSERT INTO entity_identity_artifact_bindings (
@@ -88,6 +97,9 @@ func (m *mariadbStore) SaveEntityIdentityArtifactBinding(ctx context.Context, it
 func (m *mariadbStore) SaveSpeakerAttribution(ctx context.Context, item *SpeakerAttribution) error {
 	if err := m.ensureDB(); err != nil {
 		return err
+	}
+	if item == nil || strings.TrimSpace(item.ChatSessionID) == "" {
+		return ErrInvalidRecord
 	}
 	return m.withActiveEntitySourceWrite(ctx, item.SourceContract, item.ChatSessionID, item.SourceRevision, func(exec memoryDerivationSQLExecutor) error {
 		_, err := exec.ExecContext(ctx, `

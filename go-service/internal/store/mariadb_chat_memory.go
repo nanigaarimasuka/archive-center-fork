@@ -4,7 +4,6 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log/slog"
 	"strconv"
@@ -20,19 +19,25 @@ func (m *mariadbStore) SaveChatLog(ctx context.Context, log *ChatLog) error {
 	if err := m.ensureDB(); err != nil {
 		return err
 	}
-	if log == nil {
-		return errors.New("chat log is required")
+	if log == nil || strings.TrimSpace(log.ChatSessionID) == "" {
+		return ErrInvalidRecord
 	}
 	role := strings.ToLower(strings.TrimSpace(log.Role))
 	log.Role = role
-	if _, err := m.db.ExecContext(ctx, `
+	saved, err := m.db.ExecContext(ctx, `
 		INSERT INTO chat_logs (chat_session_id, turn_index, role, content, created_at)
 		VALUES (?, ?, ?, ?, ?)
 		ON DUPLICATE KEY UPDATE id = LAST_INSERT_ID(id)
-	`, log.ChatSessionID, log.TurnIndex, role, log.Content, nonZeroTime(log.CreatedAt)); err != nil {
+	`, log.ChatSessionID, log.TurnIndex, role, log.Content, nonZeroTime(log.CreatedAt))
+	if err != nil {
+		return err
+	}
+	if added, err := saved.RowsAffected(); err == nil && added == 1 {
+		log.ID, err = saved.LastInsertId()
 		return err
 	}
 
+	// The turn has a line of this role already: it must be the same.
 	var existingContent string
 	if err := m.db.QueryRowContext(ctx, `
 		SELECT id, content
@@ -113,6 +118,9 @@ func (m *mariadbStore) SaveEffectiveInput(ctx context.Context, in *EffectiveInpu
 	if err := m.ensureDB(); err != nil {
 		return err
 	}
+	if in == nil || strings.TrimSpace(in.ChatSessionID) == "" {
+		return ErrInvalidRecord
+	}
 	_, err := m.db.ExecContext(ctx, `
 		INSERT INTO effective_input_logs (chat_session_id, turn_index, effective_input, created_at)
 		VALUES (?, ?, ?, ?)
@@ -170,6 +178,9 @@ func (m *mariadbStore) ListEffectiveInputs(ctx context.Context, chatSessionID st
 func (m *mariadbStore) SaveMemory(ctx context.Context, mem *Memory) error {
 	if err := m.ensureDB(); err != nil {
 		return err
+	}
+	if mem == nil || strings.TrimSpace(mem.ChatSessionID) == "" {
+		return ErrInvalidRecord
 	}
 	res, err := m.db.ExecContext(ctx, `
 		INSERT INTO memories (
@@ -490,6 +501,9 @@ func (m *mariadbStore) SaveEvidence(ctx context.Context, e *DirectEvidence) erro
 	if err := m.ensureDB(); err != nil {
 		return err
 	}
+	if e == nil || strings.TrimSpace(e.ChatSessionID) == "" {
+		return ErrInvalidRecord
+	}
 	res, err := m.db.ExecContext(ctx, `
 		INSERT INTO direct_evidence_records (
 			chat_session_id, evidence_kind, evidence_text, source_turn_start, source_turn_end,
@@ -624,6 +638,9 @@ func (m *mariadbStore) SaveKGTriple(ctx context.Context, t *KGTriple) error {
 	if err := m.ensureDB(); err != nil {
 		return err
 	}
+	if t == nil || strings.TrimSpace(t.ChatSessionID) == "" {
+		return ErrInvalidRecord
+	}
 	_, err := m.db.ExecContext(ctx, `
 		INSERT INTO kg_triples (chat_session_id, subject, predicate, object, valid_from, valid_to, source_turn, created_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -714,6 +731,9 @@ func (m *mariadbStore) SaveAuditLog(ctx context.Context, a *AuditLog) (resultErr
 	}()
 	if err := m.ensureDB(); err != nil {
 		return err
+	}
+	if a == nil {
+		return ErrInvalidRecord
 	}
 	// An unresolved turn uses -1 in request diagnostics, not a database row ID.
 	// Keep those diagnostics while representing the absent audit target as NULL.

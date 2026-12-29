@@ -262,6 +262,7 @@ func TestMariaDBStoreGetResumePackDisabled(t *testing.T) {
 	}
 }
 
+// A new line is not read back.
 func TestMariaDBStoreSaveChatLogExecutesInsert(t *testing.T) {
 	db, mock, err := sqlmock.New()
 	if err != nil {
@@ -274,9 +275,6 @@ func TestMariaDBStoreSaveChatLogExecutesInsert(t *testing.T) {
 	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO chat_logs")).
 		WithArgs("sess-1", 1, "user", "hello", created).
 		WillReturnResult(sqlmock.NewResult(1, 1))
-	mock.ExpectQuery(regexp.QuoteMeta("SELECT id, content")).
-		WithArgs("sess-1", 1, "user").
-		WillReturnRows(sqlmock.NewRows([]string{"id", "content"}).AddRow(1, "hello"))
 
 	log := &ChatLog{
 		ChatSessionID: "sess-1",
@@ -361,10 +359,11 @@ func TestMariaDBStoreSaveChatLogConcurrentExactDuplicateConvergesOnOneRow(t *tes
 		mock.ExpectExec(regexp.QuoteMeta("INSERT INTO chat_logs")).
 			WithArgs("sess-concurrent", 7, "assistant", "same final", sqlmock.AnyArg()).
 			WillReturnResult(sqlmock.NewResult(91, int64(1-i)))
-		mock.ExpectQuery(regexp.QuoteMeta("SELECT id, content")).
-			WithArgs("sess-concurrent", 7, "assistant").
-			WillReturnRows(sqlmock.NewRows([]string{"id", "content"}).AddRow(91, "same final"))
 	}
+	// Only the one that added nothing compares.
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT id, content")).
+		WithArgs("sess-concurrent", 7, "assistant").
+		WillReturnRows(sqlmock.NewRows([]string{"id", "content"}).AddRow(91, "same final"))
 
 	logs := []*ChatLog{
 		{ChatSessionID: "sess-concurrent", TurnIndex: 7, Role: " Assistant ", Content: "same final"},
@@ -1235,8 +1234,8 @@ func TestMariaDBSavePendingThreadResolvedReplayIsIdempotent(t *testing.T) {
 	mock.ExpectExec("UPDATE pending_threads").
 		WithArgs("Repay Park Dojun", "resolved", 12, 12, 0, "obligation", `{"lifecycle_key":"loan-settlement"}`, sqlmock.AnyArg(), "sess-1", "thread_lifecycle_abc").
 		WillReturnResult(sqlmock.NewResult(0, 0))
-	mock.ExpectQuery("SELECT id").
-		WithArgs("sess-1", "thread_lifecycle_abc").
+	mock.ExpectQuery("SELECT 1 FROM pending_threads").
+		WithArgs("sess-1", "thread_lifecycle_abc", "resolved").
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(int64(7)))
 
 	err = m.SavePendingThread(ctx, &PendingThread{

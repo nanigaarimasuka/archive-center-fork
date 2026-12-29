@@ -17,6 +17,9 @@ func (m *mariadbStore) CreatePersonaMemoryCapsule(ctx context.Context, capsule *
 	if err := m.ensureDB(); err != nil {
 		return nil, err
 	}
+	if capsule == nil {
+		return nil, ErrInvalidRecord
+	}
 	now := time.Now().UTC()
 	mode := strings.TrimSpace(capsule.Mode)
 	if mode == "" {
@@ -160,6 +163,9 @@ func (m *mariadbStore) DeletePersonaMemoryCapsule(ctx context.Context, capsuleID
 func (m *mariadbStore) AttachPersonaMemoryCapsule(ctx context.Context, attachment *PersonaCapsuleAttachment) error {
 	if err := m.ensureDB(); err != nil {
 		return err
+	}
+	if attachment == nil {
+		return ErrInvalidRecord
 	}
 	mode := strings.TrimSpace(attachment.InjectionMode)
 	if mode == "" {
@@ -533,10 +539,7 @@ func (m *mariadbStore) UpdateProtagonistEntityMemoryOwner(ctx context.Context, u
 	if err != nil {
 		return err
 	}
-	if affected, err := res.RowsAffected(); err == nil && affected == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return m.foundWhenUnchanged(ctx, res, "SELECT 1 FROM protagonist_entity_memories WHERE id = ?", update.ID)
 }
 
 func (m *mariadbStore) UpdateProtagonistEntityMemory(ctx context.Context, update ProtagonistEntityMemoryUpdate) error {
@@ -610,10 +613,7 @@ func (m *mariadbStore) UpdateProtagonistEntityMemory(ctx context.Context, update
 	if err != nil {
 		return err
 	}
-	if affected, err := res.RowsAffected(); err == nil && affected == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return m.foundWhenUnchanged(ctx, res, "SELECT 1 FROM protagonist_entity_memories WHERE id = ?", update.ID)
 }
 
 func (m *mariadbStore) DeleteProtagonistEntityMemory(ctx context.Context, id int64) error {

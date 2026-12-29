@@ -58,6 +58,9 @@ func (m *mariadbStore) WithIdentityReplay(ctx context.Context) context.Context {
 }
 
 func (m *mariadbStore) SaveTurnIdentities(ctx context.Context, save func(ctx context.Context)) error {
+	if save == nil {
+		return ErrInvalidRecord
+	}
 	replay := identityReplayFrom(ctx)
 	if replay == nil || replay.tx != nil {
 		save(ctx)

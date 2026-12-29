@@ -334,8 +334,6 @@ func (m *mariadbStore) SetEntityIdentityLabel(ctx context.Context, chatSessionID
 	if err != nil {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return m.foundWhenUnchanged(ctx, res, "SELECT 1 FROM entity_identities WHERE chat_session_id = ? AND stable_entity_id = ?",
+		strings.TrimSpace(chatSessionID), strings.TrimSpace(stableEntityID))
 }

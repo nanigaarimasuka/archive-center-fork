@@ -11,6 +11,7 @@ import (
 // Common errors.
 var (
 	ErrNotFound                                  = errors.New("record not found")
+	ErrInvalidRecord                             = errors.New("a record needs a value and a session")
 	ErrNotEnabled                                = errors.New("mariadb store is not enabled in R0/R1")
 	ErrStatusProjectionStale                     = errors.New("status projection is newer than the incoming transition")
 	ErrSessionMigrationCleanupManifestUnverified = errors.New(SessionMigrationCleanupManifestUnverifiedReason)

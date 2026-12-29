@@ -42,6 +42,9 @@ func (m *mariadbStore) UpsertActiveScope(ctx context.Context, item *SessionActiv
 		return err
 	}
 	if item == nil || strings.TrimSpace(item.ChatSessionID) == "" {
+		return ErrInvalidRecord
+	}
+	if item == nil || strings.TrimSpace(item.ChatSessionID) == "" {
 		return ErrNotFound
 	}
 	activeScope := firstNonEmptyString(strings.TrimSpace(item.ActiveScope), "root")
@@ -63,6 +66,9 @@ func (m *mariadbStore) UpsertActiveScope(ctx context.Context, item *SessionActiv
 func (m *mariadbStore) SaveCharacterState(ctx context.Context, c *CharacterState) error {
 	if err := m.ensureDB(); err != nil {
 		return err
+	}
+	if c == nil || strings.TrimSpace(c.ChatSessionID) == "" {
+		return ErrInvalidRecord
 	}
 	m.memoryDerivationWriteMu.Lock()
 	defer m.memoryDerivationWriteMu.Unlock()
@@ -161,6 +167,9 @@ func insertCharacterStateSnapshot(ctx context.Context, exec *sql.Tx, next Charac
 // existing character-event audit atomically. The operator API supplies before
 // and after; undo passes an explicitly prepared snapshot through this same owner.
 func (m *mariadbStore) ApplyCharacterProvenanceRepair(ctx context.Context, before, after CharacterState, operationID string) (CharacterEvent, error) {
+	if strings.TrimSpace(after.ChatSessionID) == "" || strings.TrimSpace(after.CharacterName) == "" || strings.TrimSpace(operationID) == "" {
+		return CharacterEvent{}, ErrInvalidRecord
+	}
 	if err := m.ensureDB(); err != nil {
 		return CharacterEvent{}, err
 	}
@@ -312,6 +321,9 @@ func (m *mariadbStore) SavePendingThread(ctx context.Context, p *PendingThread) 
 	if err := m.ensureDB(); err != nil {
 		return err
 	}
+	if p == nil || strings.TrimSpace(p.ChatSessionID) == "" {
+		return ErrInvalidRecord
+	}
 	if p.ID > 0 {
 		return updatePendingThreadByID(ctx, m.db, p)
 	}
@@ -336,24 +348,13 @@ func (m *mariadbStore) SavePendingThread(ctx context.Context, p *PendingThread) 
 	if err != nil {
 		return err
 	}
-	if affected, rowErr := result.RowsAffected(); rowErr == nil && affected > 0 {
-		return nil
-	}
-	if strings.EqualFold(strings.TrimSpace(p.Status), "resolved") {
-		var existingID int64
-		err = m.db.QueryRowContext(ctx, `
-			SELECT id
-			FROM pending_threads
-			WHERE chat_session_id = ? AND thread_key = ? AND status = 'resolved'
-			ORDER BY id DESC
-			LIMIT 1
-		`, p.ChatSessionID, p.ThreadKey).Scan(&existingID)
-		if err == nil {
-			return nil
-		}
-		if err != sql.ErrNoRows {
-			return err
-		}
+	// Nothing changed: it is there with just these values, or resolved already,
+	// or it is new.
+	err = m.foundWhenUnchanged(ctx, result, `
+		SELECT 1 FROM pending_threads WHERE chat_session_id = ? AND thread_key = ? AND (status <> 'resolved' OR ? = 'resolved') LIMIT 1
+	`, p.ChatSessionID, p.ThreadKey, strings.ToLower(strings.TrimSpace(p.Status)))
+	if !errors.Is(err, ErrNotFound) {
+		return err
 	}
 	_, err = m.db.ExecContext(ctx, `
 		INSERT INTO pending_threads (
@@ -634,6 +635,9 @@ func (m *mariadbStore) SaveActiveState(ctx context.Context, a *ActiveState) erro
 	if err := m.ensureDB(); err != nil {
 		return err
 	}
+	if a == nil || strings.TrimSpace(a.ChatSessionID) == "" {
+		return ErrInvalidRecord
+	}
 	_, err := m.db.ExecContext(ctx, `
 		INSERT INTO active_states (chat_session_id, state_type, content, turn_index, created_at)
 		VALUES (?, ?, ?, ?, ?)
@@ -749,6 +753,9 @@ func (m *mariadbStore) SaveCanonicalStateLayer(ctx context.Context, item *Canoni
 	if err := m.ensureDB(); err != nil {
 		return err
 	}
+	if item == nil || strings.TrimSpace(item.ChatSessionID) == "" {
+		return ErrInvalidRecord
+	}
 	_, err := m.db.ExecContext(ctx, `
 		INSERT INTO canonical_state_layers (
 			chat_session_id, layer_type, content, source_state_type, turn_index,
@@ -834,6 +841,9 @@ func (m *mariadbStore) GetEpisodeSummary(ctx context.Context, episodeID int64) (
 func (m *mariadbStore) SaveEpisodeSummary(ctx context.Context, item *EpisodeSummary) error {
 	if err := m.ensureDB(); err != nil {
 		return err
+	}
+	if item == nil || strings.TrimSpace(item.ChatSessionID) == "" {
+		return ErrInvalidRecord
 	}
 	res, err := m.db.ExecContext(ctx, `
 		INSERT INTO episode_summaries (

@@ -15,6 +15,9 @@ func (m *mariadbStore) SaveCriticFeedback(ctx context.Context, f *CriticFeedback
 	if err := m.ensureDB(); err != nil {
 		return err
 	}
+	if f == nil || strings.TrimSpace(f.ChatSessionID) == "" {
+		return ErrInvalidRecord
+	}
 	_, err := m.db.ExecContext(ctx, `
 		INSERT INTO critic_feedback (created_at, chat_session_id, target_type, target_id, feedback_value, feedback_note, source)
 		VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -57,6 +60,9 @@ func (m *mariadbStore) SaveCharacterEvent(ctx context.Context, e *CharacterEvent
 	if err := m.ensureDB(); err != nil {
 		return err
 	}
+	if e == nil || strings.TrimSpace(e.ChatSessionID) == "" {
+		return ErrInvalidRecord
+	}
 	_, err := m.db.ExecContext(ctx, `
 		INSERT INTO character_events (chat_session_id, character_name, turn_index, event_type, details_json, created_at)
 		VALUES (?, ?, ?, ?, ?, ?)
@@ -67,6 +73,9 @@ func (m *mariadbStore) SaveCharacterEvent(ctx context.Context, e *CharacterEvent
 func (m *mariadbStore) SaveEntity(ctx context.Context, e *Entity) error {
 	if err := m.ensureDB(); err != nil {
 		return err
+	}
+	if e == nil || strings.TrimSpace(e.ChatSessionID) == "" {
+		return ErrInvalidRecord
 	}
 	_, err := m.db.ExecContext(ctx, `
 		INSERT INTO entities (
@@ -84,6 +93,9 @@ func (m *mariadbStore) SaveEntity(ctx context.Context, e *Entity) error {
 func (m *mariadbStore) SaveTrust(ctx context.Context, t *Trust) error {
 	if err := m.ensureDB(); err != nil {
 		return err
+	}
+	if t == nil || strings.TrimSpace(t.ChatSessionID) == "" {
+		return ErrInvalidRecord
 	}
 	_, err := m.db.ExecContext(ctx, `
 		INSERT INTO trust_states (

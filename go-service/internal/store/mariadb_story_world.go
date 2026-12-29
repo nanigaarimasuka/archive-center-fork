@@ -19,6 +19,9 @@ func (m *mariadbStore) SaveStoryline(ctx context.Context, s *Storyline) error {
 	if err := m.ensureDB(); err != nil {
 		return err
 	}
+	if s == nil || strings.TrimSpace(s.ChatSessionID) == "" {
+		return ErrInvalidRecord
+	}
 	updatedAt := nonZeroTime(s.UpdatedAt)
 	identityPredicate, identityValue := "name = ?", s.Name
 	var tensions struct {
@@ -162,6 +165,9 @@ func (m *mariadbStore) ListStorylines(ctx context.Context, chatSessionID string)
 func (m *mariadbStore) SaveWorldRule(ctx context.Context, w *WorldRule) error {
 	if err := m.ensureDB(); err != nil {
 		return err
+	}
+	if w == nil || strings.TrimSpace(w.ChatSessionID) == "" {
+		return ErrInvalidRecord
 	}
 	scope := firstNonEmptyString(w.Scope, "root")
 	scopeName := nullableString(w.ScopeName)

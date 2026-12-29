@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"time"
 
 	_ "github.com/go-sql-driver/mysql"
@@ -263,6 +264,9 @@ func (m *mariadbStore) GetGuidancePlanState(ctx context.Context, chatSessionID s
 func (m *mariadbStore) UpsertGuidancePlanState(ctx context.Context, item *GuidancePlanState) error {
 	if err := m.ensureDB(); err != nil {
 		return err
+	}
+	if item == nil || strings.TrimSpace(item.ChatSessionID) == "" {
+		return ErrInvalidRecord
 	}
 	now := item.UpdatedAt
 	if now.IsZero() {
