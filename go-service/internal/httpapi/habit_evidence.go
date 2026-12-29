@@ -1,12 +1,13 @@
 package httpapi
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -42,201 +43,6 @@ func (s *Server) savePostAdmissionPreciseMemoryProjections(
 	s.saveRelationshipStatesFromPreciseMemoryUnits(ctx, sid, units, now, result)
 	s.saveHabitEvidenceFromPreciseMemoryUnits(ctx, sid, units, now, result)
 	s.saveCharacterProfileAndVoiceProjectionsFromPreciseMemoryUnits(ctx, sid, units, now, result)
-}
-
-// saveHabitEvidenceFromPreciseMemoryUnits is the 3.9-B support-only owner. It
-// accumulates source occurrences, explicit pattern statements, counterexamples,
-// and exceptions without deciding that a stable habit or personality exists.
-func (s *Server) saveHabitEvidenceFromPreciseMemoryUnits(
-	ctx context.Context,
-	sid string,
-	units []*store.PreciseMemoryUnit,
-	now time.Time,
-	result *artifactSaveResult,
-) {
-	if s == nil || s.Store == nil || result == nil || strings.TrimSpace(sid) == "" {
-		return
-	}
-	candidates := make([]habitEvidenceCandidate, 0, len(units))
-	seenSourceUnits := map[string]bool{}
-	for _, unit := range units {
-		candidate, relevant, reason := habitEvidenceCandidateFromUnit(sid, unit)
-		if !relevant {
-			continue
-		}
-		if reason != "" {
-			result.addSkipReason("habit_evidence", reason, map[string]any{
-				"precise_memory_unit_id": nilIfEmpty(habitEvidencePreciseUnitID(unit)),
-			})
-			continue
-		}
-		if seenSourceUnits[candidate.sourceUnitID] {
-			continue
-		}
-		seenSourceUnits[candidate.sourceUnitID] = true
-		candidates = append(candidates, candidate)
-	}
-	if len(candidates) == 0 {
-		return
-	}
-	atomicStore, ok := s.Store.(store.ReversibleStatusTransitionStore)
-	if !ok {
-		result.addSkipReason("habit_evidence", "atomic_status_transition_store_unavailable", nil)
-		return
-	}
-	definition, ok := ensureHabitEvidenceDefinition(ctx, s.Store, sid, now, result)
-	if !ok {
-		return
-	}
-	currentValues, err := atomicStore.ListReversibleStatusCurrentValues(
-		ctx, sid, habitEvidenceOwnerScope, []string{habitEvidenceStatusKey},
-	)
-	if err != nil {
-		result.addSkipReason("habit_evidence", "current_projection_read_failed", err.Error())
-		return
-	}
-	currentByOwner := map[string]store.StatusCurrentValue{}
-	for _, current := range currentValues {
-		if current.StatusKey == habitEvidenceStatusKey && current.OwnerScope == habitEvidenceOwnerScope {
-			currentByOwner[current.OwnerID] = current
-		}
-	}
-
-	sort.Slice(candidates, func(i, j int) bool {
-		left, right := candidates[i], candidates[j]
-		if left.unit.SourceTurnEnd != right.unit.SourceTurnEnd {
-			return left.unit.SourceTurnEnd < right.unit.SourceTurnEnd
-		}
-		if left.unit.SourceRevision != right.unit.SourceRevision {
-			return left.unit.SourceRevision < right.unit.SourceRevision
-		}
-		if left.ownerID != right.ownerID {
-			return left.ownerID < right.ownerID
-		}
-		leftPriority := habitEvidenceObservationSortPriority(extractionStringFromAny(left.payload["observation_kind"]))
-		rightPriority := habitEvidenceObservationSortPriority(extractionStringFromAny(right.payload["observation_kind"]))
-		if leftPriority != rightPriority {
-			return leftPriority < rightPriority
-		}
-		return left.sourceUnitID < right.sourceUnitID
-	})
-
-	for _, candidate := range candidates {
-		unit := candidate.unit
-		if _, err := atomicStore.GetReversibleStatusEventBySourceUnit(
-			ctx, sid, unit.SourceRevision, candidate.sourceUnitID,
-		); err == nil {
-			result.addSkipReason("habit_evidence", "source_unit_replay_idempotent", map[string]any{
-				"source_unit_id": candidate.sourceUnitID,
-			})
-			continue
-		} else if !errors.Is(err, store.ErrNotFound) {
-			result.addSkipReason("habit_evidence", "source_unit_lookup_failed", err.Error())
-			continue
-		}
-
-		previous := currentByOwner[candidate.ownerID]
-		currentAllowed := true
-		resolutionStatus := "evidence_aggregate_applied"
-		projection := map[string]any{}
-		if previous.ID == 0 {
-			projection = habitEvidenceInitialProjection(candidate)
-		} else if !habitEvidenceCurrentMatchesCandidate(previous, candidate) {
-			currentAllowed = false
-			resolutionStatus = "malformed_or_mismatched_current_history_only"
-			projection = habitEvidenceInitialProjection(candidate)
-		} else if previous.SourceTurn > unit.SourceTurnEnd {
-			currentAllowed = false
-			resolutionStatus = "older_source_history_only"
-			projection = habitEvidenceInitialProjection(candidate)
-		} else {
-			_ = json.Unmarshal([]byte(previous.ValueJSON), &projection)
-			if stringSliceContains(stringsFromAny(projection["evidence_fingerprints"]), candidate.evidenceFingerprint) {
-				result.addSkipReason("habit_evidence", "root_evidence_replay_idempotent", map[string]any{
-					"root_evidence_id": unit.RootEvidenceID,
-					"observation_kind": extractionStringFromAny(candidate.payload["observation_kind"]),
-				})
-				continue
-			}
-			habitEvidenceMergeProjection(projection, candidate)
-		}
-
-		valueJSON := mustCompactJSON(projection)
-		evidencePayload := habitEvidenceEventEvidence(candidate, currentAllowed, resolutionStatus, previous)
-		createdAt := now
-		if !previous.CreatedAt.IsZero() {
-			createdAt = previous.CreatedAt
-		}
-		var currentValue *store.StatusCurrentValue
-		if currentAllowed {
-			currentValue = &store.StatusCurrentValue{
-				ChatSessionID: sid,
-				RegistryID:    definition.ID,
-				StatusKey:     habitEvidenceStatusKey,
-				OwnerScope:    habitEvidenceOwnerScope,
-				OwnerID:       candidate.ownerID,
-				OwnerLabel:    habitEvidenceOwnerLabel(candidate.payload),
-				ValueKind:     "object",
-				ValueJSON:     valueJSON,
-				EvidenceJSON:  mustCompactJSON(evidencePayload),
-				SourceTurn:    unit.SourceTurnEnd,
-				WriteState:    "current",
-				CreatedAt:     createdAt,
-				UpdatedAt:     now,
-			}
-		}
-		event := store.StatusChangeEvent{
-			ChatSessionID:     sid,
-			RegistryID:        definition.ID,
-			StatusKey:         habitEvidenceStatusKey,
-			OwnerScope:        habitEvidenceOwnerScope,
-			OwnerID:           candidate.ownerID,
-			EventKind:         "habit_" + extractionStringFromAny(candidate.payload["observation_kind"]) + "_observed",
-			PreviousValueJSON: previous.ValueJSON,
-			NewValueJSON:      valueJSON,
-			EvidenceJSON:      mustCompactJSON(evidencePayload),
-			SourceTurn:        unit.SourceTurnEnd,
-			EventState:        map[bool]string{true: "recorded", false: "history_only"}[currentAllowed],
-			CreatedAt:         now,
-		}
-		result.Attempted++
-		saved, err := atomicStore.ApplyReversibleStatusTransition(ctx, store.ReversibleStatusTransition{
-			SourceContract: unit.SourceContract,
-			SourceRevision: unit.SourceRevision,
-			SourceUnitID:   candidate.sourceUnitID,
-			CurrentValue:   currentValue,
-			Event:          event,
-		})
-		if errors.Is(err, store.ErrStatusProjectionStale) && currentAllowed {
-			currentAllowed = false
-			evidencePayload["current_projection"] = false
-			evidencePayload["resolution_status"] = "concurrent_newer_projection_history_only"
-			event.EvidenceJSON = mustCompactJSON(evidencePayload)
-			event.EventState = "history_only"
-			saved, err = atomicStore.ApplyReversibleStatusTransition(ctx, store.ReversibleStatusTransition{
-				SourceContract: unit.SourceContract,
-				SourceRevision: unit.SourceRevision,
-				SourceUnitID:   candidate.sourceUnitID,
-				Event:          event,
-			})
-		}
-		if err != nil {
-			result.Errors++
-			result.ErrorDetails = append(result.ErrorDetails, "ApplyHabitEvidenceTransition: "+err.Error())
-			continue
-		}
-		if saved.Replayed {
-			result.addSkipReason("habit_evidence", "source_unit_replay_idempotent", map[string]any{
-				"source_unit_id": candidate.sourceUnitID,
-			})
-			continue
-		}
-		result.HabitEvidenceEvents++
-		if currentAllowed {
-			result.HabitEvidenceCurrent++
-			currentByOwner[candidate.ownerID] = saved.CurrentValue
-		}
-	}
 }
 
 func habitEvidenceCandidateFromUnit(sid string, unit *store.PreciseMemoryUnit) (habitEvidenceCandidate, bool, string) {
@@ -474,59 +280,6 @@ func habitEvidenceEventEvidence(candidate habitEvidenceCandidate, currentProject
 	return evidence
 }
 
-func ensureHabitEvidenceDefinition(ctx context.Context, st store.Store, sid string, now time.Time, result *artifactSaveResult) (store.StatusSchemaDefinition, bool) {
-	registry, ok := st.(store.StatusSchemaRegistryStore)
-	if !ok {
-		result.addSkipReason("habit_evidence", "status_schema_registry_unavailable", nil)
-		return store.StatusSchemaDefinition{}, false
-	}
-	definition, err := registry.GetStatusSchemaDefinitionByKey(ctx, sid, habitEvidenceStatusKey, habitEvidenceOwnerScope)
-	if err == nil {
-		return definition, true
-	}
-	if !errors.Is(err, store.ErrNotFound) {
-		result.addSkipReason("habit_evidence", "status_schema_lookup_failed", err.Error())
-		return store.StatusSchemaDefinition{}, false
-	}
-	result.Attempted++
-	definitions, err := registry.SaveStatusSchemaDefinitions(ctx, []store.StatusSchemaDefinition{{
-		ChatSessionID: sid,
-		SchemaName:    "character_habit_evidence",
-		StatusKey:     habitEvidenceStatusKey,
-		Label:         "Character habit evidence",
-		OwnerScope:    habitEvidenceOwnerScope,
-		ValueKind:     "object",
-		OptionsJSON: mustCompactJSON(map[string]any{
-			"contract_version":              habitEvidenceContractVersion,
-			"admitted_observation_contract": habitObservationContract,
-			"authority_class":               "support_hypothesis",
-			"disposition":                   "evidence_only",
-			"source_root_idempotent":        true,
-			"exceptions_preserved":          true,
-			"counterevidence_preserved":     true,
-			"contexts_preserved":            true,
-			"counterparts_preserved":        true,
-			"fixed_count_promotion":         false,
-			"fixed_score_promotion":         false,
-			"quiet_turn_dormancy":           false,
-			"stable_habit_inference":        false,
-			"speech_style_projection":       false,
-		}),
-		RegistryState: "active",
-		CreatedAt:     now,
-		UpdatedAt:     now,
-	}})
-	if err != nil || len(definitions) == 0 {
-		if err != nil {
-			result.Errors++
-			result.ErrorDetails = append(result.ErrorDetails, "SaveStatusSchemaDefinitions(habit_evidence): "+err.Error())
-		}
-		return store.StatusSchemaDefinition{}, false
-	}
-	result.StatusSchemaDefinitions++
-	return definitions[0], true
-}
-
 func habitEvidenceCurrentMatchesCandidate(current store.StatusCurrentValue, candidate habitEvidenceCandidate) bool {
 	projection := map[string]any{}
 	if json.Unmarshal([]byte(current.ValueJSON), &projection) != nil {
@@ -594,4 +347,109 @@ func habitEvidencePreciseUnitID(unit *store.PreciseMemoryUnit) string {
 		return ""
 	}
 	return unit.UnitID
+}
+
+var habitEvidenceStatus = observedStatusKind{
+	lane: "habit_evidence", name: "habit_evidence", saveCall: "ApplyHabitEvidenceTransition",
+	statusKey: habitEvidenceStatusKey, ownerScope: habitEvidenceOwnerScope,
+	schemaName: "character_habit_evidence", label: "Character habit evidence",
+	options: map[string]any{
+		"contract_version":              habitEvidenceContractVersion,
+		"admitted_observation_contract": habitObservationContract,
+		"authority_class":               "support_hypothesis",
+		"disposition":                   "evidence_only",
+		"source_root_idempotent":        true,
+		"exceptions_preserved":          true,
+		"counterevidence_preserved":     true,
+		"contexts_preserved":            true,
+		"counterparts_preserved":        true,
+		"fixed_count_promotion":         false,
+		"fixed_score_promotion":         false,
+		"quiet_turn_dormancy":           false,
+		"stable_habit_inference":        false,
+		"speech_style_projection":       false,
+	},
+}
+
+// saveHabitEvidenceFromPreciseMemoryUnits is the 3.9-B support-only owner. It
+// accumulates source occurrences, explicit pattern statements, counterexamples,
+// and exceptions without deciding that a stable habit or personality exists.
+func (s *Server) saveHabitEvidenceFromPreciseMemoryUnits(ctx context.Context, sid string, units []*store.PreciseMemoryUnit, now time.Time, result *artifactSaveResult) {
+	if s == nil || s.Store == nil || result == nil || strings.TrimSpace(sid) == "" {
+		return
+	}
+	candidates := []habitEvidenceCandidate{}
+	seen := map[string]bool{}
+	for _, unit := range units {
+		candidate, relevant, reason := habitEvidenceCandidateFromUnit(sid, unit)
+		switch {
+		case !relevant:
+		case reason != "":
+			result.addSkipReason("habit_evidence", reason, map[string]any{"precise_memory_unit_id": nilIfEmpty(habitEvidencePreciseUnitID(unit))})
+		case !seen[candidate.sourceUnitID]:
+			seen[candidate.sourceUnitID] = true
+			candidates = append(candidates, candidate)
+		}
+	}
+	if len(candidates) == 0 {
+		return
+	}
+	saver, ok := s.openObservedStatus(ctx, sid, habitEvidenceStatus, now, result)
+	if !ok {
+		return
+	}
+	slices.SortFunc(candidates, func(a, b habitEvidenceCandidate) int {
+		priority := func(c habitEvidenceCandidate) int {
+			return habitEvidenceObservationSortPriority(extractionStringFromAny(c.payload["observation_kind"]))
+		}
+		return cmp.Or(
+			cmp.Compare(a.unit.SourceTurnEnd, b.unit.SourceTurnEnd), cmp.Compare(a.unit.SourceRevision, b.unit.SourceRevision),
+			cmp.Compare(a.ownerID, b.ownerID), cmp.Compare(priority(a), priority(b)), cmp.Compare(a.sourceUnitID, b.sourceUnitID),
+		)
+	})
+	for _, candidate := range candidates {
+		if saver.replayed(candidate.unit, candidate.sourceUnitID) {
+			continue
+		}
+		previous, kind := saver.current[candidate.ownerID], extractionStringFromAny(candidate.payload["observation_kind"])
+		projection, resolution, isNew := habitEvidenceProjection(previous, candidate)
+		if !isNew {
+			result.addSkipReason("habit_evidence", "root_evidence_replay_idempotent", map[string]any{"root_evidence_id": candidate.unit.RootEvidenceID, "observation_kind": kind})
+			continue
+		}
+		isCurrent := resolution == "evidence_aggregate_applied"
+		saved, savedCurrent := saver.save(observedStatus{
+			unit: candidate.unit, sourceUnitID: candidate.sourceUnitID,
+			ownerID: candidate.ownerID, ownerLabel: habitEvidenceOwnerLabel(candidate.payload),
+			eventKind: "habit_" + kind + "_observed", valueJSON: mustCompactJSON(projection),
+			evidence: habitEvidenceEventEvidence(candidate, isCurrent, resolution, previous), current: isCurrent,
+		})
+		if saved {
+			result.HabitEvidenceEvents++
+		}
+		if savedCurrent {
+			result.HabitEvidenceCurrent++
+		}
+	}
+}
+
+// habitEvidenceProjection adds a candidate to what is known of the habit. If
+// that is not possible, the candidate stands alone, for the history only; the
+// resolution says why. It is not new if the same evidence was added before.
+func habitEvidenceProjection(previous store.StatusCurrentValue, candidate habitEvidenceCandidate) (projection map[string]any, resolution string, isNew bool) {
+	switch {
+	case previous.ID == 0:
+		return habitEvidenceInitialProjection(candidate), "evidence_aggregate_applied", true
+	case !habitEvidenceCurrentMatchesCandidate(previous, candidate):
+		return habitEvidenceInitialProjection(candidate), "malformed_or_mismatched_current_history_only", true
+	case previous.SourceTurn > candidate.unit.SourceTurnEnd:
+		return habitEvidenceInitialProjection(candidate), "older_source_history_only", true
+	}
+	projection = map[string]any{}
+	_ = json.Unmarshal([]byte(previous.ValueJSON), &projection)
+	if stringSliceContains(stringsFromAny(projection["evidence_fingerprints"]), candidate.evidenceFingerprint) {
+		return nil, "", false
+	}
+	habitEvidenceMergeProjection(projection, candidate)
+	return projection, "evidence_aggregate_applied", true
 }

@@ -1,13 +1,13 @@
 package httpapi
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -27,201 +27,6 @@ type relationshipStateCandidate struct {
 	sourceUnitID string
 	signature    string
 	valueJSON    string
-}
-
-// saveRelationshipStatesFromPreciseMemoryUnits is the 3.9-A durable owner for
-// directional relationship current/history. It consumes only already-admitted
-// 3.8-D relationship observations; atomic interactions and consent/boundary
-// units remain independent and cannot create relationship state here.
-func (s *Server) saveRelationshipStatesFromPreciseMemoryUnits(
-	ctx context.Context,
-	sid string,
-	units []*store.PreciseMemoryUnit,
-	now time.Time,
-	result *artifactSaveResult,
-) {
-	if s == nil || s.Store == nil || result == nil || strings.TrimSpace(sid) == "" {
-		return
-	}
-	candidates := make([]relationshipStateCandidate, 0, len(units))
-	seenSourceUnits := map[string]bool{}
-	for _, unit := range units {
-		candidate, relevant, reason := relationshipStateCandidateFromUnit(sid, unit)
-		if !relevant {
-			continue
-		}
-		if reason != "" {
-			result.addSkipReason("relationship_states", reason, map[string]any{
-				"precise_memory_unit_id": nilIfEmpty(relationshipStatePreciseUnitID(unit)),
-			})
-			continue
-		}
-		if seenSourceUnits[candidate.sourceUnitID] {
-			continue
-		}
-		seenSourceUnits[candidate.sourceUnitID] = true
-		candidates = append(candidates, candidate)
-	}
-	if len(candidates) == 0 {
-		return
-	}
-	atomicStore, ok := s.Store.(store.ReversibleStatusTransitionStore)
-	if !ok {
-		result.addSkipReason("relationship_states", "atomic_status_transition_store_unavailable", nil)
-		return
-	}
-	definition, ok := ensureRelationshipStateDefinition(ctx, s.Store, sid, now, result)
-	if !ok {
-		return
-	}
-	currentValues, err := atomicStore.ListReversibleStatusCurrentValues(
-		ctx, sid, relationshipStateOwnerScope, []string{relationshipStateStatusKey},
-	)
-	if err != nil {
-		result.addSkipReason("relationship_states", "current_projection_read_failed", err.Error())
-		return
-	}
-	currentByOwner := map[string]store.StatusCurrentValue{}
-	for _, current := range currentValues {
-		if current.StatusKey == relationshipStateStatusKey && current.OwnerScope == relationshipStateOwnerScope {
-			currentByOwner[current.OwnerID] = current
-		}
-	}
-
-	sort.Slice(candidates, func(i, j int) bool {
-		left := candidates[i].unit.SourceRevision + "\x00" + candidates[i].ownerID + "\x00" + candidates[i].sourceUnitID
-		right := candidates[j].unit.SourceRevision + "\x00" + candidates[j].ownerID + "\x00" + candidates[j].sourceUnitID
-		return left < right
-	})
-	groups := map[string][]relationshipStateCandidate{}
-	groupOrder := []string{}
-	for _, candidate := range candidates {
-		key := candidate.unit.SourceRevision + "\x00" + candidate.ownerID
-		if _, exists := groups[key]; !exists {
-			groupOrder = append(groupOrder, key)
-		}
-		groups[key] = append(groups[key], candidate)
-	}
-
-	for _, groupKey := range groupOrder {
-		group := groups[groupKey]
-		signatures := map[string]bool{}
-		conflictingSourceUnitIDs := make([]string, 0, len(group))
-		for _, candidate := range group {
-			signatures[candidate.signature] = true
-			conflictingSourceUnitIDs = append(conflictingSourceUnitIDs, candidate.sourceUnitID)
-		}
-		sort.Strings(conflictingSourceUnitIDs)
-		sameSourceConflict := len(signatures) > 1
-		for candidateIndex, candidate := range group {
-			unit := candidate.unit
-			if _, err := atomicStore.GetReversibleStatusEventBySourceUnit(
-				ctx, sid, unit.SourceRevision, candidate.sourceUnitID,
-			); err == nil {
-				result.addSkipReason("relationship_states", "source_unit_replay_idempotent", map[string]any{
-					"source_unit_id": candidate.sourceUnitID,
-				})
-				continue
-			} else if !errors.Is(err, store.ErrNotFound) {
-				result.addSkipReason("relationship_states", "source_unit_lookup_failed", err.Error())
-				continue
-			}
-
-			previous := currentByOwner[candidate.ownerID]
-			currentAllowed := true
-			resolutionStatus := "current_projection_applied"
-			if sameSourceConflict {
-				currentAllowed = false
-				resolutionStatus = "same_source_conflict_history_only"
-			} else if candidateIndex > 0 {
-				currentAllowed = false
-				resolutionStatus = "same_source_duplicate_history_only"
-			} else if previous.ID != 0 && !relationshipStateCurrentMatchesCandidate(previous, candidate) {
-				currentAllowed = false
-				resolutionStatus = "malformed_or_mismatched_current_history_only"
-			} else if previous.SourceTurn > unit.SourceTurnEnd {
-				currentAllowed = false
-				resolutionStatus = "older_source_history_only"
-			}
-
-			evidencePayload := relationshipStateEvidencePayload(
-				candidate, currentAllowed, resolutionStatus, previous, conflictingSourceUnitIDs,
-			)
-			createdAt := now
-			if !previous.CreatedAt.IsZero() {
-				createdAt = previous.CreatedAt
-			}
-			var currentValue *store.StatusCurrentValue
-			if currentAllowed {
-				currentValue = &store.StatusCurrentValue{
-					ChatSessionID: sid,
-					RegistryID:    definition.ID,
-					StatusKey:     relationshipStateStatusKey,
-					OwnerScope:    relationshipStateOwnerScope,
-					OwnerID:       candidate.ownerID,
-					OwnerLabel:    relationshipStateOwnerLabel(candidate.payload),
-					ValueKind:     "object",
-					ValueJSON:     candidate.valueJSON,
-					EvidenceJSON:  mustCompactJSON(evidencePayload),
-					SourceTurn:    unit.SourceTurnEnd,
-					WriteState:    "current",
-					CreatedAt:     createdAt,
-					UpdatedAt:     now,
-				}
-			}
-			event := store.StatusChangeEvent{
-				ChatSessionID:     sid,
-				RegistryID:        definition.ID,
-				StatusKey:         relationshipStateStatusKey,
-				OwnerScope:        relationshipStateOwnerScope,
-				OwnerID:           candidate.ownerID,
-				EventKind:         relationshipStateEventKind(previous, candidate, sameSourceConflict),
-				PreviousValueJSON: previous.ValueJSON,
-				NewValueJSON:      candidate.valueJSON,
-				EvidenceJSON:      mustCompactJSON(evidencePayload),
-				SourceTurn:        unit.SourceTurnEnd,
-				EventState:        map[bool]string{true: "recorded", false: "history_only"}[currentAllowed],
-				CreatedAt:         now,
-			}
-			result.Attempted++
-			saved, err := atomicStore.ApplyReversibleStatusTransition(ctx, store.ReversibleStatusTransition{
-				SourceContract: unit.SourceContract,
-				SourceRevision: unit.SourceRevision,
-				SourceUnitID:   candidate.sourceUnitID,
-				CurrentValue:   currentValue,
-				Event:          event,
-			})
-			if errors.Is(err, store.ErrStatusProjectionStale) && currentAllowed {
-				currentAllowed = false
-				evidencePayload["current_projection"] = false
-				evidencePayload["resolution_status"] = "concurrent_newer_projection_history_only"
-				event.EvidenceJSON = mustCompactJSON(evidencePayload)
-				event.EventState = "history_only"
-				saved, err = atomicStore.ApplyReversibleStatusTransition(ctx, store.ReversibleStatusTransition{
-					SourceContract: unit.SourceContract,
-					SourceRevision: unit.SourceRevision,
-					SourceUnitID:   candidate.sourceUnitID,
-					Event:          event,
-				})
-			}
-			if err != nil {
-				result.Errors++
-				result.ErrorDetails = append(result.ErrorDetails, "ApplyRelationshipStateTransition: "+err.Error())
-				continue
-			}
-			if saved.Replayed {
-				result.addSkipReason("relationship_states", "source_unit_replay_idempotent", map[string]any{
-					"source_unit_id": candidate.sourceUnitID,
-				})
-				continue
-			}
-			result.RelationStateEvents++
-			if currentAllowed {
-				result.RelationCurrentStates++
-				currentByOwner[candidate.ownerID] = saved.CurrentValue
-			}
-		}
-	}
 }
 
 func relationshipStateCandidateFromUnit(sid string, unit *store.PreciseMemoryUnit) (relationshipStateCandidate, bool, string) {
@@ -422,64 +227,6 @@ func relationshipStateEvidencePayload(
 	return evidence
 }
 
-func ensureRelationshipStateDefinition(
-	ctx context.Context,
-	st store.Store,
-	sid string,
-	now time.Time,
-	result *artifactSaveResult,
-) (store.StatusSchemaDefinition, bool) {
-	registry, ok := st.(store.StatusSchemaRegistryStore)
-	if !ok {
-		result.addSkipReason("relationship_states", "status_schema_registry_unavailable", nil)
-		return store.StatusSchemaDefinition{}, false
-	}
-	definition, err := registry.GetStatusSchemaDefinitionByKey(
-		ctx, sid, relationshipStateStatusKey, relationshipStateOwnerScope,
-	)
-	if err == nil {
-		return definition, true
-	}
-	if !errors.Is(err, store.ErrNotFound) {
-		result.addSkipReason("relationship_states", "status_schema_lookup_failed", err.Error())
-		return store.StatusSchemaDefinition{}, false
-	}
-	result.Attempted++
-	definitions, err := registry.SaveStatusSchemaDefinitions(ctx, []store.StatusSchemaDefinition{{
-		ChatSessionID: sid,
-		SchemaName:    "directional_relationship_state",
-		StatusKey:     relationshipStateStatusKey,
-		Label:         "Directional relationship state",
-		OwnerScope:    relationshipStateOwnerScope,
-		ValueKind:     "object",
-		OptionsJSON: mustCompactJSON(map[string]any{
-			"contract_version":              relationshipStateContractVersion,
-			"directional":                   true,
-			"domain_separated":              true,
-			"expression_scope_separated":    true,
-			"current_history_separated":     true,
-			"reciprocity_inference":         false,
-			"consent_authority_contract":    interactionBoundaryContract,
-			"single_relationship_score":     false,
-			"user_or_player_priority":       false,
-			"admitted_observation_contract": relationshipObservationContract,
-			"domain_vocabulary":             "open",
-		}),
-		RegistryState: "active",
-		CreatedAt:     now,
-		UpdatedAt:     now,
-	}})
-	if err != nil || len(definitions) == 0 {
-		if err != nil {
-			result.Errors++
-			result.ErrorDetails = append(result.ErrorDetails, "SaveStatusSchemaDefinitions(relationship_state): "+err.Error())
-		}
-		return store.StatusSchemaDefinition{}, false
-	}
-	result.StatusSchemaDefinitions++
-	return definitions[0], true
-}
-
 func relationshipStateCurrentMatchesCandidate(current store.StatusCurrentValue, candidate relationshipStateCandidate) bool {
 	projection := map[string]any{}
 	if json.Unmarshal([]byte(current.ValueJSON), &projection) != nil {
@@ -559,4 +306,111 @@ func jsonInt64Slice(raw string) []int64 {
 	values := []int64{}
 	_ = json.Unmarshal([]byte(raw), &values)
 	return values
+}
+
+var relationshipStateStatus = observedStatusKind{
+	lane: "relationship_states", name: "relationship_state", saveCall: "ApplyRelationshipStateTransition",
+	statusKey: relationshipStateStatusKey, ownerScope: relationshipStateOwnerScope,
+	schemaName: "directional_relationship_state", label: "Directional relationship state",
+	options: map[string]any{
+		"contract_version":              relationshipStateContractVersion,
+		"directional":                   true,
+		"domain_separated":              true,
+		"expression_scope_separated":    true,
+		"current_history_separated":     true,
+		"reciprocity_inference":         false,
+		"consent_authority_contract":    interactionBoundaryContract,
+		"single_relationship_score":     false,
+		"user_or_player_priority":       false,
+		"admitted_observation_contract": relationshipObservationContract,
+		"domain_vocabulary":             "open",
+	},
+}
+
+// saveRelationshipStatesFromPreciseMemoryUnits is the 3.9-A durable owner for
+// directional relationship current/history. It consumes only already-admitted
+// 3.8-D relationship observations; atomic interactions and consent/boundary
+// units remain independent and cannot create relationship state here.
+func (s *Server) saveRelationshipStatesFromPreciseMemoryUnits(ctx context.Context, sid string, units []*store.PreciseMemoryUnit, now time.Time, result *artifactSaveResult) {
+	if s == nil || s.Store == nil || result == nil || strings.TrimSpace(sid) == "" {
+		return
+	}
+	candidates := []relationshipStateCandidate{}
+	seen := map[string]bool{}
+	for _, unit := range units {
+		candidate, relevant, reason := relationshipStateCandidateFromUnit(sid, unit)
+		switch {
+		case !relevant:
+		case reason != "":
+			result.addSkipReason("relationship_states", reason, map[string]any{"precise_memory_unit_id": nilIfEmpty(relationshipStatePreciseUnitID(unit))})
+		case !seen[candidate.sourceUnitID]:
+			seen[candidate.sourceUnitID] = true
+			candidates = append(candidates, candidate)
+		}
+	}
+	if len(candidates) == 0 {
+		return
+	}
+	saver, ok := s.openObservedStatus(ctx, sid, relationshipStateStatus, now, result)
+	if !ok {
+		return
+	}
+	slices.SortFunc(candidates, func(a, b relationshipStateCandidate) int {
+		return cmp.Compare(a.unit.SourceRevision+"\x00"+a.ownerID+"\x00"+a.sourceUnitID, b.unit.SourceRevision+"\x00"+b.ownerID+"\x00"+b.sourceUnitID)
+	})
+	// What one source says of one relationship is a single observation.
+	groups := map[string][]relationshipStateCandidate{}
+	order := []string{}
+	for _, candidate := range candidates {
+		key := candidate.unit.SourceRevision + "\x00" + candidate.ownerID
+		if groups[key] == nil {
+			order = append(order, key)
+		}
+		groups[key] = append(groups[key], candidate)
+	}
+	for _, key := range order {
+		saver.saveRelationship(groups[key])
+	}
+}
+
+// saveRelationship saves what a source says of a relationship. Only the first
+// statement can become the current state, and none if they disagree.
+func (saver *observedStatusSaver) saveRelationship(group []relationshipStateCandidate) {
+	conflict := false
+	unitIDs := make([]string, 0, len(group))
+	for _, candidate := range group {
+		conflict = conflict || candidate.signature != group[0].signature
+		unitIDs = append(unitIDs, candidate.sourceUnitID)
+	}
+	slices.Sort(unitIDs)
+	for i, candidate := range group {
+		if saver.replayed(candidate.unit, candidate.sourceUnitID) {
+			continue
+		}
+		previous := saver.current[candidate.ownerID]
+		resolution := "current_projection_applied"
+		switch {
+		case conflict:
+			resolution = "same_source_conflict_history_only"
+		case i > 0:
+			resolution = "same_source_duplicate_history_only"
+		case previous.ID != 0 && !relationshipStateCurrentMatchesCandidate(previous, candidate):
+			resolution = "malformed_or_mismatched_current_history_only"
+		case previous.SourceTurn > candidate.unit.SourceTurnEnd:
+			resolution = "older_source_history_only"
+		}
+		isCurrent := resolution == "current_projection_applied"
+		saved, savedCurrent := saver.save(observedStatus{
+			unit: candidate.unit, sourceUnitID: candidate.sourceUnitID,
+			ownerID: candidate.ownerID, ownerLabel: relationshipStateOwnerLabel(candidate.payload),
+			eventKind: relationshipStateEventKind(previous, candidate, conflict), valueJSON: candidate.valueJSON,
+			evidence: relationshipStateEvidencePayload(candidate, isCurrent, resolution, previous, unitIDs), current: isCurrent,
+		})
+		if saved {
+			saver.result.RelationStateEvents++
+		}
+		if savedCurrent {
+			saver.result.RelationCurrentStates++
+		}
+	}
 }
