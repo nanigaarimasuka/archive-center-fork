@@ -245,7 +245,7 @@ func buildPrepareTurnProtectedDeliveryGroups(selection prepareTurnMemoryLaneSele
 // even when the input describes the subject indirectly. This is reading context:
 // source identity, observation time and the canonical state owner stay unchanged.
 func prepareTurnAttachCurrentStateContext(out *prepareTurnInjectionAssembly, values []store.StatusCurrentValue, clock map[string]any) {
-	prepareTurnAttachCurrentStatePlan(out, newPrepareTurnCurrentStatePlan(values, out.PriorityEntityAliases, clock))
+	prepareTurnAttachCurrentStatePlan(out, newPrepareTurnCurrentStatePlan(narrativeCurrentStateViews(values), out.PriorityEntityAliases, clock))
 }
 
 // Interpret only source-linked metadata already admitted to this request. The

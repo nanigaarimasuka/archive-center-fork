@@ -961,10 +961,10 @@ func narrativeCurrentStateViews(values []store.StatusCurrentValue) []narrativeCu
 	return out
 }
 
-func filterNarrativeCurrentStateViews(values []store.StatusCurrentValue, rawUserInput string, chatLogs []store.ChatLog, activeStates []store.ActiveState) (facts, perceptions []narrativeCurrentStateView, dropped int) {
+func filterNarrativeCurrentStateViews(views []narrativeCurrentStateView, rawUserInput string, chatLogs []store.ChatLog, activeStates []store.ActiveState) (facts, perceptions []narrativeCurrentStateView, dropped int) {
 	context := buildPrepareTurnRecollectionContext(rawUserInput, nil, activeStates, nil, nil)
 	relevanceText := context.relevanceText()
-	for _, view := range narrativeCurrentStateViews(values) {
+	for _, view := range views {
 		subjectType := strings.TrimSpace(extractionStringFromAny(view.Payload["subject_type"]))
 		global := subjectType == "world" || subjectType == "session"
 		relevantSubject := prepareTurnAnyOwnerTokenMatches(prepareTurnOwnerTokens(view.Subject, view.Subject), relevanceText)
@@ -1034,12 +1034,12 @@ func narrativeCorrectionTransitionNeedsCarry(payload map[string]any) bool {
 	}
 }
 
-func buildNarrativeContinuityCorrection(values []store.StatusCurrentValue, rawUserInput string, chatLogs []store.ChatLog, activeStates []store.ActiveState, selection prepareTurnMemoryLaneSelection, limit int) (string, map[string]any) {
+func buildNarrativeContinuityCorrection(views []narrativeCurrentStateView, rawUserInput string, chatLogs []store.ChatLog, activeStates []store.ActiveState, selection prepareTurnMemoryLaneSelection, limit int) (string, map[string]any) {
 	limit = prepareTurnRecallLimit(limit)
 	ctx := buildPrepareTurnRecollectionContext(rawUserInput, nil, activeStates, nil, nil)
 	recentText := normalizeArtifactDedupeText(ctx.relevanceText())
 	memoryText := normalizeArtifactDedupeText(narrativeCorrectionMemoryText(selection))
-	facts, perceptions, irrelevantDropped := filterNarrativeCurrentStateViews(values, rawUserInput, chatLogs, activeStates)
+	facts, perceptions, irrelevantDropped := filterNarrativeCurrentStateViews(views, rawUserInput, chatLogs, activeStates)
 	lines := []string{
 		"Use these corrections only to prevent contradictions or restore omitted continuity. Do not expand them into new events.",
 	}

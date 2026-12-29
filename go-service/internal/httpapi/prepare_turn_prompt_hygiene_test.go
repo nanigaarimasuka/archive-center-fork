@@ -178,7 +178,7 @@ func TestPrepareTurnContinuityCorrectionPreservesLongCurrentValue(t *testing.T) 
 		}),
 	}
 	text, trace := buildNarrativeContinuityCorrection(
-		[]store.StatusCurrentValue{value}, "Mira checks her condition.", nil, nil, prepareTurnMemoryLaneSelection{}, 5,
+		narrativeCurrentStateViews([]store.StatusCurrentValue{value}), "Mira checks her condition.", nil, nil, prepareTurnMemoryLaneSelection{}, 5,
 	)
 	if intFromAny(trace["selected_count"], 0) != 1 || !strings.Contains(text, tail) {
 		t.Fatalf("continuity correction lost the current-value tail: trace=%#v text=%q", trace, text)

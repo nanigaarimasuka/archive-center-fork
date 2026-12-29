@@ -19,20 +19,21 @@ type criticLedgerRun struct {
 	sid              string
 	fromTurn, toTurn int
 	perLane          int
-	narrative        []store.StatusCurrentValue
+	narrative        []narrativeCurrentStateView
 	lifecycles       map[string][]*prepareTurnMemoryPart
 }
 
 // readNarrative reads the current narrative states the lanes refer to.
 func (l *criticLedgerRun) readNarrative() {
+	l.sourceCounts["narrative_current_values"] = 0
 	if valueStore, ok := l.store.(store.StatusCurrentValueStore); ok {
-		var err error
-		l.narrative, err = valueStore.ListStatusCurrentValues(l.ctx, l.sid, "", "", narrativeStateStatusKey, -1)
+		values, err := valueStore.ListStatusCurrentValues(l.ctx, l.sid, "", "", narrativeStateStatusKey, -1)
 		if err != nil {
 			l.warn("narrative_current_values_unavailable: " + err.Error())
 		}
+		l.narrative = narrativeCurrentStateViews(values)
+		l.sourceCounts["narrative_current_values"] = len(values)
 	}
-	l.sourceCounts["narrative_current_values"] = len(l.narrative)
 	l.lifecycles = prepareTurnLifecycleReadings(l.narrative)
 }
 
@@ -126,7 +127,7 @@ func (l *criticLedgerRun) addMemories() {
 // disappeared from the open pending-thread projection.
 func (l *criticLedgerRun) addLifecycles() {
 	seenLifecycle := map[string]bool{}
-	for _, view := range narrativeCurrentStateViews(l.narrative) {
+	for _, view := range l.narrative {
 		if l.laneFull("recent_resolution_event") {
 			break
 		}

@@ -406,7 +406,7 @@ func TestNarrativeStateInjectionLeavesAllLegacyBeliefsToPerspectiveMemory(t *tes
 		narrativeTestCurrentValue("A", "life_status", "dangerous", "belief", "C", 8),
 	}
 	chatLogs := []store.ChatLog{{TurnIndex: 10, Role: "assistant", Content: "A met B at the gate."}}
-	facts, perceptions, dropped := filterNarrativeCurrentStateViews(values, "B asks whether A survived.", chatLogs, nil)
+	facts, perceptions, dropped := filterNarrativeCurrentStateViews(narrativeCurrentStateViews(values), "B asks whether A survived.", chatLogs, nil)
 	if len(facts) != 1 || len(perceptions) != 0 || dropped != 2 {
 		t.Fatalf("facts=%d perceptions=%d dropped=%d", len(facts), len(perceptions), dropped)
 	}

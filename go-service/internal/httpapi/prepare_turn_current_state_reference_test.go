@@ -212,7 +212,7 @@ func TestAttachCurrentStateContextMatchesReference(t *testing.T) {
 		got := prepareTurnInjectionAssembly{PriorityFactSeeds: copySeeds()}
 		want := prepareTurnInjectionAssembly{PriorityFactSeeds: copySeeds()}
 		// A plan is reused across seed sets: attach it to other seeds first.
-		plan := newPrepareTurnCurrentStatePlan(values, got.PriorityEntityAliases, nil)
+		plan := newPrepareTurnCurrentStatePlan(narrativeCurrentStateViews(values), got.PriorityEntityAliases, nil)
 		other := prepareTurnInjectionAssembly{PriorityFactSeeds: copySeeds()[:len(seeds)/2]}
 		prepareTurnAttachCurrentStatePlan(&other, plan)
 		if r.Intn(2) == 0 {

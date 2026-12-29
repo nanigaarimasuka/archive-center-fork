@@ -7,8 +7,6 @@ import (
 	"sync"
 	"unicode"
 	"unicode/utf8"
-
-	"github.com/risulongmemory/archive-center-go/internal/store"
 )
 
 // prepareTurnCurrentStatePlan is what attaching current states needs from the
@@ -52,9 +50,9 @@ type prepareTurnPlannedState struct {
 	referenceParts []*prepareTurnMemoryPart
 }
 
-func newPrepareTurnCurrentStatePlan(values []store.StatusCurrentValue, aliases, clock map[string]any) *prepareTurnCurrentStatePlan {
+func newPrepareTurnCurrentStatePlan(views []narrativeCurrentStateView, aliases, clock map[string]any) *prepareTurnCurrentStatePlan {
 	plan := &prepareTurnCurrentStatePlan{aliases: aliases, clock: clock}
-	for _, view := range narrativeCurrentStateViews(values) {
+	for _, view := range views {
 		switch view.Scope {
 		case "belief", "rumor", "secret":
 			continue // Same public-current projection boundary as lifecycle readings.

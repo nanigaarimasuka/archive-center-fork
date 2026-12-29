@@ -123,7 +123,7 @@ func Test46RestoredCurrentReadingsKeepOriginalProof(t *testing.T) {
 			current.EvidenceJSON = mustCompactJSON(map[string]any{"source_revision": "repair-revision", "repair_recorded_turn": 90, "evidence_excerpt": "Wrong repair-time assertion.", "restored_source_turn": turn, "restored_evidence": map[string]any{"source": "critic.state_claims", "source_revision": "original-revision", "evidence_excerpt": "Original supporting observation.", "direct_evidence_ids": []int{17}}})
 			out := characterFields46Assembly(state, []store.StatusCurrentValue{current})
 			facts, _ := multiAgentCandidatePool(&out)
-			readings := []string{mustCompactJSON(prepareTurnLifecycleReadings([]store.StatusCurrentValue{current}))}
+			readings := []string{mustCompactJSON(prepareTurnLifecycleReadings(narrativeCurrentStateViews([]store.StatusCurrentValue{current})))}
 			for _, fact := range facts {
 				if fact.SourceFieldPath == "/state/mobility" {
 					if !strings.Contains(mustCompactJSON(fact.Reading.Parts), "original-revision") {

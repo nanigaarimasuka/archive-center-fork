@@ -61,7 +61,7 @@ type prepareTurnAssembly struct {
 	evidenceInputCount              int
 	perspectiveBlockedEvidenceIDs   map[int64]bool
 	evidenceHydrationSource         []store.DirectEvidence
-	narrativeCurrentValues          []store.StatusCurrentValue
+	narrativeCurrentStates          []narrativeCurrentStateView
 	activeStates                    []store.ActiveState
 
 	// From startOutput.
@@ -209,7 +209,7 @@ func (run *prepareTurnAssembly) takeInput() {
 	run.evidenceHydrationSource = append([]store.DirectEvidence{}, run.evidence...)
 
 	if run.perspectiveInput != nil {
-		run.narrativeCurrentValues, run.activeStates = run.perspectiveInput.NarrativeValues, run.perspectiveInput.ActiveStates
+		run.narrativeCurrentStates, run.activeStates = narrativeCurrentStateViews(run.perspectiveInput.NarrativeValues), run.perspectiveInput.ActiveStates
 	}
 }
 
@@ -383,7 +383,7 @@ func (run *prepareTurnAssembly) projectMemory(out *prepareTurnInjectionAssembly,
 	memorySelection.Trace["exact_phrase_selected_count"] = exactPhraseSelected
 	memorySelection.Trace["lexical_selected_count"] = lexicalSelected
 	out.ContinuityCorrectionText, out.Counts["continuity_correction"] = buildNarrativeContinuityCorrection(
-		run.narrativeCurrentValues,
+		run.narrativeCurrentStates,
 		run.rawUserInput,
 		run.chatLogs,
 		run.activeStates,
@@ -774,7 +774,7 @@ func (run *prepareTurnAssembly) addCharacters() {
 	if run.perspectiveInput != nil {
 		reversibleValues, run.fieldStoryClock = run.perspectiveInput.ReversibleValues, run.perspectiveInput.StoryClock
 	}
-	fieldCurrentReadings := prepareTurnCharacterFieldCurrentReadings(run.narrativeCurrentValues, reversibleValues, run.fieldStoryClock)
+	fieldCurrentReadings := prepareTurnCharacterFieldCurrentReadings(run.narrativeCurrentStates, reversibleValues, run.fieldStoryClock)
 	run.currentEntityNames = run.entityScope.Known
 	currentEntityAliases := prepareTurnExplicitAliasLists(run.entityIdentityAliases)
 	run.currentSceneEntityNames = run.entityScope.Scene
@@ -1413,7 +1413,7 @@ func (run *prepareTurnAssembly) currentStatePlan(aliases map[string]any) *prepar
 			return plan
 		}
 	}
-	plan := newPrepareTurnCurrentStatePlan(run.narrativeCurrentValues, aliases, run.fieldStoryClock)
+	plan := newPrepareTurnCurrentStatePlan(run.narrativeCurrentStates, aliases, run.fieldStoryClock)
 	run.currentStatePlans = append(run.currentStatePlans, plan)
 	return plan
 }
@@ -1432,7 +1432,7 @@ func (run *prepareTurnAssembly) prepareSourceContext() {
 	var supersessions map[int64][]prepareTurnSupersession
 	run.out.attachSourceContext = func(target *prepareTurnInjectionAssembly) {
 		lifecycleReadingsOnce.Do(func() {
-			lifecycleReadings = prepareTurnLifecycleReadings(run.narrativeCurrentValues, run.fieldStoryClock)
+			lifecycleReadings = prepareTurnLifecycleReadings(run.narrativeCurrentStates, run.fieldStoryClock)
 		})
 		prepareTurnAttachLifecycleReadings(target, lifecycleReadings)
 		closedThreadsOnce.Do(func() { closedThreads = prepareTurnClosedThreads(run.input.ResolvedThreads) })

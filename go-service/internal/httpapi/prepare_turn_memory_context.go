@@ -293,13 +293,13 @@ func prepareTurnCurrentStateReadingOrigin(current store.StatusCurrentValue) (sto
 // A recalled historical promise keeps its own identity and source time. Its
 // current lifecycle is source-linked reading material, independent of whether
 // the completion Memory also won an ordinary vector recall slot.
-func prepareTurnLifecycleReadings(values []store.StatusCurrentValue, clocks ...map[string]any) map[string][]*prepareTurnMemoryPart {
+func prepareTurnLifecycleReadings(views []narrativeCurrentStateView, clocks ...map[string]any) map[string][]*prepareTurnMemoryPart {
 	out := map[string][]*prepareTurnMemoryPart{}
 	var clock map[string]any
 	if len(clocks) > 0 {
 		clock = clocks[0]
 	}
-	for _, view := range narrativeCurrentStateViews(values) {
+	for _, view := range views {
 		// Preserve the existing narrative current-state public projection boundary.
 		switch view.Scope {
 		case "belief", "rumor", "secret":
@@ -464,7 +464,7 @@ func prepareTurnCharacterFieldPath(path string) string {
 
 // Explicit Critic source_fields connect an older field observation to current
 // evidence. No relationship between two prose strings is inferred here.
-func prepareTurnCharacterFieldCurrentReadings(narrative, reversible []store.StatusCurrentValue, storyClock map[string]any) map[string][]*prepareTurnMemoryPart {
+func prepareTurnCharacterFieldCurrentReadings(narrative []narrativeCurrentStateView, reversible []store.StatusCurrentValue, storyClock map[string]any) map[string][]*prepareTurnMemoryPart {
 	out := map[string][]*prepareTurnMemoryPart{}
 	appendReading := func(subject string, fields []string, value, transition string, current store.StatusCurrentValue, evidence map[string]any) {
 		for _, field := range fields {
@@ -490,7 +490,7 @@ func prepareTurnCharacterFieldCurrentReadings(narrative, reversible []store.Stat
 			out[key] = append(out[key], parts...)
 		}
 	}
-	for _, view := range narrativeCurrentStateViews(narrative) {
+	for _, view := range narrative {
 		switch view.Scope {
 		case "belief", "rumor", "secret":
 			continue
