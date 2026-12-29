@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -84,18 +85,8 @@ func finalizeCanonicalStateWriteCost(cost *canonicalStateWriteCostMeasurement) {
 	}
 	cost.AvgWriteLatencyMs = float64(sum) / float64(cost.StateWriteCount)
 	if len(latencies) > 0 {
-		// simple p95: sort and pick 95th percentile index
-		for i := 0; i < len(latencies); i++ {
-			for j := i + 1; j < len(latencies); j++ {
-				if latencies[i] > latencies[j] {
-					latencies[i], latencies[j] = latencies[j], latencies[i]
-				}
-			}
-		}
+		slices.Sort(latencies)
 		idx := int(float64(len(latencies)-1) * 0.95)
-		if idx < 0 {
-			idx = 0
-		}
 		cost.P95WriteLatencyMs = float64(latencies[idx])
 	}
 }

@@ -1,14 +1,10 @@
 package httpapi
 
 import (
-	"context"
-	"errors"
-	"fmt"
+	"slices"
 	"strings"
-	"time"
 
 	"github.com/risulongmemory/archive-center-go/internal/dto"
-	"github.com/risulongmemory/archive-center-go/internal/store"
 )
 
 // buildWritebackPlan assembles the JS-adapter-consumable writeback_plan bundle.
@@ -125,260 +121,6 @@ func buildRepairReplayPlan(sid string, req dto.ChatLogRepairReplayRequest, mutat
 	}
 }
 
-func (s *Server) runChatLogRepairReplay(ctx context.Context, sid string, req dto.ChatLogRepairReplayRequest) (map[string]any, error) {
-	return s.runChatLogRepairReplayWithProgress(ctx, sid, req, nil)
-}
-
-func (s *Server) runChatLogRepairReplayWithProgress(ctx context.Context, sid string, req dto.ChatLogRepairReplayRequest, progress adminJobProgressFunc) (map[string]any, error) {
-	dryRun := req.DryRun != nil && *req.DryRun
-	now := time.Now().UTC()
-	repairedTurns := []int{}
-	failedTurns := []map[string]any{}
-	failedTurnIndices := []int{}
-	checkedTurns := []int{}
-	conflictTurns := []int{}
-	conflicts := []map[string]any{}
-	totalMissingRoles := 0
-	totalRepairedRoles := 0
-	totalConflictRoles := 0
-	totalExistingRoles := 0
-	processedEntries := 0
-	succeededEntries := 0
-	failedEntries := 0
-	skippedEntries := 0
-
-	buildResult := func(status string) map[string]any {
-		return map[string]any{
-			"status":                    status,
-			"source":                    s.storeWriteSource(),
-			"chat_session_id":           sid,
-			"dry_run":                   dryRun,
-			"entries_count":             len(req.Entries),
-			"checked_turns":             uniqueSortedInts(checkedTurns),
-			"repaired_turns":            uniqueSortedInts(repairedTurns),
-			"conflict_turns":            uniqueSortedInts(conflictTurns),
-			"conflicts":                 conflicts,
-			"failed_turns":              failedTurns,
-			"failed_turn_indices":       uniqueSortedInts(failedTurnIndices),
-			"total_missing_role_count":  totalMissingRoles,
-			"total_repaired_role_count": totalRepairedRoles,
-			"total_conflict_role_count": totalConflictRoles,
-			"total_existing_role_count": totalExistingRoles,
-			"processed":                 processedEntries,
-			"succeeded":                 succeededEntries,
-			"failed":                    failedEntries,
-			"skipped":                   skippedEntries,
-			"note":                      "repair-replay checked supplied failed-queue/delete-snapshot/active-chat entries and inserted only missing raw chat_log roles",
-		}
-	}
-	reportProgress := func(turnIndex int, phase string) {
-		if progress == nil {
-			return
-		}
-		progress(map[string]any{
-			"status":           "running",
-			"phase":            strings.TrimSpace(phase),
-			"processed":        processedEntries,
-			"candidate_count":  len(req.Entries),
-			"succeeded":        succeededEntries,
-			"failed_count":     failedEntries,
-			"skipped_count":    skippedEntries,
-			"processed_turns":  uniqueSortedInts(checkedTurns),
-			"failed_turns":     append([]map[string]any{}, failedTurns...),
-			"last_processed":   turnIndex,
-			"progress_percent": adminJobProgressPercent(processedEntries, len(req.Entries)),
-		})
-	}
-	reportProgress(-1, "repair_replay_start")
-
-	for _, entry := range req.Entries {
-		if err := ctx.Err(); err != nil {
-			return buildResult("cancelled"), err
-		}
-		turnIndex := entry.TurnIndex
-		if turnIndex < 0 {
-			failedTurns = append(failedTurns, map[string]any{"turn_index": turnIndex, "reason": "invalid_turn_index"})
-			failedTurnIndices = append(failedTurnIndices, turnIndex)
-			processedEntries++
-			failedEntries++
-			reportProgress(turnIndex, "entry_complete")
-			continue
-		}
-		checkedTurns = append(checkedTurns, turnIndex)
-		reportProgress(turnIndex, "list_chat_logs")
-		existingRows, err := s.Store.ListChatLogs(ctx, sid, turnIndex, turnIndex)
-		if ctxErr := ctx.Err(); ctxErr != nil {
-			return buildResult("cancelled"), ctxErr
-		}
-		if err != nil && !errors.Is(err, store.ErrNotFound) {
-			failedTurns = append(failedTurns, map[string]any{"turn_index": turnIndex, "reason": "list_chat_logs_failed: " + err.Error()})
-			failedTurnIndices = append(failedTurnIndices, turnIndex)
-			processedEntries++
-			failedEntries++
-			reportProgress(turnIndex, "entry_complete")
-			continue
-		}
-		reportProgress(turnIndex, "repair_roles")
-		existing := map[string]string{}
-		for _, row := range existingRows {
-			if row.ChatSessionID != sid || row.TurnIndex != turnIndex {
-				continue
-			}
-			role := strings.ToLower(strings.TrimSpace(row.Role))
-			if role == "user" || role == "assistant" {
-				existing[role] = row.Content
-			}
-		}
-
-		candidates := []struct {
-			role    string
-			content *string
-		}{
-			{role: "user", content: entry.UserContent},
-			{role: "assistant", content: entry.AssistantContent},
-		}
-		turnHasConflict := false
-		conflictedRoles := map[string]bool{}
-		for _, candidate := range candidates {
-			content := ""
-			if candidate.content != nil {
-				content = sanitizeCriticStorageText(*candidate.content)
-			}
-			if strings.TrimSpace(content) == "" {
-				continue
-			}
-			if current, ok := existing[candidate.role]; ok {
-				if strings.TrimSpace(current) != strings.TrimSpace(content) {
-					totalConflictRoles++
-					turnHasConflict = true
-					conflictedRoles[candidate.role] = true
-					conflicts = append(conflicts, map[string]any{
-						"turn_index": turnIndex,
-						"role":       candidate.role,
-						"reason":     "existing_role_content_conflict",
-					})
-				} else {
-					totalExistingRoles++
-				}
-			}
-		}
-		if turnHasConflict {
-			conflictTurns = append(conflictTurns, turnIndex)
-		}
-
-		createdAt := parseRepairReplayCreatedAt(entry.CreatedAt, now)
-		repairedThisTurn := 0
-		missingBefore := totalMissingRoles
-		failedThisTurn := false
-		for _, candidate := range candidates {
-			if conflictedRoles[candidate.role] {
-				continue
-			}
-			content := ""
-			if candidate.content != nil {
-				content = sanitizeCriticStorageText(*candidate.content)
-			}
-			if strings.TrimSpace(content) == "" {
-				continue
-			}
-			if _, ok := existing[candidate.role]; ok {
-				continue
-			}
-			totalMissingRoles++
-			if dryRun {
-				continue
-			}
-			if err := s.Store.SaveChatLog(ctx, &store.ChatLog{
-				ChatSessionID: sid,
-				TurnIndex:     turnIndex,
-				Role:          candidate.role,
-				Content:       content,
-				CreatedAt:     createdAt,
-			}); err != nil {
-				if ctxErr := ctx.Err(); ctxErr != nil {
-					return buildResult("cancelled"), ctxErr
-				}
-				failedTurns = append(failedTurns, map[string]any{"turn_index": turnIndex, "role": candidate.role, "reason": "save_chat_log_failed: " + err.Error()})
-				failedTurnIndices = append(failedTurnIndices, turnIndex)
-				failedThisTurn = true
-				continue
-			}
-			totalRepairedRoles++
-			repairedThisTurn++
-			existing[candidate.role] = content
-		}
-		if repairedThisTurn > 0 {
-			repairedTurns = append(repairedTurns, turnIndex)
-		}
-		processedEntries++
-		switch {
-		case failedThisTurn:
-			failedEntries++
-		case repairedThisTurn > 0 || (dryRun && totalMissingRoles > missingBefore):
-			succeededEntries++
-		default:
-			skippedEntries++
-		}
-		reportProgress(turnIndex, "entry_complete")
-	}
-
-	if !dryRun && totalRepairedRoles > 0 {
-		_ = s.Store.SaveAuditLog(ctx, &store.AuditLog{
-			ChatSessionID: sid,
-			EventType:     "repair_replay",
-			TargetType:    "session",
-			TargetID:      0,
-			Summary:       fmt.Sprintf("Repair replay restored %d chat log roles", totalRepairedRoles),
-			DetailsJSON: mustCompactJSON(map[string]any{
-				"repaired_turns":            repairedTurns,
-				"conflict_turns":            uniqueSortedInts(conflictTurns),
-				"total_repaired_role_count": totalRepairedRoles,
-				"total_conflict_role_count": totalConflictRoles,
-			}),
-			Source:    s.storeWriteSource(),
-			CreatedAt: now,
-		})
-	}
-
-	return buildResult("ok"), nil
-}
-
-func parseRepairReplayCreatedAt(raw *string, fallback time.Time) time.Time {
-	if raw == nil || strings.TrimSpace(*raw) == "" {
-		return fallback
-	}
-	text := strings.TrimSpace(*raw)
-	for _, layout := range []string{time.RFC3339Nano, time.RFC3339, "2006-01-02 15:04:05", "2006-01-02T15:04:05"} {
-		if parsed, err := time.Parse(layout, text); err == nil {
-			return parsed.UTC()
-		}
-	}
-	return fallback
-}
-
-func uniqueSortedInts(values []int) []int {
-	if len(values) == 0 {
-		return []int{}
-	}
-	seen := map[int]bool{}
-	out := []int{}
-	for _, value := range values {
-		if value <= 0 || seen[value] {
-			continue
-		}
-		seen[value] = true
-		out = append(out, value)
-	}
-	for i := 0; i < len(out); i++ {
-		for j := i + 1; j < len(out); j++ {
-			if out[j] < out[i] {
-				out[i], out[j] = out[j], out[i]
-			}
-		}
-	}
-	return out
-}
-
 // buildRollbackPlan assembles the JS-adapter-consumable rollback_plan bundle.
 func buildRollbackPlan(sid string, turnIndex int, reqSource string) map[string]any {
 	return map[string]any{
@@ -455,4 +197,16 @@ func q1FirstNonEmptyString(values ...string) string {
 		}
 	}
 	return ""
+}
+
+// uniqueSortedInts returns the positive values, each once, in order.
+func uniqueSortedInts(values []int) []int {
+	out := make([]int, 0, len(values))
+	for _, value := range values {
+		if value > 0 {
+			out = append(out, value)
+		}
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
 }
