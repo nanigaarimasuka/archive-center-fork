@@ -22,16 +22,20 @@ func explorerHistoryScope(ctx context.Context, st store.Store, sessionID string,
 	scope := resolvePrepareTurnHistoryScope(ctx, st, sessionID, 0)
 	filtered := make([]prepareTurnHistorySegment, 0, len(scope.Segments))
 	for _, segment := range scope.Segments {
-		if fromTurn > 0 && segment.FromTurn < fromTurn {
-			segment.FromTurn = fromTurn
-		}
-		if toTurn > 0 && (segment.ToTurn <= 0 || segment.ToTurn > toTurn) {
-			segment.ToTurn = toTurn
-		}
-		filtered = appendPrepareTurnHistorySegment(filtered, segment)
+		filtered = appendPrepareTurnHistorySegment(filtered, segment.limited(fromTurn, toTurn))
 	}
 	scope.Segments = filtered
 	return scope
+}
+
+// limited is the part of the segment between the two turns; as in the segment
+// itself, an end of 0 is none.
+func (segment prepareTurnHistorySegment) limited(fromTurn, toTurn int) prepareTurnHistorySegment {
+	segment.FromTurn = max(segment.FromTurn, fromTurn)
+	if toTurn > 0 {
+		segment.ToTurn = min(cmp.Or(segment.ToTurn, toTurn), toTurn)
+	}
+	return segment
 }
 
 func explorerHistoryItem(item map[string]any, selectedSessionID, sourceSessionID string) map[string]any {
@@ -51,7 +55,7 @@ func explorerHistoryItem(item map[string]any, selectedSessionID, sourceSessionID
 func listExplorerHistoryMemories(ctx context.Context, st store.Store, segments []prepareTurnHistorySegment) ([]store.Memory, error) {
 	if reader, ok := st.(store.PrepareTurnRangeStore); ok {
 		rows, err := listPrepareTurnHistoryMemories(ctx, reader, segments, nil)
-		if err == nil || !errors.Is(err, store.ErrNotEnabled) {
+		if !errors.Is(err, store.ErrNotEnabled) {
 			return rows, err
 		}
 	}
@@ -73,7 +77,7 @@ func listExplorerHistoryMemories(ctx context.Context, st store.Store, segments [
 func listExplorerHistoryEvidence(ctx context.Context, st store.Store, segments []prepareTurnHistorySegment) ([]store.DirectEvidence, error) {
 	if reader, ok := st.(store.PrepareTurnRangeStore); ok {
 		rows, err := listPrepareTurnHistoryEvidence(ctx, reader, segments, nil)
-		if err == nil || !errors.Is(err, store.ErrNotEnabled) {
+		if !errors.Is(err, store.ErrNotEnabled) {
 			return rows, err
 		}
 	}
@@ -102,7 +106,7 @@ func listExplorerHistoryEvidence(ctx context.Context, st store.Store, segments [
 func listExplorerHistoryKGTriples(ctx context.Context, st store.Store, segments []prepareTurnHistorySegment) ([]store.KGTriple, error) {
 	if reader, ok := st.(store.PrepareTurnRangeStore); ok {
 		rows, err := listPrepareTurnHistoryKGTriples(ctx, reader, segments)
-		if err == nil || !errors.Is(err, store.ErrNotEnabled) {
+		if !errors.Is(err, store.ErrNotEnabled) {
 			return rows, err
 		}
 	}
@@ -594,7 +598,7 @@ func directEvidenceRetentionTier(archiveState, captureVerification string, repai
 		}
 	}
 	for _, marker := range []string{"force_retain", "high_impact", "user_confirmation_candidate", "manual_review_required"} {
-		if val, ok := lineage[marker].(bool); ok && val {
+		if marked, _ := lineage[marker].(bool); marked {
 			return "critical"
 		}
 	}
@@ -674,7 +678,7 @@ func directEvidenceConflictFieldClass(lineage map[string]any) string {
 
 func directEvidenceConflictHighImpact(lineage map[string]any, fieldClass string) bool {
 	for _, key := range []string{"high_impact", "manual_review_required", "user_confirmation_candidate"} {
-		if value, ok := lineage[key].(bool); ok && value {
+		if marked, _ := lineage[key].(bool); marked {
 			return true
 		}
 	}
@@ -1004,10 +1008,7 @@ func pythonishJSONPreview(raw string) string {
 func truncatePlainForPreview(value string, limit int) string {
 	value = strings.TrimSpace(value)
 	runes := []rune(value)
-	if len(runes) <= limit {
-		return value
-	}
-	return string(runes[:limit])
+	return string(runes[:min(len(runes), limit)])
 }
 
 func truncateForPreview(value string, limit int) string {

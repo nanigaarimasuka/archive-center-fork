@@ -13,11 +13,10 @@ import (
 func newEmbeddingStatusError(resp *http.Response, raw []byte, apiKey string) *embeddingStatusError {
 	message := "embedding upstream returned " + resp.Status
 	var data map[string]any
-	if json.Unmarshal(raw, &data) == nil && len(data) > 0 {
-		text := proxyErrorDetail(resp.StatusCode, data, "")
-		if detail := []rune(strings.TrimSpace(scrubProxySecret(text, normalizeConfigSecret(apiKey)))); len(detail) > 0 && string(detail) != http.StatusText(resp.StatusCode) {
-			message += ": " + string(detail[:min(len(detail), 300)])
-		}
+	_ = json.Unmarshal(raw, &data) // An answer that is no JSON object has no message.
+	text := scrubProxySecret(proxyErrorDetail(resp.StatusCode, data, ""), normalizeConfigSecret(apiKey))
+	if text != http.StatusText(resp.StatusCode) {
+		message += ": " + truncateRunes(text, 300)
 	}
 	return &embeddingStatusError{code: resp.StatusCode, message: message}
 }

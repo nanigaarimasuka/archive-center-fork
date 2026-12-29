@@ -797,3 +797,15 @@ func TestTurnIsFoundFromTheChat(t *testing.T) {
 		t.Errorf("no user text: %d", got)
 	}
 }
+
+func TestOnlyOfferedActionsAreFound(t *testing.T) {
+	failure := &turnWorkflowHUDError{RecoveryActions: []turnWorkflowHUDRecoveryAction{{ID: "a", Status: "available"}, {ID: "b", Status: "running"}}}
+	for id, want := range map[string]string{" b ": "running", "a": "available", "": "", "c": ""} {
+		if action, found := turnWorkflowHUDRecoveryActionByID(failure, id); action.Status != want || found != (want != "") {
+			t.Errorf("%q: %+v %v", id, action, found)
+		}
+	}
+	if _, found := turnWorkflowHUDRecoveryActionByID(nil, "a"); found {
+		t.Error("an action without a failure")
+	}
+}

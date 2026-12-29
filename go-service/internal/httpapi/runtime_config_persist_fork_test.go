@@ -68,3 +68,14 @@ func TestRuntimeConfigThatCannotBeKept(t *testing.T) {
 		}
 	})
 }
+
+func TestFolderThatCannotBeMade(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "file")
+	mustWrite(t, file, "kept")
+	if err := writeDataFileAtomic(filepath.Join(file, "folder", "config.json"), []byte("x")); err == nil {
+		t.Error("written below a file")
+	}
+	if left, err := os.ReadFile(file); string(left) != "kept" {
+		t.Errorf("%q %v", left, err)
+	}
+}
