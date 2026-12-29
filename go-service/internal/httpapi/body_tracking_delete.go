@@ -44,7 +44,7 @@ func (s *Server) planBodyTrackingDelete(ctx context.Context, sid string, request
 			plan.Before = &copy
 		}
 	}
-	recorded, err := s.adminStateRepairTail(ctx, sid)
+	recorded, err := s.latestChatTurn(ctx, sid)
 	if err != nil {
 		return plan, err
 	}

@@ -211,22 +211,6 @@ func (s *adminRepairProjectionStore) SaveStoryline(ctx context.Context, next *st
 	return writer.SaveStoryline(ctx, next)
 }
 
-func (s *Server) adminStateRepairTail(ctx context.Context, sid string) (int, error) {
-	if reader, ok := s.Store.(interface {
-		LatestSessionTurnIndex(context.Context, string) (int, error)
-	}); ok {
-		return reader.LatestSessionTurnIndex(ctx, sid)
-	}
-	logs, err := s.Store.ListChatLogs(ctx, sid, 0, 0)
-	tail := 0
-	for _, row := range logs {
-		if row.TurnIndex > tail {
-			tail = row.TurnIndex
-		}
-	}
-	return tail, err
-}
-
 func (s *Server) adminStateRepairStoredSource(ctx context.Context, sid string, ref adminStateRepairSource) (map[string]any, int, string, error) {
 	source := map[string]any{"kind": ref.Kind, "id": ref.ID, "source_session_id": sid}
 	turn, text, revision := 0, "", ""

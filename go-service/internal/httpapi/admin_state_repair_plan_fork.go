@@ -241,8 +241,8 @@ func (run *adminStateRepairPlanning) replacedPending(pending store.PendingThread
 // recordedTurn is the turn at which the repair is noted: the chat's last one.
 func (run *adminStateRepairPlanning) recordedTurn(ctx context.Context) int {
 	turn := run.sourceTurn
-	if tail, err := run.server.adminStateRepairTail(ctx, run.sid); err == nil {
-		turn = max(turn, tail)
+	if latest, err := run.server.latestChatTurn(ctx, run.sid); err == nil {
+		turn = max(turn, latest)
 	}
 	if run.plan.Before != nil {
 		turn = max(turn, store.StatusCurrentObservationTurn(*run.plan.Before))

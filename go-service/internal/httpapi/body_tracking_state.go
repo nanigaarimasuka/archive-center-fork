@@ -750,7 +750,7 @@ func (s *Server) planBodyTrackingState(ctx context.Context, sid string, request 
 			plan.Before = &copy
 		}
 	}
-	recordedTurn, err := s.adminStateRepairTail(ctx, sid)
+	recordedTurn, err := s.latestChatTurn(ctx, sid)
 	if err != nil {
 		return plan, err
 	}
