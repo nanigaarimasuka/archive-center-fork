@@ -990,9 +990,6 @@ SOURCE:
 func askReferenceLLM(ctx context.Context, cfg completeTurnLLMConfig, systemPrompt, userPrompt string) (map[string]any, error) {
 	maxTokens := cfg.MaxTokens
 	maxCompletion := cfg.MaxCompletionTokens
-	if maxCompletion <= 0 {
-		maxCompletion = maxTokens
-	}
 	temp := cfg.Temperature
 	req := dto.ProxyPluginMainRequest{APIKey: &cfg.APIKey, Endpoint: &cfg.Endpoint, Model: &cfg.Model, Provider: &cfg.Provider, Messages: []any{map[string]any{"role": "system", "content": systemPrompt}, map[string]any{"role": "user", "content": userPrompt}}, MaxTokens: &maxTokens, MaxCompletionTokens: &maxCompletion, Temperature: &temp, TimeoutMs: &cfg.TimeoutMs}
 	applyProxyOverridesFromLLMConfig(&req, cfg)

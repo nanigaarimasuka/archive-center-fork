@@ -225,7 +225,8 @@ func TestPanicWhileCopyingVectorsIsNoSuccess(t *testing.T) {
 	documents := []store.SessionMigrationVectorDocument{{ID: "a", ChatSessionID: "t", DocumentText: "x", SourceTable: "memories", SourceRowID: "1"}}
 	within(t, "the copy", func() {
 		caught := parallel.Catch(func() {
-			if s.writeSessionMigrationVectors(context.Background(), 1, cfg, documents, nil, nil, &sessionMigrationReindexResponse{}) {
+			reindex := &sessionMigrationReindex{Server: s, ctx: context.Background(), embedder: cfg, candidates: documents, resp: &sessionMigrationReindexResponse{MigrationID: 1}}
+			if reindex.writeSessionMigrationVectors() {
 				t.Error("it was reported as done")
 			}
 		})

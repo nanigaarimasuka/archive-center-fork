@@ -375,6 +375,10 @@ func TestLibraryDocumentIsSavedOnce(t *testing.T) {
 	if code, answer = call("POST", "works/w1/documents", `{"continuity_id": " c1 ", "content": "The text.\n"}`); code != 200 || answer["existing"] != true || len(st.documents) != 1 {
 		t.Errorf("%d %v", code, answer)
 	}
+	// 4 MiB are not too large.
+	if code, answer = call("POST", "works/w1/documents", `{"continuity_id": "c1", "content": "`+strings.Repeat("a", 4<<20)+`"}`); code != 201 {
+		t.Errorf("%d %v", code, answer)
+	}
 	st.documents[0].ContinuityID = "c2"
 	if code, answer = call("POST", "works/w1/documents", `{"continuity_id": "c1", "content": "The text."}`); code != 409 || answer["code"] != "reference_document_scope_conflict" {
 		t.Errorf("%d %v", code, answer)

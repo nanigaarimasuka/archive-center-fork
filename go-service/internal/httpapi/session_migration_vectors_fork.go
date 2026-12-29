@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"context"
-	"errors"
 	"slices"
 	"strings"
 
@@ -33,23 +32,16 @@ func listSessionVectorIDs(ctx context.Context, lister vector.DocumentLister, sid
 	return ids, nil
 }
 
-// writeSessionMigrationVectors writes the vectors of a copied session. known
-// holds the embeddings made before. It reports a failure in resp and returns
+// writeSessionMigrationVectors writes the vectors of the copied session, with
+// the embeddings made before. It notes a failure in the response and returns
 // false.
-func (s *Server) writeSessionMigrationVectors(
-	ctx context.Context,
-	migrationID int64,
-	cfg completeTurnEmbeddingConfig,
-	candidates []store.SessionMigrationVectorDocument,
-	known map[string][]float32,
-	status store.SessionMigrationVectorStore,
-	resp *sessionMigrationReindexResponse,
-) bool {
+func (reindex *sessionMigrationReindex) writeSessionMigrationVectors() bool {
+	s, cfg, resp := reindex.Server, reindex.embedder, reindex.resp
 	contextualized := usesVoyageContextualizedEmbedding(cfg)
 	sourceKeys := map[string]string{}
 	if lister, ok := s.Store.(store.SessionMigrationSourceKeyLister); ok && !contextualized {
 		// Without the keys every document is embedded again.
-		if keys, err := lister.ListSessionMigrationSourceKeys(ctx, migrationID); err == nil {
+		if keys, err := lister.ListSessionMigrationSourceKeys(reindex.ctx, resp.MigrationID); err == nil {
 			sourceKeys = keys
 		}
 	}
@@ -60,7 +52,7 @@ func (s *Server) writeSessionMigrationVectors(
 		err    error
 	}
 	// The next group is embedded while the vector store takes the last one.
-	ctx, stop := context.WithCancel(ctx)
+	ctx, stop := context.WithCancel(reindex.ctx)
 	groups := make(chan embeddedGroup)
 	var embedding parallel.Group
 	defer func() {
@@ -70,16 +62,12 @@ func (s *Server) writeSessionMigrationVectors(
 	}()
 	embedding.Go(func() {
 		defer close(groups)
-		for part := range slices.Chunk(candidates, sessionMigrationVectorGroup) {
-			group := embeddedGroup{docs: sessionMigrationVectorDocuments(part, known, contextualized)}
+		for part := range slices.Chunk(reindex.candidates, sessionMigrationVectorGroup) {
+			group := embeddedGroup{docs: sessionMigrationVectorDocuments(part, reindex.contextualized, contextualized)}
 			s.takeSourceSessionVectors(ctx, cfg, group.docs, sourceKeys)
 			group.called, group.reason, group.err = embedVectorDocuments(ctx, cfg, group.docs)
-			select {
-			case groups <- group:
-			case <-ctx.Done():
-				return
-			}
-			if group.reason != "" {
+			groups <- group // always taken, at the latest by the loop above
+			if group.reason != "" || ctx.Err() != nil {
 				return
 			}
 		}
@@ -87,19 +75,14 @@ func (s *Server) writeSessionMigrationVectors(
 	for group := range groups {
 		resp.EmbeddingCallAttempted = resp.EmbeddingCallAttempted || group.called
 		if group.reason != "" {
-			resp.Blocked = true
-			resp.BlockedReasons = append(resp.BlockedReasons, group.reason)
-			if group.err != nil {
-				resp.Errors = append(resp.Errors, group.err.Error())
-			}
-			resp.VerificationStatus = "embedding_failed"
-			return false
+			goOn, _ := resp.stop("embedding_failed", group.reason, group.err)
+			return goOn
 		}
 		resp.VectorWriteAttempted = true
 		if err := s.Vector.Upsert(ctx, group.docs[0].ChatSessionID, group.docs); err != nil {
 			resp.Errors = append(resp.Errors, err.Error())
 			resp.VerificationStatus = "upsert_failed"
-			_ = status.UpdateSessionMigrationVectorStatus(ctx, migrationID, "vector_reindex_failed", 0, mustCompactJSON(resp.Errors))
+			reindex.recordStatus("vector_reindex_failed")
 			return false
 		}
 		resp.Upserted += len(group.docs)
@@ -178,9 +161,6 @@ func embedVectorDocuments(ctx context.Context, cfg completeTurnEmbeddingConfig, 
 		return false, "", nil
 	}
 	embeddings, model, err := callDocumentEmbeddings(ctx, cfg, texts)
-	if err == nil && len(embeddings) != len(texts) {
-		err = errors.New("embedding_data_count_mismatch")
-	}
 	if err != nil {
 		return true, "embedding_failed", err
 	}

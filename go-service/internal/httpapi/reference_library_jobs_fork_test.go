@@ -327,3 +327,33 @@ func TestLibraryTimelineOrder(t *testing.T) {
 		t.Errorf("%v %v", result, err)
 	}
 }
+
+// Of records said twice the first one counts, unless the user wrote another.
+func TestLibraryRecordsSaidTwice(t *testing.T) {
+	for sources, want := range map[string]string{"ai ai": "first", "ai user_edit": "second", "user_edit ai": "first", "user_edit user_add": "first"} {
+		first, second, _ := strings.Cut(sources, " ")
+		nodes := dedupeReferenceTimeline([]store.ReferenceTimelineNode{{BranchKey: " Main", NodeKey: "A", ReviewSource: first, Label: "first"}, {BranchKey: "main", NodeKey: " a ", ReviewSource: second, Label: "second"}, {BranchKey: "other", NodeKey: "a"}})
+		if len(nodes) != 2 || nodes[0].Label != want {
+			t.Errorf("%s: %+v", sources, nodes)
+		}
+		claims := dedupeReferenceClaims([]store.ReferenceClaim{{ClaimType: "Fact", ClaimText: "x", ReviewSource: first, ClaimID: "first"}, {ClaimType: " fact ", ClaimText: " X ", ReviewSource: second, ClaimID: "second"}, {ClaimType: "fact", ClaimText: "x", SubjectEntityID: "e"}})
+		if len(claims) != 2 || claims[0].ClaimID != want {
+			t.Errorf("%s: %+v", sources, claims)
+		}
+	}
+}
+
+func TestLibraryAsksForTheLengthThatIsSet(t *testing.T) {
+	for _, tc := range []struct{ tokens, completion, want int64 }{{3000, 0, 3000}, {3000, 9000, 9000}, {3000, 2000, 3000}} {
+		cfg := discoveryCritic(t)
+		cfg.Endpoint = "https://critic.example/v1/responses" // takes one limit for thoughts and answer
+		cfg.MaxTokens, cfg.MaxCompletionTokens = tc.tokens, tc.completion
+		asked := answerWith(t, `200 {"status": "completed", "output_text": "{\"a\": 1}"}`)
+		if got, err := askReferenceLLM(context.Background(), cfg, "system", "user"); err != nil || got["a"] != 1.0 {
+			t.Errorf("%v %v", got, err)
+		}
+		if got := (*asked)[0].body["max_output_tokens"]; got != float64(tc.want) {
+			t.Errorf("%+v: %v", tc, (*asked)[0].body)
+		}
+	}
+}

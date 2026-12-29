@@ -85,11 +85,7 @@ func (cleanup *sessionMigrationCleanup) run(ctx context.Context) error {
 func (cleanup *sessionMigrationCleanup) block(reason string, errs ...error) {
 	cleanup.resp.Blocked, cleanup.resp.ReadyForCleanup = true, false
 	cleanup.resp.BlockedReasons = append(cleanup.resp.BlockedReasons, reason)
-	for _, err := range errs {
-		if err != nil {
-			cleanup.resp.Errors = append(cleanup.resp.Errors, err.Error())
-		}
-	}
+	cleanup.resp.Errors = appendErrorTexts(cleanup.resp.Errors, errs...)
 }
 
 // blockByError uses the reason the error names, or else the one given.

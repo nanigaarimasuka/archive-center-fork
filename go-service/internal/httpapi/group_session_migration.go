@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strconv"
@@ -132,12 +133,14 @@ func (s *Server) stitchBodyTrackingConfig(result *store.SessionStitchResult) err
 		return nil
 	}
 	var combined bodyTrackingConfig
+	found := false
 	characters := map[string]int{}
 	for _, segment := range result.Segments {
 		config, exists := settings.Sessions[segment.SessionID]
 		if !exists {
 			continue
 		}
+		found = true
 		combined.SimulationSeed = config.SimulationSeed
 		for _, character := range config.Characters {
 			character.OriginEntityID = extractionFirstNonEmpty(character.OriginEntityID, character.EntityID)
@@ -151,6 +154,9 @@ func (s *Server) stitchBodyTrackingConfig(result *store.SessionStitchResult) err
 				combined.Characters = append(combined.Characters, character)
 			}
 		}
+	}
+	if !found {
+		return nil
 	}
 	settings.Sessions[result.TargetSessionID] = combined
 	return writeBodyTrackingSettings(settings)
@@ -332,13 +338,29 @@ type sessionMigrationReindex struct {
 	contextualized  map[string][]float32
 }
 
+// appendErrorTexts adds the texts of the errors there are.
+func appendErrorTexts(texts []string, errs ...error) []string {
+	for _, err := range errs {
+		if err != nil {
+			texts = append(texts, err.Error())
+		}
+	}
+	return texts
+}
+
+// recordStatus notes at the migration how far its vectors came. The request may
+// be gone by then.
+func (reindex *sessionMigrationReindex) recordStatus(status string) {
+	resp := reindex.resp
+	err := reindex.vectors.UpdateSessionMigrationVectorStatus(context.WithoutCancel(reindex.ctx), resp.MigrationID, status, resp.Upserted, mustCompactJSON(resp.Errors))
+	resp.Errors = appendErrorTexts(resp.Errors, err)
+}
+
 // stop records why the reindex cannot go on; an empty status leaves the one there is.
 func (resp *sessionMigrationReindexResponse) stop(status, reason string, errs ...error) (bool, error) {
 	resp.Blocked = true
 	resp.BlockedReasons = append(resp.BlockedReasons, reason)
-	for _, err := range errs {
-		resp.Errors = append(resp.Errors, err.Error())
-	}
+	resp.Errors = appendErrorTexts(resp.Errors, errs...)
 	if status != "" {
 		resp.VerificationStatus = status
 	}
@@ -346,14 +368,6 @@ func (resp *sessionMigrationReindexResponse) stop(status, reason string, errs ..
 }
 
 func (reindex *sessionMigrationReindex) prepare() (bool, error) {
-	manifestDirect, manifestIndirect, manifestImplemented := store.SessionMigrationManifestSummary()
-	if manifestImplemented != manifestDirect+manifestIndirect {
-		reindex.resp.Blocked = true
-		reindex.resp.BlockedReasons = append(reindex.resp.BlockedReasons, "session_migration_manifest_executor_incomplete")
-		reindex.resp.Warnings = append(reindex.resp.Warnings, store.SessionMigrationManifestReleaseBlockers()...)
-		return false, nil
-	}
-
 	vectors, ok := reindex.Store.(store.SessionMigrationVectorStore)
 	if !ok {
 		return reindex.resp.stop("", "session_migration_vector_store_unavailable")
@@ -362,14 +376,8 @@ func (reindex *sessionMigrationReindex) prepare() (bool, error) {
 	if !ok {
 		return reindex.resp.stop("", "session_migration_vector_parity_store_unavailable")
 	}
-	if reindex.Vector == nil {
-		return reindex.resp.stop("", "vector_store_unavailable")
-	}
-	if strings.TrimSpace(reindex.Cfg.ChromaEndpoint) == "" {
-		return reindex.resp.stop("", "chroma_endpoint_not_configured")
-	}
-	if reindex.VectorOpenError != nil {
-		return reindex.resp.stop("", "chroma_open_error", reindex.VectorOpenError)
+	if reason, err := reindex.vectorsUnavailable(); reason != "" {
+		return reindex.resp.stop("", reason, err)
 	}
 	reindex.vectors, reindex.parity = vectors, parity
 	return true, nil
@@ -418,7 +426,6 @@ func (reindex *sessionMigrationReindex) checkCandidates() (bool, error) {
 		if strings.TrimSpace(candidate.DocumentText) == "" {
 			reindex.resp.Skipped++
 			reindex.resp.SkippedIDs = append(reindex.resp.SkippedIDs, candidate.ID)
-			continue
 		}
 	}
 	for _, expectedID := range parityContext.ExpectedIDs {
@@ -454,7 +461,7 @@ func (reindex *sessionMigrationReindex) projectMemories() (bool, error) {
 		}
 		memoryID, err := strconv.ParseInt(strings.TrimSpace(candidate.SourceRowID), 10, 64)
 		memory, found := memoryByID[memoryID]
-		if err != nil || memoryID <= 0 || !found || strings.TrimSpace(memory.ChatSessionID) != reindex.targetSessionID {
+		if err != nil || !found || strings.TrimSpace(memory.ChatSessionID) != reindex.targetSessionID {
 			return reindex.resp.stop("candidate_parity_failed", "vector_candidate_expected_id_mismatch")
 		}
 		projection := buildPublicMemoryProjection(parseJSONMap(memory.SummaryJSON), memory.Evidence)
@@ -491,41 +498,20 @@ func (reindex *sessionMigrationReindex) embedContextualized() (bool, error) {
 	if !usesVoyageContextualizedEmbedding(reindex.embedder) || len(reindex.candidates) == 0 {
 		return true, nil
 	}
-	turnItems := make([]contextualizedEmbeddingItem, 0, len(reindex.candidates))
-	standalone := make([]store.SessionMigrationVectorDocument, 0, len(reindex.candidates))
-	for _, candidate := range reindex.candidates {
-		if candidate.ContextTurnKnown {
-			turnItems = append(turnItems, contextualizedEmbeddingItem{
-				Key: candidate.ID, Text: candidate.DocumentText,
-				TurnIndex: candidate.ContextTurnIndex, ContextTurnKnown: true, NeedsEmbedding: true,
-			})
-		} else {
-			standalone = append(standalone, candidate)
+	items := make([]contextualizedEmbeddingItem, len(reindex.candidates))
+	for i, candidate := range reindex.candidates {
+		items[i] = contextualizedEmbeddingItem{
+			Key: candidate.ID, Text: candidate.DocumentText,
+			TurnIndex: candidate.ContextTurnIndex, ContextTurnKnown: candidate.ContextTurnKnown, NeedsEmbedding: true,
 		}
 	}
-	if len(turnItems) > 0 {
-		reindex.resp.EmbeddingCallAttempted = true
-		grouped, _, err := callContextualizedEmbeddingItems(reindex.ctx, reindex.embedder, nil, turnItems)
-		if err != nil {
-			return reindex.resp.stop("embedding_failed", "embedding_failed", err)
-		}
-		for _, item := range turnItems {
-			reindex.contextualized[item.Key] = parseFloat32JSONList(grouped[item.Key])
-			if len(reindex.contextualized[item.Key]) == 0 {
-				return reindex.resp.stop("embedding_failed", "embedding_result_invalid")
-			}
-		}
+	reindex.resp.EmbeddingCallAttempted = true
+	embedded, _, err := callContextualizedEmbeddingItems(reindex.ctx, reindex.embedder, nil, items)
+	if err != nil {
+		return reindex.resp.stop("embedding_failed", "embedding_failed", err)
 	}
-	for _, candidate := range standalone {
-		reindex.resp.EmbeddingCallAttempted = true
-		grouped, _, err := callDocumentEmbeddings(reindex.ctx, reindex.embedder, []string{candidate.DocumentText})
-		if err != nil {
-			return reindex.resp.stop("embedding_failed", "embedding_failed", err)
-		}
-		reindex.contextualized[candidate.ID] = parseFloat32JSONList(grouped[0])
-		if len(reindex.contextualized[candidate.ID]) == 0 {
-			return reindex.resp.stop("embedding_failed", "embedding_result_invalid")
-		}
+	for key, embedding := range embedded {
+		reindex.contextualized[key] = parseFloat32JSONList(embedding)
 	}
 	return true, nil
 }
@@ -538,10 +524,7 @@ func (reindex *sessionMigrationReindex) write() (bool, error) {
 	reindex.resp.TargetVectorCountBefore = before
 	// The documents are embedded and written in groups, so a failure keeps the
 	// groups before it. Running this step again writes the same documents.
-	if !reindex.writeSessionMigrationVectors(reindex.ctx, reindex.resp.MigrationID, reindex.embedder, reindex.candidates, reindex.contextualized, reindex.vectors, reindex.resp) {
-		return false, nil
-	}
-	return true, nil
+	return reindex.writeSessionMigrationVectors(), nil
 }
 
 // verify reads the written vectors back and compares their ids with the recorded ones.
@@ -550,7 +533,7 @@ func (reindex *sessionMigrationReindex) verify() (bool, error) {
 	if err != nil {
 		reindex.resp.Errors = append(reindex.resp.Errors, err.Error())
 		reindex.resp.VerificationStatus = "verification_count_failed"
-		_ = reindex.vectors.UpdateSessionMigrationVectorStatus(reindex.ctx, reindex.resp.MigrationID, "vector_reindex_unverified", reindex.resp.Upserted, mustCompactJSON(reindex.resp.Errors))
+		reindex.recordStatus("vector_reindex_unverified")
 		return false, nil
 	}
 	reindex.resp.TargetVectorCountAfter = after
@@ -665,13 +648,28 @@ func (s *Server) sessionMigrationWithExclusiveVectorFence(
 	return fencer.WithExclusiveMutationFence(ctx, fn)
 }
 
-func sessionMigrationAppendTypedBlocker(blockedReasons *[]string, err error) bool {
+// sessionMigrationBlockerCode is the code of a typed refusal of the store.
+func sessionMigrationBlockerCode(err error) string {
 	var blocker *store.SessionMigrationBlockerError
-	if !errors.As(err, &blocker) {
-		return false
+	if errors.As(err, &blocker) {
+		return blocker.Code
 	}
-	*blockedReasons = append(*blockedReasons, blocker.Code)
-	return true
+	return ""
+}
+
+// sessionMigrationRefusal is the reason why the store refuses a step, or empty
+// for an error that is no refusal.
+func sessionMigrationRefusal(err error) string {
+	if errors.Is(err, store.ErrNotFound) {
+		return "migration_not_found"
+	}
+	if code := sessionMigrationBlockerCode(err); code != "" {
+		return code
+	}
+	if strings.Contains(err.Error(), "blocked:") {
+		return err.Error()
+	}
+	return ""
 }
 
 func (s *Server) handleSessionMigrateLockSource(w http.ResponseWriter, r *http.Request) {
@@ -695,27 +693,26 @@ func (s *Server) handleSessionMigrateLockSource(w http.ResponseWriter, r *http.R
 		ReadyForLive:         false,
 		GeneratedAt:          time.Now().UTC().Format(time.RFC3339),
 	}
+	stop := func(reason string, errs ...error) {
+		resp.Blocked = true
+		resp.BlockedReasons = append(resp.BlockedReasons, reason)
+		resp.Errors = appendErrorTexts(resp.Errors, errs...)
+		writeJSON(w, http.StatusOK, resp)
+	}
 	lockStore, ok := s.Store.(store.SessionMigrationSourceLockStore)
 	if !ok {
-		resp.Blocked = true
-		resp.BlockedReasons = append(resp.BlockedReasons, "session_migration_source_lock_store_unavailable")
-		writeJSON(w, http.StatusOK, resp)
+		stop("session_migration_source_lock_store_unavailable")
 		return
 	}
 	fenceStore, ok := s.Store.(store.SessionMigrationSourceLockFenceStore)
 	if !ok {
-		resp.Blocked = true
-		resp.BlockedReasons = append(resp.BlockedReasons, "session_migration_source_lock_fence_store_unavailable")
-		writeJSON(w, http.StatusOK, resp)
+		stop("session_migration_source_lock_fence_store_unavailable")
 		return
 	}
-	provisional, err := fenceStore.PrepareSessionMigrationSourceLock(
-		r.Context(), req.MigrationID, req.Reason,
-	)
+	provisional, err := fenceStore.PrepareSessionMigrationSourceLock(r.Context(), req.MigrationID, req.Reason)
 	if err != nil {
-		if sessionMigrationAppendTypedBlocker(&resp.BlockedReasons, err) {
-			resp.Blocked = true
-			writeJSON(w, http.StatusOK, resp)
+		if code := sessionMigrationBlockerCode(err); code != "" {
+			stop(code)
 			return
 		}
 		writeInternalError(w, err.Error())
@@ -723,23 +720,22 @@ func (s *Server) handleSessionMigrateLockSource(w http.ResponseWriter, r *http.R
 	}
 	resp.WriteAttempted = true
 	pendingFence := provisional != nil && provisional.LockStatus == "lock_pending_verification"
-	releasePendingFence := func(reason string) {
+	// The source must not stay locked by a migration that did not go on, also
+	// when the request is gone.
+	releasePendingFence := func(reason error) error {
 		if !pendingFence {
-			return
+			return nil
 		}
-		if releaseErr := fenceStore.ReleaseSessionMigrationSourceLockFence(
-			r.Context(), req.MigrationID, reason,
-		); releaseErr != nil {
+		err := fenceStore.ReleaseSessionMigrationSourceLockFence(context.WithoutCancel(r.Context()), req.MigrationID, reason.Error())
+		if err != nil {
 			resp.BlockedReasons = append(resp.BlockedReasons, "source_lock_fence_release_failed")
 		}
+		return err
 	}
 	if pendingFence && strings.TrimSpace(provisional.SourceSessionID) != "" {
 		if drainErr := s.cancelCompleteTurnSourceWorkers(provisional.SourceSessionID, 1); drainErr != nil {
-			releasePendingFence(drainErr.Error())
-			resp.Blocked = true
-			resp.BlockedReasons = append(resp.BlockedReasons, "source_worker_drain_failed")
-			resp.Errors = append(resp.Errors, drainErr.Error())
-			writeJSON(w, http.StatusOK, resp)
+			releaseErr := releasePendingFence(drainErr)
+			stop("source_worker_drain_failed", drainErr, releaseErr)
 			return
 		}
 	}
@@ -761,25 +757,12 @@ func (s *Server) handleSessionMigrateLockSource(w http.ResponseWriter, r *http.R
 		return lockErr
 	})
 	if err != nil {
-		releasePendingFence(err.Error())
-		if errors.Is(err, store.ErrNotFound) {
-			resp.Blocked = true
-			resp.BlockedReasons = append(resp.BlockedReasons, "migration_not_found")
-			writeJSON(w, http.StatusOK, resp)
+		releaseErr := releasePendingFence(err)
+		if reason := sessionMigrationRefusal(err); reason != "" {
+			stop(reason, releaseErr)
 			return
 		}
-		if sessionMigrationAppendTypedBlocker(&resp.BlockedReasons, err) {
-			resp.Blocked = true
-			writeJSON(w, http.StatusOK, resp)
-			return
-		}
-		if strings.Contains(err.Error(), "blocked:") {
-			resp.Blocked = true
-			resp.BlockedReasons = append(resp.BlockedReasons, err.Error())
-			writeJSON(w, http.StatusOK, resp)
-			return
-		}
-		writeInternalError(w, err.Error())
+		writeInternalError(w, errors.Join(err, releaseErr).Error())
 		return
 	}
 	resp.MigrationID = result.MigrationID
@@ -838,57 +821,55 @@ func (s *Server) handleSessionMigrateRollback(w http.ResponseWriter, r *http.Req
 		LLMCallAttempted:     false,
 		GeneratedAt:          time.Now().UTC().Format(time.RFC3339),
 	}
+	stop := func(reason string, errs ...error) {
+		resp.Blocked = true
+		resp.BlockedReasons = append(resp.BlockedReasons, reason)
+		resp.Errors = appendErrorTexts(resp.Errors, errs...)
+		writeJSON(w, http.StatusOK, resp)
+	}
+	refused := func(err error) {
+		if reason := sessionMigrationRefusal(err); reason != "" {
+			stop(reason)
+			return
+		}
+		writeInternalError(w, err.Error())
+	}
 	recoveryStore, ok := s.Store.(store.SessionMigrationRecoveryStore)
 	if !ok {
-		resp.Blocked = true
-		resp.BlockedReasons = append(resp.BlockedReasons, "session_migration_recovery_store_unavailable")
-		writeJSON(w, http.StatusOK, resp)
+		stop("session_migration_recovery_store_unavailable")
 		return
 	}
 	migrationVectorStore, ok := s.Store.(store.SessionMigrationVectorStore)
 	if !ok {
-		resp.Blocked = true
-		resp.BlockedReasons = append(resp.BlockedReasons, "session_migration_vector_store_unavailable")
-		writeJSON(w, http.StatusOK, resp)
+		stop("session_migration_vector_store_unavailable")
+		return
+	}
+	// The store refuses this too, but only after the vectors of what is by then
+	// the only copy would be gone.
+	preview, err := recoveryStore.PreviewSessionMigrationSourceCleanup(r.Context(), req.MigrationID)
+	if err != nil {
+		refused(err)
+		return
+	}
+	if preview.Status == "source_cleaned" || preview.Status == "cleanup_completed" {
+		resp.MigrationStatus = preview.Status
+		resp.SourceSessionID, resp.TargetSessionID = preview.SourceSessionID, preview.TargetSessionID
+		stop("migration_source_already_cleaned")
 		return
 	}
 	vectorDocs, err := migrationVectorStore.ListSessionMigrationVectorDocuments(r.Context(), req.MigrationID)
 	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			resp.Blocked = true
-			resp.BlockedReasons = append(resp.BlockedReasons, "migration_not_found")
-			writeJSON(w, http.StatusOK, resp)
-			return
-		}
-		writeInternalError(w, err.Error())
+		refused(err)
 		return
 	}
-	vectorIDs := sessionMigrationUniqueVectorIDs(vectorDocs)
-	if len(vectorIDs) > 0 {
-		if s.Vector == nil {
-			resp.Blocked = true
-			resp.BlockedReasons = append(resp.BlockedReasons, "vector_store_unavailable")
-			writeJSON(w, http.StatusOK, resp)
-			return
-		}
-		if strings.TrimSpace(s.Cfg.ChromaEndpoint) == "" {
-			resp.Blocked = true
-			resp.BlockedReasons = append(resp.BlockedReasons, "chroma_endpoint_not_configured")
-			writeJSON(w, http.StatusOK, resp)
-			return
-		}
-		if s.VectorOpenError != nil {
-			resp.Blocked = true
-			resp.BlockedReasons = append(resp.BlockedReasons, "chroma_open_error")
-			resp.Errors = append(resp.Errors, s.VectorOpenError.Error())
-			writeJSON(w, http.StatusOK, resp)
+	if vectorIDs := sessionMigrationUniqueVectorIDs(vectorDocs); len(vectorIDs) > 0 {
+		if reason, err := s.vectorsUnavailable(); reason != "" {
+			stop(reason, err)
 			return
 		}
 		documentDeleter, ok := s.Vector.(vector.DocumentDeleter)
 		if !ok {
-			resp.Blocked = true
-			resp.BlockedReasons = append(resp.BlockedReasons, "vector_document_delete_unavailable")
-			writeJSON(w, http.StatusOK, resp)
+			stop("vector_document_delete_unavailable")
 			return
 		}
 		resp.VectorWriteAttempted = true
@@ -902,19 +883,7 @@ func (s *Server) handleSessionMigrateRollback(w http.ResponseWriter, r *http.Req
 
 	result, err := recoveryStore.RollbackSessionMigration(r.Context(), req.MigrationID, strings.TrimSpace(req.Reason))
 	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			resp.Blocked = true
-			resp.BlockedReasons = append(resp.BlockedReasons, "migration_not_found")
-			writeJSON(w, http.StatusOK, resp)
-			return
-		}
-		if strings.Contains(err.Error(), "blocked:") {
-			resp.Blocked = true
-			resp.BlockedReasons = append(resp.BlockedReasons, err.Error())
-			writeJSON(w, http.StatusOK, resp)
-			return
-		}
-		writeInternalError(w, err.Error())
+		refused(err)
 		return
 	}
 	resp.WriteAttempted = true
@@ -989,9 +958,6 @@ func (s *Server) sessionMigrationSourceLock(ctx context.Context, sessionID strin
 }
 
 func sessionMigrationLockPayload(lock *store.SessionMigrationLock) map[string]any {
-	if lock == nil {
-		return nil
-	}
 	return map[string]any{
 		"migration_id":      lock.MigrationID,
 		"source_session_id": lock.SourceSessionID,
@@ -1003,72 +969,76 @@ func sessionMigrationLockPayload(lock *store.SessionMigrationLock) map[string]an
 	}
 }
 
-func (s *Server) sessionMigrationPreviewCounts(ctx context.Context, sessionID string) (sessionMigrationPreviewCounts, []string, error) {
+// rowsIn counts the rows that were read. Rows of a kind that this store does
+// not keep are none.
+func rowsIn[T any](items []T, err error) (int, error) {
+	if errors.Is(err, store.ErrNotEnabled) {
+		return 0, nil
+	}
+	return len(items), err
+}
+
+func (s *Server) sessionMigrationPreviewCounts(ctx context.Context, sessionID string) (sessionMigrationPreviewCounts, error) {
 	counts := sessionMigrationPreviewCounts{}
-	warnings := []string{}
 	if strings.TrimSpace(sessionID) == "" || s.Store == nil {
-		return counts, warnings, nil
+		return counts, nil
 	}
-
-	chatLogs, err := s.Store.ListChatLogs(store.WithRowOutline(ctx), sessionID, 0, 0)
-	if err != nil {
-		return counts, warnings, sessionMigrationReadError("chat_logs", err)
-	}
-	counts.ChatLogs = len(chatLogs)
-
-	if inputStore, ok := s.Store.(store.EffectiveInputListStore); ok {
-		inputs, err := inputStore.ListEffectiveInputs(store.WithRowOutline(ctx), sessionID, 0, 0)
-		if err != nil {
-			return counts, warnings, sessionMigrationReadError("effective_input_logs", err)
-		}
-		counts.EffectiveInputs = len(inputs)
-	}
-
-	memories, err := s.Store.ListMemories(store.WithRowOutline(ctx), sessionID, 0, 0)
-	if err != nil {
-		return counts, warnings, sessionMigrationReadError("memories", err)
-	}
-	counts.Memories = len(memories)
-
-	evidence, err := s.Store.ListEvidence(store.WithRowOutline(ctx), sessionID)
-	if err != nil {
-		return counts, warnings, sessionMigrationReadError("direct_evidence", err)
-	}
-	counts.DirectEvidence = len(evidence)
-
-	triples, err := s.Store.ListKGTriples(store.WithRowOutline(ctx), sessionID)
-	if err != nil {
-		return counts, warnings, sessionMigrationReadError("kg_triples", err)
-	}
-	counts.KGTriples = len(triples)
-
-	episodes, err := s.Store.ListEpisodeSummaries(store.WithRowOutline(ctx), sessionID, 100000, 0, 0)
-	if err != nil {
-		return counts, warnings, sessionMigrationReadError("episodes", err)
-	}
-	counts.Episodes = len(episodes)
-
-	if subjectStore, ok := s.Store.(store.ProtagonistEntityMemoryStore); ok {
-		subjective, err := subjectStore.ListProtagonistEntityMemories(ctx, store.ProtagonistEntityMemoryFilter{
-			SourceChatSessionID: sessionID,
-		})
-		if err != nil {
-			return counts, warnings, sessionMigrationReadError("subjective_entity_memories", err)
-		}
-		counts.SubjectiveEntityMemories = len(subjective)
-	}
-	if referenceStore, ok := s.Store.(store.ReferenceLibraryStore); ok {
-		bindings, err := referenceStore.ListSessionReferenceBindings(ctx, sessionID, false)
-		if err != nil {
-			return counts, warnings, sessionMigrationReadError("session_reference_bindings", err)
-		}
-		counts.ReferenceBindings = len(bindings)
-		for _, binding := range bindings {
-			if _, err := referenceStore.GetSessionReferenceRuntime(ctx, binding.BindingID); err == nil {
-				counts.ReferenceRuntimes++
-			} else if !errors.Is(err, store.ErrNotFound) {
-				return counts, warnings, sessionMigrationReadError("session_reference_runtime", err)
+	outline := store.WithRowOutline(ctx)
+	var chatLogs []store.ChatLog
+	var bindings []store.SessionReferenceBinding
+	references, _ := s.Store.(store.ReferenceLibraryStore)
+	for _, kind := range []struct {
+		table string
+		count *int
+		read  func() (int, error)
+	}{
+		{"chat_logs", &counts.ChatLogs, func() (_ int, err error) {
+			chatLogs, err = s.Store.ListChatLogs(outline, sessionID, 0, 0)
+			return rowsIn(chatLogs, err)
+		}},
+		{"effective_input_logs", &counts.EffectiveInputs, func() (int, error) {
+			inputs, ok := s.Store.(store.EffectiveInputListStore)
+			if !ok {
+				return 0, nil
 			}
+			return rowsIn(inputs.ListEffectiveInputs(outline, sessionID, 0, 0))
+		}},
+		{"memories", &counts.Memories, func() (int, error) { return rowsIn(s.Store.ListMemories(outline, sessionID, 0, 0)) }},
+		{"direct_evidence", &counts.DirectEvidence, func() (int, error) { return rowsIn(s.Store.ListEvidence(outline, sessionID)) }},
+		{"kg_triples", &counts.KGTriples, func() (int, error) { return rowsIn(s.Store.ListKGTriples(outline, sessionID)) }},
+		{"episodes", &counts.Episodes, func() (int, error) {
+			return rowsIn(s.Store.ListEpisodeSummaries(outline, sessionID, 100000, 0, 0))
+		}},
+		{"subjective_entity_memories", &counts.SubjectiveEntityMemories, func() (int, error) {
+			subjective, ok := s.Store.(store.ProtagonistEntityMemoryStore)
+			if !ok {
+				return 0, nil
+			}
+			return rowsIn(subjective.ListProtagonistEntityMemories(ctx, store.ProtagonistEntityMemoryFilter{SourceChatSessionID: sessionID}))
+		}},
+		{"session_reference_bindings", &counts.ReferenceBindings, func() (_ int, err error) {
+			if references == nil {
+				return 0, nil
+			}
+			bindings, err = references.ListSessionReferenceBindings(ctx, sessionID, false)
+			return rowsIn(bindings, err)
+		}},
+		{"session_reference_runtime", &counts.ReferenceRuntimes, func() (int, error) {
+			found := 0
+			for _, binding := range bindings {
+				switch _, err := references.GetSessionReferenceRuntime(ctx, binding.BindingID); {
+				case err == nil:
+					found++
+				case !errors.Is(err, store.ErrNotFound) && !errors.Is(err, store.ErrNotEnabled):
+					return 0, err
+				}
+			}
+			return found, nil
+		}},
+	} {
+		var err error
+		if *kind.count, err = kind.read(); err != nil {
+			return counts, fmt.Errorf("%s read failed: %w", kind.table, err)
 		}
 	}
 
@@ -1078,7 +1048,7 @@ func (s *Server) sessionMigrationPreviewCounts(ctx context.Context, sessionID st
 		row := chatLogs[0]
 		counts.ReplaceableStarterOnly = row.TurnIndex == 0 && strings.EqualFold(strings.TrimSpace(row.Role), "assistant")
 	}
-	return counts, warnings, nil
+	return counts, nil
 }
 
 func (s *Server) sessionMigrationValidate(ctx context.Context, sourceID, targetID, mode string) ([]string, []string, sessionMigrationPreviewCounts, sessionMigrationPreviewCounts, sessionMigrationChromaPreview, store.SessionMigrationOccupancy, error) {
@@ -1098,16 +1068,14 @@ func (s *Server) sessionMigrationValidate(ctx context.Context, sourceID, targetI
 		warnings = append(warnings, "supported_modes: "+sessionMigrationSupportedModesText())
 	}
 
-	sourceCounts, sourceWarnings, sourceErr := s.sessionMigrationPreviewCounts(ctx, sourceID)
+	sourceCounts, sourceErr := s.sessionMigrationPreviewCounts(ctx, sourceID)
 	if sourceErr != nil {
 		return nil, nil, sessionMigrationPreviewCounts{}, sessionMigrationPreviewCounts{}, sessionMigrationChromaPreview{}, store.SessionMigrationOccupancy{}, sourceErr
 	}
-	warnings = append(warnings, sourceWarnings...)
-	targetCounts, targetWarnings, targetErr := s.sessionMigrationPreviewCounts(ctx, targetID)
+	targetCounts, targetErr := s.sessionMigrationPreviewCounts(ctx, targetID)
 	if targetErr != nil {
 		return nil, nil, sessionMigrationPreviewCounts{}, sessionMigrationPreviewCounts{}, sessionMigrationChromaPreview{}, store.SessionMigrationOccupancy{}, targetErr
 	}
-	warnings = append(warnings, targetWarnings...)
 
 	chroma := s.sessionMigrationPreviewChroma(ctx, sourceID, targetID)
 	warnings = append(warnings, chroma.Errors...)
@@ -1210,13 +1178,6 @@ func sessionMigrationUniqueVectorIDs(docs []store.SessionMigrationVectorDocument
 		}
 	}
 	return out
-}
-
-func sessionMigrationReadError(table string, err error) error {
-	if errors.Is(err, store.ErrNotEnabled) {
-		return nil
-	}
-	return errors.New(table + " read failed: " + err.Error())
 }
 
 func (s *Server) sessionMigrationPreviewChroma(ctx context.Context, sourceID, targetID string) sessionMigrationChromaPreview {

@@ -81,15 +81,10 @@ func (s *Server) completeSessionMigration(ctx context.Context, req store.Session
 		response.TargetCounts = targetCounts
 		response.TargetTableCounts, response.BlockedArtifacts = occupancy.DirectTableCounts, occupancy.BlockingTables
 	}
-	switch {
-	case len(blockedReasons) > 0:
+	// Without a store that can copy there is always a reason here.
+	if len(blockedReasons) > 0 {
 		describeTarget()
 		return blocked(blockedReasons...)
-	case !response.ManifestExecutorComplete || len(response.ReleaseBlockers) > 0:
-		return blocked("session_migration_manifest_executor_incomplete")
-	case !hasStore:
-		response.Warnings = append(response.Warnings, "complete migration requires MariaDB authority store")
-		return blocked("session_migration_store_unavailable")
 	}
 
 	result, err := s.runSessionMigration(ctx, migrationStore, req, resume)

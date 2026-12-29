@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"context"
+	"errors"
 	"strings"
 
 	"github.com/risulongmemory/archive-center-go/internal/store"
@@ -32,8 +33,10 @@ func readSessionMigrationRows(ctx context.Context, st store.Store, sid string) (
 	if rows.triples, err = st.ListKGTriples(ctx, sid); err != nil {
 		return rows, err
 	}
-	rows.canonical, _ = st.ListCanonicalStateLayers(ctx, sid, "")
-	return rows, nil
+	if rows.canonical, err = st.ListCanonicalStateLayers(ctx, sid, ""); errors.Is(err, store.ErrNotEnabled) {
+		err = nil
+	}
+	return rows, err
 }
 
 func (rows sessionMigrationRows) counts() map[string]int {
