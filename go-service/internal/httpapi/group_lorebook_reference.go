@@ -45,11 +45,14 @@ type lorebookReferenceEntryRequest struct {
 	UseRegex          *bool           `json:"useRegex"`
 	BookVersion       json.RawMessage `json:"bookVersion"`
 	Folder            string          `json:"folder"`
+	// Where in the host the entry is from: character, chat or module:<id>.
+	Origin string `json:"origin"`
 }
 
 func (s *Server) registerLorebookReferenceRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /sessions/{chat_session_id}/lorebook-reference/snapshots", s.handleLorebookReferenceSnapshot)
 	mux.HandleFunc("GET /sessions/{chat_session_id}/lorebook-reference/current", s.handleLorebookReferenceCurrent)
+	s.registerLorebookPastRoutes(mux)
 }
 
 func (s *Server) lorebookReferenceStore(w http.ResponseWriter) (store.LorebookReferenceStore, bool) {
@@ -224,7 +227,7 @@ func (s *Server) handleLorebookReferenceSnapshot(w http.ResponseWriter, r *http.
 			return
 		}
 		entries = append(entries, store.LorebookReferenceEntryObservation{
-			HostEntryID: entry.ID, EntryOrdinal: ordinal, SourceKind: "current_host_aggregate",
+			HostEntryID: entry.ID, EntryOrdinal: ordinal, SourceKind: "current_host_aggregate", SourceIdentity: lorebookEntryOrigin(entry.Origin),
 			Key: entry.Key, SecondKey: entry.SecondKey, Comment: entry.Comment, Content: entry.Content,
 			Mode: entry.Mode, AlwaysActive: entry.AlwaysActive, Selective: entry.Selective,
 			UseRegex: entry.UseRegex, InsertOrder: entry.InsertOrder, ActivationPct: entry.ActivationPercent,

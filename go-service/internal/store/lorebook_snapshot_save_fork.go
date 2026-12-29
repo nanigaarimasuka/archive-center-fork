@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"slices"
 	"strings"
 	"time"
 )
@@ -17,12 +18,14 @@ type lorebookSnapshotSave struct {
 	observedAt time.Time
 	lifecycle  string // the state its entries are stored in
 	current    bool   // whether its entries become the current ones
+	signature  string // of its entries
 	result     *LorebookReferenceSnapshotResult
 }
 
 // ApplyLorebookReferenceSnapshot records an observation. A complete one from
 // a chat with consent replaces the current entries, unless a later one is
-// already stored; a revoked consent takes them away.
+// already stored; a revoked consent takes them away. What was replaced stays
+// as an earlier lorebook of the session, each different one once.
 func (m *mariadbStore) ApplyLorebookReferenceSnapshot(ctx context.Context, item *LorebookReferenceSnapshot) (*LorebookReferenceSnapshotResult, error) {
 	if err := ValidateLorebookReferenceSnapshot(item); err != nil {
 		return nil, err
@@ -30,7 +33,12 @@ func (m *mariadbStore) ApplyLorebookReferenceSnapshot(ctx context.Context, item 
 	if err := m.ensureDB(); err != nil {
 		return nil, err
 	}
-	provenanceJSON, err := lorebookJSONOrEmpty(item.ProvenanceJSON)
+	entries, err := storedLorebookEntries(item.Entries)
+	if err != nil {
+		return nil, err
+	}
+	signature, origins := lorebookSignature(entries), lorebookOrigins(entries)
+	provenanceJSON, err := lorebookProvenance(item.ProvenanceJSON, signature, origins)
 	if err != nil {
 		return nil, err
 	}
@@ -43,33 +51,48 @@ func (m *mariadbStore) ApplyLorebookReferenceSnapshot(ctx context.Context, item 
 		return nil, err
 	}
 	defer tx.Rollback()
-	save := &lorebookSnapshotSave{ctx: ctx, tx: tx, item: item, observedAt: observedAt, lifecycle: LorebookLifecyclePartial}
+	save := &lorebookSnapshotSave{ctx: ctx, tx: tx, item: item, observedAt: observedAt, lifecycle: LorebookLifecyclePartial, signature: signature}
 	outOfOrder, err := save.findScope()
 	if err != nil {
 		return nil, err
 	}
-	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO lorebook_reference_snapshots
-			(snapshot_id, scope_id, contract_version, consent_state, observation_state,
-			 complete_snapshot, entry_count, provenance_json, observed_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, strings.TrimSpace(item.SnapshotID), save.scopeID, item.ContractVersion, item.ConsentState,
-		item.ObservationState, item.CompleteSnapshot, len(item.Entries), provenanceJSON, observedAt); err != nil {
-		return nil, err
-	}
 	save.result = &LorebookReferenceSnapshotResult{
 		ScopeID: save.scopeID, SnapshotID: strings.TrimSpace(item.SnapshotID),
-		ObservationState: item.ObservationState, ObservedEntryCount: len(item.Entries),
+		ObservationState: item.ObservationState, ObservedEntryCount: len(entries),
 		LifecycleAction: "observation_recorded",
 	}
-	if err := save.retirePrevious(outOfOrder); err != nil {
+	stored, err := listLorebookSnapshots(ctx, tx, strings.TrimSpace(item.Scope.ChatSessionID))
+	if err != nil {
 		return nil, err
 	}
-	if err := save.insertEntries(); err != nil {
-		return nil, err
+	if same := save.sameAsCurrent(stored, origins, outOfOrder); same != nil {
+		if err := save.confirmCurrent(same); err != nil {
+			return nil, err
+		}
+	} else {
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO lorebook_reference_snapshots
+				(snapshot_id, scope_id, contract_version, consent_state, observation_state,
+				 complete_snapshot, entry_count, provenance_json, observed_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`, save.result.SnapshotID, save.scopeID, item.ContractVersion, item.ConsentState,
+			item.ObservationState, item.CompleteSnapshot, len(entries), provenanceJSON, observedAt); err != nil {
+			return nil, err
+		}
+		if err := save.retirePrevious(outOfOrder); err != nil {
+			return nil, err
+		}
+		if save.current || outOfOrder && !slices.ContainsFunc(stored, save.sameContent) {
+			if err := save.insertEntries(entries); err != nil {
+				return nil, err
+			}
+		}
+		if err := save.dropRepeated(stored); err != nil {
+			return nil, err
+		}
 	}
 	if save.current {
-		save.result.CurrentEntryCount = len(item.Entries)
+		save.result.CurrentEntryCount = len(entries)
 	} else if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM lorebook_reference_entries WHERE scope_id = ? AND is_current = TRUE`, save.scopeID).Scan(&save.result.CurrentEntryCount); err != nil {
 		return nil, err
 	}
@@ -165,7 +188,7 @@ func (s *lorebookSnapshotSave) retirePrevious(outOfOrder bool) error {
 const lorebookInsertBytes = 1 << 20
 
 // insertEntries stores the entries, many with one statement.
-func (s *lorebookSnapshotSave) insertEntries() error {
+func (s *lorebookSnapshotSave) insertEntries(entries []LorebookReferenceEntryObservation) error {
 	batch := sessionMigrationRowBatch{insert: `
 		INSERT INTO lorebook_reference_entries
 			(scope_id, snapshot_id, host_entry_id, entry_ordinal, source_kind, source_identity,
@@ -174,26 +197,17 @@ func (s *lorebookSnapshotSave) insertEntries() error {
 			 folder, extensions_json, content_hash, lifecycle_state, is_current, first_seen_at, last_seen_at)
 		VALUES`, row: placeholders(25)}
 	size := 0
-	for ordinal, entry := range s.item.Entries {
-		entry.EntryOrdinal = ordinal
-		if strings.TrimSpace(entry.SourceKind) == "" {
-			entry.SourceKind = "current_host_aggregate"
-		}
-		extensionsJSON, err := lorebookJSONOrEmpty(entry.ExtensionsJSON)
-		if err != nil {
-			return err
-		}
-		search := normalizeLorebookSearchText(entry)
-		if err := batch.add(s.ctx, s.tx, s.scopeID, s.item.SnapshotID, referenceNullable(entry.HostEntryID), ordinal,
+	for _, entry := range entries {
+		if err := batch.add(s.ctx, s.tx, s.scopeID, s.item.SnapshotID, referenceNullable(entry.HostEntryID), entry.EntryOrdinal,
 			entry.SourceKind, referenceNullable(entry.SourceIdentity), entry.Key, entry.SecondKey,
-			entry.Comment, entry.Content, search, referenceNullable(entry.Mode),
+			entry.Comment, entry.Content, entry.NormalizedSearch, referenceNullable(entry.Mode),
 			nullableBoolPointer(entry.AlwaysActive), nullableBoolPointer(entry.Selective), nullableBoolPointer(entry.UseRegex),
 			nullableIntPointer(entry.InsertOrder), nullableFloatPointer(entry.ActivationPct), nullableInt64Pointer(entry.BookVersion),
-			referenceNullable(entry.Folder), extensionsJSON, lorebookDiagnosticContentHash(entry.Content),
+			referenceNullable(entry.Folder), entry.ExtensionsJSON, entry.ContentHash,
 			s.lifecycle, s.current, s.observedAt, s.observedAt); err != nil {
 			return err
 		}
-		if size += len(entry.Content) + len(search) + len(extensionsJSON); size > lorebookInsertBytes {
+		if size += len(entry.Content) + len(entry.NormalizedSearch) + len(entry.ExtensionsJSON); size > lorebookInsertBytes {
 			if err := batch.flush(s.ctx, s.tx); err != nil {
 				return err
 			}

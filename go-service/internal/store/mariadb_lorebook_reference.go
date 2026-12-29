@@ -234,11 +234,7 @@ func (m *mariadbStore) getLorebookReferenceCurrent(ctx context.Context, scope Lo
 			return nil, 0, err
 		}
 	}
-	entryQuery := `
-		SELECT host_entry_id, entry_ordinal, source_kind, source_identity, entry_key, second_key,
-		       entry_comment, content, normalized_search_text, entry_mode, always_active, selective,
-		       use_regex, insert_order, activation_percent, book_version, folder, extensions_json, content_hash
-		FROM lorebook_reference_entries
+	entryQuery := lorebookEntrySelect + `
 		WHERE scope_id = ? AND is_current = TRUE AND lifecycle_state = ?
 		ORDER BY entry_ordinal ASC, entry_record_id ASC`
 	entryArgs := []any{scopeRow.ScopeID, LorebookLifecycleCurrent}
@@ -246,54 +242,7 @@ func (m *mariadbStore) getLorebookReferenceCurrent(ctx context.Context, scope Lo
 		entryQuery += " LIMIT ? OFFSET ?"
 		entryArgs = append(entryArgs, limit, offset)
 	}
-	rows, err := m.db.QueryContext(ctx, entryQuery, entryArgs...)
-	if err != nil {
-		return nil, 0, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var entry LorebookReferenceEntryObservation
-		var hostID, sourceIdentity, mode, folder sql.NullString
-		var alwaysActive, selective, useRegex sql.NullBool
-		var insertOrder sql.NullInt64
-		var activationPct sql.NullFloat64
-		var bookVersion sql.NullInt64
-		if err := rows.Scan(&hostID, &entry.EntryOrdinal, &entry.SourceKind, &sourceIdentity, &entry.Key, &entry.SecondKey,
-			&entry.Comment, &entry.Content, &entry.NormalizedSearch, &mode, &alwaysActive, &selective,
-			&useRegex, &insertOrder, &activationPct, &bookVersion, &folder, &entry.ExtensionsJSON, &entry.ContentHash); err != nil {
-			return nil, 0, err
-		}
-		entry.HostEntryID = nullStringValue(hostID)
-		entry.SourceIdentity = nullStringValue(sourceIdentity)
-		entry.Mode = nullStringValue(mode)
-		entry.Folder = nullStringValue(folder)
-		if alwaysActive.Valid {
-			value := alwaysActive.Bool
-			entry.AlwaysActive = &value
-		}
-		if selective.Valid {
-			value := selective.Bool
-			entry.Selective = &value
-		}
-		if useRegex.Valid {
-			value := useRegex.Bool
-			entry.UseRegex = &value
-		}
-		if insertOrder.Valid {
-			value := int(insertOrder.Int64)
-			entry.InsertOrder = &value
-		}
-		if activationPct.Valid {
-			value := activationPct.Float64
-			entry.ActivationPct = &value
-		}
-		if bookVersion.Valid {
-			value := bookVersion.Int64
-			entry.BookVersion = &value
-		}
-		result.Entries = append(result.Entries, entry)
-	}
-	if err := rows.Err(); err != nil {
+	if result.Entries, err = readLorebookEntries(ctx, m.db, entryQuery, entryArgs...); err != nil {
 		return nil, 0, err
 	}
 	if limit <= 0 {

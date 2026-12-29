@@ -1,8 +1,8 @@
 //@name Archive Center Fork
-//@display-name Archive Center Fork 4.9.0.39
+//@display-name Archive Center Fork 4.9.0.40
 //@author memory-scaffold
 //@api 3.0
-//@version 4.9.0.39
+//@version 4.9.0.40
 //@update-url https://raw.githubusercontent.com/nanigaarimasuka/archive-center-fork/custom/release/Archive%20Center.js
 
 // ════════════════════════════════════════════════════════════════
@@ -39,7 +39,7 @@
   const LOG_PREFIX = "[MemOrch]";
   // The upstream release this fork is based on, then the fork revision.
   // Risu offers an update when the @version above grows.
-  const VERSION = "4.9.0.39";
+  const VERSION = "4.9.0.40";
   const BUILD_ID = VERSION;
   const BUILD_CHANNEL = "stable";
   const BUILD_TIME = "2026-09-27 KST";
@@ -801,6 +801,33 @@
       "explorer.tabs.trust.label": "신뢰 제어",
       "explorer.tabs.world.label": "세계 규칙",
       "explorer.tabs.entities.label": "개체 정보",
+      "lorebook.past.title": "지난 로어북",
+      "lorebook.past.note": "로어북이 바뀔 때마다 바뀌기 전 것을 한 번씩 보관합니다.",
+      "lorebook.past.empty": "보관된 지난 로어북이 없습니다.",
+      "lorebook.past.readFailed": "지난 로어북을 불러오지 못했습니다.",
+      "lorebook.past.entries": "항목 {n}개",
+      "lorebook.past.since": "그 뒤로 추가 {added} · 바뀜 {changed} · 삭제 {removed}",
+      "lorebook.past.same": "지금과 내용이 같음",
+      "lorebook.past.view": "보기",
+      "lorebook.past.close": "닫기",
+      "lorebook.past.restore": "복구",
+      "lorebook.past.delete": "삭제",
+      "lorebook.past.deleteAll": "모두 삭제",
+      "lorebook.past.deleteConfirm": "이 지난 로어북을 삭제할까요? 되돌릴 수 없습니다. 지금 쓰는 로어북은 그대로입니다.",
+      "lorebook.past.deleteAllConfirm": "이 세션의 지난 로어북 {n}개를 모두 삭제할까요? 되돌릴 수 없습니다. 지금 쓰는 로어북은 그대로입니다.",
+      "lorebook.past.deleteFailed": "지난 로어북을 삭제하지 못했습니다.",
+      "lorebook.past.otherChat": "지금 열려 있는 채팅의 로어북만 복구할 수 있습니다.",
+      "lorebook.past.restoreConfirm": "Risu의 로어북을 이 내용으로 바꿀까요?\n\n{places}\n\n지금 로어북은 지난 로어북으로 보관되어 다시 되돌릴 수 있습니다.",
+      "lorebook.past.place.character": "캐릭터 로어북 (이 캐릭터의 모든 채팅)",
+      "lorebook.past.place.chat": "채팅 로어북",
+      "lorebook.past.place.module": "모듈 {name} (이 모듈을 쓰는 다른 캐릭터에도 적용)",
+      "lorebook.past.place.count": "{place}: {before}개 → {after}개",
+      "lorebook.past.place.missing": "찾을 수 없는 모듈의 항목 {n}개는 복구하지 못합니다.",
+      "lorebook.past.nothing": "Risu의 로어북이 이미 이 내용과 같습니다.",
+      "lorebook.past.unsupported": "이 Risu 버전에서는 로어북을 복구할 수 없습니다.",
+      "lorebook.past.archived": "Risu가 보관 처리한 캐릭터나 채팅입니다. 채팅을 연 뒤 다시 해 주세요.",
+      "lorebook.past.restoreFailed": "로어북을 복구하지 못했습니다. 바뀐 것은 없습니다.",
+      "lorebook.past.restoreDeclined": "Risu에서 쓰기 권한을 허용하지 않아 복구하지 않았습니다.",
       "explorer.lorebook.loading": "저장된 로어북을 불러오는 중입니다.",
       "explorer.lorebook.empty": "현재 범위에 저장된 로어북이 없습니다.",
       "explorer.lorebook.scopeUnavailable": "선택한 세션의 로어북 범위를 확인할 수 없습니다.",
@@ -2609,6 +2636,33 @@
       "explorer.tabs.trust.label": "Trust",
       "explorer.tabs.world.label": "World",
       "explorer.tabs.entities.label": "Entities",
+      "lorebook.past.title": "Earlier lorebooks",
+      "lorebook.past.note": "Each time the lorebook changes, the one before is kept once.",
+      "lorebook.past.empty": "There are no earlier lorebooks.",
+      "lorebook.past.readFailed": "Failed to load the earlier lorebooks.",
+      "lorebook.past.entries": "{n} entries",
+      "lorebook.past.since": "Since then: {added} added · {changed} changed · {removed} removed",
+      "lorebook.past.same": "Same content as now",
+      "lorebook.past.view": "View",
+      "lorebook.past.close": "Close",
+      "lorebook.past.restore": "Restore",
+      "lorebook.past.delete": "Delete",
+      "lorebook.past.deleteAll": "Delete all",
+      "lorebook.past.deleteConfirm": "Delete this earlier lorebook? This cannot be undone. The current lorebook stays as it is.",
+      "lorebook.past.deleteAllConfirm": "Delete all {n} earlier lorebooks of this session? This cannot be undone. The current lorebook stays as it is.",
+      "lorebook.past.deleteFailed": "Failed to delete the earlier lorebook.",
+      "lorebook.past.otherChat": "Only the lorebook of the chat that is open now can be restored.",
+      "lorebook.past.restoreConfirm": "Replace the lorebook in Risu with this one?\n\n{places}\n\nThe current lorebook is kept as an earlier one, so you can go back.",
+      "lorebook.past.place.character": "Character lorebook (all chats of this character)",
+      "lorebook.past.place.chat": "Chat lorebook",
+      "lorebook.past.place.module": "Module {name} (also affects other characters that use it)",
+      "lorebook.past.place.count": "{place}: {before} → {after} entries",
+      "lorebook.past.place.missing": "{n} entries of modules that no longer exist cannot be restored.",
+      "lorebook.past.nothing": "The lorebook in Risu already has this content.",
+      "lorebook.past.unsupported": "This version of Risu cannot restore a lorebook.",
+      "lorebook.past.archived": "Risu has this character or chat archived. Open the chat and try again.",
+      "lorebook.past.restoreFailed": "Failed to restore the lorebook. Nothing was changed.",
+      "lorebook.past.restoreDeclined": "Nothing was restored because Risu was not allowed to write.",
       "explorer.lorebook.loading": "Loading stored lorebook entries...",
       "explorer.lorebook.empty": "No stored lorebook entries exist for this scope.",
       "explorer.lorebook.scopeUnavailable": "The selected session's lorebook scope is unavailable.",
@@ -4155,6 +4209,33 @@
       "explorer.tabs.trust.label": "Trust（信頼制御）",
       "explorer.tabs.world.label": "World（世界ルール）",
       "explorer.tabs.entities.label": "Entities（エンティティ）",
+      "lorebook.past.title": "以前のロアブック",
+      "lorebook.past.note": "ロアブックが変わるたびに、変わる前のものを一度だけ保管します。",
+      "lorebook.past.empty": "保管された以前のロアブックはありません。",
+      "lorebook.past.readFailed": "以前のロアブックを読み込めませんでした。",
+      "lorebook.past.entries": "項目 {n}件",
+      "lorebook.past.since": "その後 追加 {added} · 変更 {changed} · 削除 {removed}",
+      "lorebook.past.same": "現在と同じ内容",
+      "lorebook.past.view": "表示",
+      "lorebook.past.close": "閉じる",
+      "lorebook.past.restore": "復元",
+      "lorebook.past.delete": "削除",
+      "lorebook.past.deleteAll": "すべて削除",
+      "lorebook.past.deleteConfirm": "この以前のロアブックを削除しますか？元に戻せません。現在のロアブックはそのままです。",
+      "lorebook.past.deleteAllConfirm": "このセッションの以前のロアブック {n}件をすべて削除しますか？元に戻せません。現在のロアブックはそのままです。",
+      "lorebook.past.deleteFailed": "以前のロアブックを削除できませんでした。",
+      "lorebook.past.otherChat": "現在開いているチャットのロアブックのみ復元できます。",
+      "lorebook.past.restoreConfirm": "Risuのロアブックをこの内容に置き換えますか？\n\n{places}\n\n現在のロアブックは以前のロアブックとして保管され、元に戻せます。",
+      "lorebook.past.place.character": "キャラクターのロアブック（このキャラクターの全チャット）",
+      "lorebook.past.place.chat": "チャットのロアブック",
+      "lorebook.past.place.module": "モジュール {name}（使用している他のキャラクターにも適用）",
+      "lorebook.past.place.count": "{place}: {before}件 → {after}件",
+      "lorebook.past.place.missing": "見つからないモジュールの項目 {n}件は復元できません。",
+      "lorebook.past.nothing": "Risuのロアブックはすでにこの内容と同じです。",
+      "lorebook.past.unsupported": "このバージョンのRisuではロアブックを復元できません。",
+      "lorebook.past.archived": "Risuが保管中のキャラクターまたはチャットです。チャットを開いてからもう一度お試しください。",
+      "lorebook.past.restoreFailed": "ロアブックを復元できませんでした。変更はありません。",
+      "lorebook.past.restoreDeclined": "Risuで書き込みが許可されなかったため、復元しませんでした。",
       "explorer.lorebook.loading": "保存されたロアブックを読み込み中です。",
       "explorer.lorebook.empty": "現在の範囲に保存されたロアブックはありません。",
       "explorer.lorebook.scopeUnavailable": "選択したセッションのロアブック範囲を確認できません。",
@@ -5511,12 +5592,13 @@
   // [STATE]
   // ──────────────────────────────────────────────────────────────
   let settings = { ...DEFAULT_SETTINGS };
-  // Host-only transient observation state. It prevents full lorebook reads on
-  // ordinary turns; all persistence, scope authority, and later retrieval stay
-  // in Go/MariaDB.
+  // Host-only transient observation state. It keeps an unchanged lorebook from
+  // being sent again; all persistence, scope authority, and later retrieval
+  // stay in Go/MariaDB.
   const _lorebookReferenceSync = {
     attemptedScopeKey: "",
     syncedScopeKey: "",
+    syncedEntries: "",
     inFlight: null,
     lastScope: null,
   };
@@ -17827,10 +17909,14 @@
     // Without module metadata the cached key cannot reveal a module change.
     // Refresh the official aggregate at this existing sync point instead.
     const force = options.force === true || !scope.enabled_modules_observed;
-    if (!force && (_lorebookReferenceSync.syncedScopeKey === scopeKey || _lorebookReferenceSync.attemptedScopeKey === scopeKey)) {
-      return { status: _lorebookReferenceSync.syncedScopeKey === scopeKey ? "current" : "attempted", scope };
-    }
     if (_lorebookReferenceSync.inFlight) return await _lorebookReferenceSync.inFlight;
+    if (!force && _lorebookReferenceSync.syncedScopeKey === scopeKey) {
+      // The user may have edited the lorebook since: see it on the next turn.
+      const read = await R.getCurrentLorebookEntries().catch(function() { return null; });
+      if (!Array.isArray(read) || JSON.stringify(read) === _lorebookReferenceSync.syncedEntries) return { status: "current", scope };
+    } else if (!force && _lorebookReferenceSync.attemptedScopeKey === scopeKey) {
+      return { status: "attempted", scope };
+    }
     _lorebookReferenceSync.attemptedScopeKey = scopeKey;
     _lorebookReferenceSync.inFlight = (async function() {
       updateRuntimeState("lastLorebookReferenceSync", "running", { detail: "reading_host_lorebook", itemCount: 0 });
@@ -17877,7 +17963,7 @@
         consent_state: "active",
         observation_state: scopeObservation,
         complete_snapshot: scopeObservation === "observed",
-        entries,
+        entries: await withLorebookOrigins(entries, scope),
       });
       if (!result) {
         const failure = lorebookReferenceSnapshotFailureState(lorebookReferenceSnapshotPath(sessionId), entries.length);
@@ -17885,6 +17971,7 @@
         return { status: "store_failed", scope };
       }
       _lorebookReferenceSync.syncedScopeKey = scopeKey;
+      _lorebookReferenceSync.syncedEntries = JSON.stringify(entries);
       updateRuntimeState("lastLorebookReferenceSync", "ok", { detail: "lorebook_snapshot_stored", itemCount: entries.length });
       return { status: "ok", scope, itemCount: entries.length, result };
     })();
@@ -31714,7 +31801,8 @@
     chapters: { items: [], total: 0, offset: 0, hasMore: false, loading: false },
     arcs: { items: [], total: 0, offset: 0, hasMore: false, loading: false },
     sagas: { items: [], total: 0, offset: 0, hasMore: false, loading: false },
-    lorebook: { items: [], total: 0, offset: 0, hasMore: false, loading: false, error: "", scope: null, latestSnapshot: null, requestId: 0 },
+    lorebook: { items: [], total: 0, offset: 0, hasMore: false, loading: false, error: "", scope: null, latestSnapshot: null, requestId: 0,
+      past: { items: [], error: "", openId: "", entries: [] } },
     // I-3c: Trust Control tab state
     trust: {
       storylines: [], worldRules: [], hooks: [],
@@ -40702,6 +40790,7 @@
         '<header class="mo-memory-workspace-head"><div class="mo-memory-workspace-title">' + escapeAttr(t('settings.tab.lorebook')) + '</div>' +
           '<div class="mo-memory-workspace-count" id="mo-lorebook-reference-current-count">' + formatExplorerNumber(state.total) + '</div></header>' +
         '<div class="mo-ex-content" id="mo-lorebook-reference-items">' + renderExplorerLorebook() + '</div>' +
+        renderLorebookPast(!refreshDisabled) +
       '</div>' +
     '</section>';
   }
@@ -40720,7 +40809,7 @@
       const inspectionSid = String(_timelineState.selectedSessionId || _timelineState.sessionId || activeSid || "");
       await explorerChangeSession(inspectionSid, false);
     }
-    const pending = explorerFetchLorebook(true);
+    const pending = Promise.all([explorerFetchLorebook(true), fetchLorebookPast()]);
     updateLorebookReferenceManagementStatus();
     await pending;
     updateLorebookReferenceManagementStatus();
@@ -50038,7 +50127,7 @@ ${renderDebugTabPanel(s, settingsDatabaseResetButtonHtml, rs)}
       }
     };
     const fetchAndShow = async (reset) => {
-      const pending = explorerFetchLorebook(reset);
+      const pending = Promise.all([explorerFetchLorebook(reset), reset ? fetchLorebookPast() : null]);
       updateLorebookReferenceManagementStatus();
       await pending;
     };
@@ -50069,6 +50158,11 @@ ${renderDebugTabPanel(s, settingsDatabaseResetButtonHtml, rs)}
       }
       if (target.closest('.mo-ex-more-btn[data-more-type="lorebook"]')) {
         await whileBusy(() => fetchAndShow(false));
+        return;
+      }
+      const pastButton = target.closest("[data-lorebook-past]");
+      if (pastButton) {
+        await whileBusy(() => lorebookPastAction(pastButton.dataset.lorebookPast, pastButton.dataset.snapshotId || "", fetchAndShow));
         return;
       }
       const refreshButton = target.closest("#mo-refresh-lorebook-reference");
@@ -50363,6 +50457,259 @@ ${renderDebugTabPanel(s, settingsDatabaseResetButtonHtml, rs)}
   // Functions this fork adds. They are declarations, so they are hoisted
   // and their place in the file does not matter.
   // ──────────────────────────────────────────────────────────────
+
+  // ── Earlier lorebooks ─────────────────────────────────────────
+  // The backend keeps the lorebook from before each change. The user can look
+  // at one, put it back into Risu, or delete it.
+
+  // Where Risu keeps the lorebook of a chat: the character's, the chat's and
+  // the modules'. An index is its place in the database, for patchDatabase.
+  async function readHostLorebookPlaces(scope) {
+    if (typeof R.getChatFromIndex !== "function") return null;
+    const characterIndex = scope.character_index, chatIndex = scope.chat_index;
+    const [db, chat] = await Promise.all([
+      R.getDatabase(["characters", "modules", "enabledModules"], {
+        include: { characters: ["globalLore", "modules", "coldstorage"], modules: ["name", "namespace", "lorebook"] },
+      }),
+      R.getChatFromIndex(characterIndex, chatIndex),
+    ]);
+    const character = db && Array.isArray(db.characters) ? db.characters[characterIndex] : null;
+    if (!character || !chat) return null;
+    const list = function(value) { return Array.isArray(value) ? value : []; };
+    const active = new Set([].concat(list(db.enabledModules), list(chat.modules), list(character.modules)));
+    const seen = new Set();
+    const modules = [];
+    list(db.modules).forEach(function(module, index) {
+      if (!module || seen.has(module.id)) return;
+      seen.add(module.id);
+      modules.push({
+        origin: "module:" + module.id, id: module.id, name: String(module.name || module.id), index,
+        path: ["modules", index, "lorebook"], entries: list(module.lorebook), stored: module.lorebook,
+        active: active.has(module.id) || !!module.namespace && active.has(module.namespace),
+      });
+    });
+    const firstMessage = list(chat.message)[0];
+    return {
+      characterIndex, characterId: character.chaId, chatIndex, chatId: chat.id, modules,
+      archived: !!character.coldstorage || String(firstMessage && firstMessage.data || "").startsWith("\uEF01COLDSTORAGE\uEF01"),
+      character: { origin: "character", path: ["characters", characterIndex, "globalLore"], entries: list(character.globalLore), stored: character.globalLore },
+      chat: { origin: "chat", path: ["characters", characterIndex, "chats", chatIndex, "localLore"], entries: list(chat.localLore), stored: chat.localLore },
+    };
+  }
+
+  // Risu hands out the entries of a chat as one list: the character's, the
+  // chat's, then those of the active modules in their order.
+  function lorebookOriginsOf(entries, places) {
+    const texts = entries.map(function(entry) { return JSON.stringify(entry); });
+    const follow = function(modules) {
+      const origins = [];
+      for (const place of [places.character, places.chat].concat(modules)) {
+        const own = place.entries.map(function(entry) { return JSON.stringify(entry); });
+        const next = own.every(function(text, i) { return text === texts[origins.length + i]; });
+        if (next) own.forEach(function() { origins.push(place.origin); });
+      }
+      return origins;
+    };
+    // A module can also be active by a setting that is not read here.
+    const origins = follow(places.modules.filter(function(module) { return module.active; }));
+    return origins.length === entries.length ? origins : follow(places.modules);
+  }
+
+  // Without the origins the lorebook is still stored; restoring it then goes by
+  // the places its entries have at that time.
+  async function withLorebookOrigins(entries, scope) {
+    try {
+      if (scope.character_index == null || scope.chat_index == null) return entries;
+      const places = await readHostLorebookPlaces(scope);
+      if (!places) return entries;
+      const origins = lorebookOriginsOf(entries, places);
+      return entries.map(function(entry, i) { return origins[i] ? { ...entry, origin: origins[i] } : entry; });
+    } catch {
+      return entries;
+    }
+  }
+
+  // A stored entry in the shape Risu uses. current is the same entry as it is
+  // there now, if any: it may have fields the backend does not store.
+  function hostLorebookEntry(item, current) {
+    const entry = {
+      ...current,
+      key: item.key, secondkey: item.second_key, comment: item.comment, content: item.content, mode: item.mode,
+      alwaysActive: item.always_active, selective: item.selective, useRegex: item.use_regex, insertorder: item.insert_order,
+      activationPercent: item.activation_percent, bookVersion: item.book_version, id: item.host_entry_id, folder: item.folder,
+    };
+    delete entry.loreCache;
+    let extensions = {};
+    try { extensions = JSON.parse(item.extensions_json || "{}"); } catch { /* none */ }
+    if (Object.keys(extensions).length > 0 || current && current.extentions) entry.extentions = extensions;
+    // The store does not tell the ways of having no value apart: keep that of now.
+    const empty = function(value) { return value === undefined || value === null || value === ""; };
+    for (const key of Object.keys(entry)) {
+      if (current && empty(entry[key]) && empty(current[key])) entry[key] = current[key];
+      if (entry[key] === undefined || entry[key] === null && !current) delete entry[key];
+    }
+    return entry;
+  }
+
+  // What restoring the stored entries changes: the places with their new
+  // entries, and how many entries have no place any more. A module without any
+  // stored entry may not have been in use then, so it stays as it is.
+  function planLorebookRestore(items, places) {
+    const all = [places.character, places.chat].concat(places.modules);
+    const byOrigin = new Map(all.map(function(place) { return [place.origin, { place, entries: [] }]; }));
+    const currentById = new Map(), currentByName = new Map();
+    const nameOf = function(comment, key) { return JSON.stringify([comment || "", key || ""]); };
+    for (const place of all) {
+      for (const entry of place.entries) {
+        if (entry.id && !currentById.has(entry.id)) currentById.set(entry.id, { place, entry });
+        const name = nameOf(entry.comment, entry.key);
+        if (!currentByName.has(name)) currentByName.set(name, { place, entry });
+      }
+    }
+    let missing = 0;
+    for (const item of items) {
+      const now = item.host_entry_id ? currentById.get(item.host_entry_id) : currentByName.get(nameOf(item.comment, item.key));
+      const target = byOrigin.get(item.source_identity || (now ? now.place.origin : "character"));
+      if (target) target.entries.push(hostLorebookEntry(item, now && now.entry));
+      else missing++;
+    }
+    const plain = function(entries) {
+      return JSON.stringify(entries.map(function(entry) {
+        const { loreCache, ...rest } = entry;
+        return Object.keys(rest).sort().map(function(key) { return [key, rest[key]]; });
+      }));
+    };
+    const changes = Array.from(byOrigin.values()).filter(function(target) {
+      const isModule = target.place.origin.startsWith("module:");
+      return (!isModule || target.entries.length > 0) && plain(target.entries) !== plain(target.place.entries);
+    });
+    return { changes, missing };
+  }
+
+  // Risu writes all of it or, if anything there has changed meanwhile, nothing.
+  function lorebookRestoreOperations(places, changes) {
+    const operations = [{ op: "test", path: ["characters", places.characterIndex, "chaId"], value: places.characterId }];
+    if (places.chatId) operations.push({ op: "test", path: ["characters", places.characterIndex, "chats", places.chatIndex, "id"], value: places.chatId });
+    for (const { place, entries } of changes) {
+      if (place.origin.startsWith("module:")) operations.push({ op: "test", path: ["modules", place.index, "id"], value: place.id });
+      operations.push({ op: "test", path: place.path, value: place.stored }, { op: "replace", path: place.path, value: entries });
+    }
+    return operations;
+  }
+
+  function lorebookPastPath(sessionId, snapshotId = "") {
+    return "/sessions/" + encodeURIComponent(sessionId) + "/lorebook-reference/past" + (snapshotId ? "/" + encodeURIComponent(snapshotId) : "");
+  }
+
+  function lorebookPastSessionId() {
+    return String(explorerSessionId() || _timelineState.selectedSessionId || _timelineState.sessionId || "");
+  }
+
+  async function fetchLorebookPast() {
+    const past = _explorer.lorebook.past;
+    const sessionId = lorebookPastSessionId();
+    Object.assign(past, { items: [], error: "", openId: "", entries: [] });
+    if (!sessionId) return;
+    const result = await bridgeFetch(lorebookPastPath(sessionId), { timeoutMs: getRequestTimeoutSettingMs() });
+    if (sessionId !== lorebookPastSessionId()) return;
+    if (result && Array.isArray(result.items)) past.items = result.items;
+    else past.error = t("lorebook.past.readFailed");
+  }
+
+  async function readLorebookPast(snapshotId) {
+    const result = await bridgeFetch(lorebookPastPath(lorebookPastSessionId(), snapshotId), { timeoutMs: getRequestTimeoutSettingMs() });
+    if (!result || !Array.isArray(result.items)) throw new Error(t("lorebook.past.readFailed"));
+    return result.items;
+  }
+
+  // refresh(true) reads and shows everything again.
+  async function lorebookPastAction(action, snapshotId, refresh) {
+    const past = _explorer.lorebook.past;
+    past.error = "";
+    try {
+      if (action === "close") {
+        Object.assign(past, { openId: "", entries: [] });
+      } else if (action === "view") {
+        Object.assign(past, { entries: await readLorebookPast(snapshotId), openId: snapshotId });
+      } else if (action === "restore") {
+        if (await restoreLorebookPast(snapshotId)) await refresh(true);
+      } else if (action === "delete" || action === "delete-all") {
+        const question = action === "delete" ? t("lorebook.past.deleteConfirm") : tf("lorebook.past.deleteAllConfirm", { n: past.items.length });
+        if (!confirm(question)) return;
+        const result = await bridgeFetch(lorebookPastPath(lorebookPastSessionId(), snapshotId), { method: "DELETE", timeoutMs: getRequestTimeoutSettingMs() });
+        await fetchLorebookPast();
+        if (!result) past.error = t("lorebook.past.deleteFailed");
+      }
+    } catch (err) {
+      past.error = String(err && err.message || err);
+    }
+  }
+
+  // Puts an earlier lorebook back into Risu. The one it replaces is stored
+  // first, so it becomes an earlier one in turn.
+  async function restoreLorebookPast(snapshotId) {
+    if (typeof R.patchDatabase !== "function") throw new Error(t("lorebook.past.unsupported"));
+    const sessionId = lorebookPastSessionId();
+    if (sessionId !== String(await getCurrentChatSessionIdForView() || "").trim()) throw new Error(t("lorebook.past.otherChat"));
+    const items = await readLorebookPast(snapshotId);
+    const stored = await syncCurrentLorebookReference({ sessionId, force: true });
+    if (!stored || stored.status !== "ok") throw new Error(t("lorebook.past.restoreFailed"));
+    const places = await readHostLorebookPlaces(stored.scope);
+    if (!places) throw new Error(t("lorebook.past.otherChat"));
+    if (places.archived) throw new Error(t("lorebook.past.archived"));
+    const { changes, missing } = planLorebookRestore(items, places);
+    const lines = changes.map(function(change) {
+      const place = change.place;
+      const label = place.name === undefined ? t("lorebook.past.place." + place.origin) : tf("lorebook.past.place.module", { name: place.name });
+      return "• " + tf("lorebook.past.place.count", { place: label, before: place.entries.length, after: change.entries.length });
+    });
+    if (missing > 0) lines.push("• " + tf("lorebook.past.place.missing", { n: missing }));
+    if (changes.length === 0) throw new Error([t("lorebook.past.nothing")].concat(lines).join("\n"));
+    if (!confirm(tf("lorebook.past.restoreConfirm", { places: lines.join("\n") }))) return false;
+    let written;
+    try {
+      written = await R.patchDatabase(lorebookRestoreOperations(places, changes));
+    } catch (err) {
+      throw new Error(t("lorebook.past.restoreFailed") + " (" + String(err && err.message || err) + ")");
+    }
+    if (!written) throw new Error(t("lorebook.past.restoreDeclined"));
+    await syncCurrentLorebookReference({ sessionId, force: true });
+    return true;
+  }
+
+  function renderLorebookPast(isOpenChat) {
+    const past = _explorer.lorebook.past;
+    const button = function(action, snapshotId, disabled = false) {
+      const label = t("lorebook.past." + (action === "delete-all" ? "deleteAll" : action));
+      return '<button type="button" class="mo-btn" data-lorebook-past="' + action + '" data-snapshot-id="' + escapeAttr(snapshotId) + '"' +
+        (disabled ? ' disabled title="' + escapeAttr(t("lorebook.past.otherChat")) + '"' : '') + '>' + escapeAttr(label) + '</button>';
+    };
+    const when = function(value) { return formatDashboardTimestampLocal(value, { includeDate: true }); };
+    const rows = past.items.map(function(item) {
+      const open = past.openId === item.snapshot_id;
+      const since = item.added + item.changed + item.removed > 0 ? tf("lorebook.past.since", item) : t("lorebook.past.same");
+      const entries = open ? past.entries.map(function(entry, i) {
+        const title = String(entry.comment || entry.key || "#" + i);
+        return '<details class="mo-hierarchy-details"><summary>' + escapeAttr(title) + '</summary>' +
+          '<div class="mo-ex-item-full">' + escapeAttr(entry.content || t("common.empty")) + '</div></details>';
+      }).join("") : "";
+      return '<div class="mo-ex-item"><div class="mo-ex-item-header">' +
+          '<strong>' + escapeAttr(when(item.first_seen_at) + " ~ " + when(item.last_seen_at)) + '</strong>' +
+          '<span class="mo-ex-item-meta">' + escapeAttr(tf("lorebook.past.entries", { n: item.entry_count })) + '</span>' +
+          '<span class="mo-ex-item-meta">' + escapeAttr(since) + '</span>' +
+        '</div><div class="mo-memory-context-actions" style="gap:6px;margin:6px 0">' +
+          button(open ? "close" : "view", item.snapshot_id) + button("restore", item.snapshot_id, !isOpenChat) + button("delete", item.snapshot_id) +
+        '</div>' + entries + '</div>';
+    }).join("");
+    return '<header class="mo-memory-workspace-head"><div class="mo-memory-workspace-title">' + escapeAttr(t("lorebook.past.title")) + '</div>' +
+        '<div class="mo-memory-workspace-count">' + formatExplorerNumber(past.items.length) + '</div></header>' +
+      '<div class="mo-ex-content" id="mo-lorebook-past">' +
+        '<div class="mo-note">' + escapeAttr(t(past.items.length > 0 || past.error ? "lorebook.past.note" : "lorebook.past.empty")) + '</div>' +
+        (past.error ? '<div class="mo-note mo-lorebook-past-error" style="white-space:pre-line">' + escapeAttr(past.error) + '</div>' : '') +
+        rows +
+        (past.items.length > 1 ? button("delete-all", "") : '') +
+      '</div>';
+  }
 
   // ── Input improvement ─────────────────────────────────────────
   // Optional: the Publisher LLM refines the user's message with the recalled

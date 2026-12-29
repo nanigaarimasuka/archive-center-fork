@@ -2261,6 +2261,8 @@ func TestLorebookReferenceAdapterReadsOnlyOnScopeChangeOrManualRefresh(t *testin
 		extractArchiveCenterJSFunction(t, src, "lorebookReferenceSnapshotPath") + "\n" +
 		extractArchiveCenterJSFunction(t, src, "lorebookReferenceSnapshotFailureState") + "\n" +
 		extractArchiveCenterJSAsyncFunction(t, src, "postLorebookReferenceSnapshot") + "\n" +
+		extractArchiveCenterJSAsyncFunction(t, src, "readHostLorebookPlaces") + "\n" +
+		extractArchiveCenterJSAsyncFunction(t, src, "withLorebookOrigins") + "\n" +
 		extractArchiveCenterJSAsyncFunction(t, src, "syncCurrentLorebookReference")
 	script := functions + `
 const SESSION_FALLBACK = "default";
@@ -2272,6 +2274,7 @@ let enabledModules = ["module-b", "module-a"];
 let moduleReadThrows = false;
 let lorebookReads = 0;
 let shouldFailRead = false;
+let lorebookContent = "Exam notice";
 const snapshots = [];
 const runtimeUpdates = [];
 const _lastBridgeFailureByPath = new Map();
@@ -2287,7 +2290,7 @@ const R = {
   async getCurrentLorebookEntries(){
     lorebookReads++;
     if (shouldFailRead) throw new Error("host read failed");
-    return [{id:"entry-1", key:"Han-eol", content:"Exam notice"}];
+    return [{id:"entry-1", key:"Han-eol", content:lorebookContent}];
   }
 };
 function captureSessionHostContextFromCache() {
@@ -2329,8 +2332,8 @@ async function bridgeFetch(path, options){
   _lorebookReferenceSync.lastScope = null;
   await syncCurrentLorebookReference({sessionId:"session-a"});
   await syncCurrentLorebookReference({sessionId:"session-a"});
-  if (lorebookReads !== 1 || snapshots.length !== 1) {
-    throw new Error("ordinary turn reread the full lorebook: reads=" + lorebookReads + " snapshots=" + snapshots.length);
+  if (lorebookReads !== 2 || snapshots.length !== 1) {
+    throw new Error("an unchanged lorebook was sent again: reads=" + lorebookReads + " snapshots=" + snapshots.length);
   }
   if (snapshots[0].observation_state !== "observed" || snapshots[0].complete_snapshot !== true || snapshots[0].entries.length !== 1) {
     throw new Error("complete official snapshot was not forwarded: " + JSON.stringify(snapshots[0]));
@@ -2344,6 +2347,11 @@ async function bridgeFetch(path, options){
       prepareScope.chat_index !== 3 || JSON.stringify(prepareScope.enabled_module_ids) !== JSON.stringify(["module-a","module-b"])) {
     throw new Error("prepare-turn did not receive the exact observed scope: " + JSON.stringify(prepareScope));
   }
+  lorebookContent = "Exam moved";
+  await syncCurrentLorebookReference({sessionId:"session-a"});
+  if (snapshots.length !== 2 || snapshots[1].entries[0].content !== "Exam moved") throw new Error("an edit in the same chat was not sent on the next turn");
+  snapshots.pop();
+  lorebookReads = 1;
   enabledModules = ["module-c"];
   await syncCurrentLorebookReference({sessionId:"session-a"});
   if (lorebookReads !== 2 || snapshots.length !== 2) throw new Error("module scope change did not refresh once");
@@ -2389,7 +2397,7 @@ async function bridgeFetch(path, options){
     }
     const readsBefore = lorebookReads;
     await syncCurrentLorebookReference({sessionId:"session-a"});
-    if (lorebookReads !== readsBefore + (mode === "empty" ? 0 : 1)) {
+    if (lorebookReads !== readsBefore + 1) {
       throw new Error("unobserved module changes incorrectly reused cached catalog: " + mode);
     }
   }

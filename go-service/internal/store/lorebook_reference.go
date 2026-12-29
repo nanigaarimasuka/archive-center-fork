@@ -115,3 +115,30 @@ type LorebookReferenceExplorerStore interface {
 	GetLorebookReferenceCurrentPage(context.Context, LorebookReferenceScope, int, int) (*LorebookReferenceCurrentPage, error)
 	GetLorebookReferenceLatestSessionPage(context.Context, string, int, int) (*LorebookReferenceCurrentPage, error)
 }
+
+// LorebookReferencePast is an earlier lorebook of a session. The counts say
+// what the current one has added, changed and removed since.
+type LorebookReferencePast struct {
+	SnapshotID     string    `json:"snapshot_id"`
+	CharacterIndex *int64    `json:"character_index,omitempty"`
+	ChatIndex      *int64    `json:"chat_index,omitempty"`
+	FirstSeenAt    time.Time `json:"first_seen_at"`
+	LastSeenAt     time.Time `json:"last_seen_at"`
+	EntryCount     int       `json:"entry_count"`
+	Added          int       `json:"added"`
+	Changed        int       `json:"changed"`
+	Removed        int       `json:"removed"`
+}
+
+// ErrLorebookReferenceInUse is the answer to deleting the current lorebook.
+var ErrLorebookReferenceInUse = errors.New("the lorebook is the current one")
+
+// LorebookReferenceHistoryStore reads and deletes the earlier lorebooks of a
+// session. Each different lorebook is kept once.
+type LorebookReferenceHistoryStore interface {
+	// ListLorebookReferencePast lists them, the latest first.
+	ListLorebookReferencePast(ctx context.Context, chatSessionID string) ([]LorebookReferencePast, error)
+	GetLorebookReferencePastEntries(ctx context.Context, chatSessionID, snapshotID string) ([]LorebookReferenceEntryObservation, error)
+	// DeleteLorebookReferencePast deletes one, or all for an empty snapshotID.
+	DeleteLorebookReferencePast(ctx context.Context, chatSessionID, snapshotID string) (deleted int, err error)
+}

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql/driver"
 	"testing"
 	"time"
 
@@ -30,6 +31,28 @@ func expectLatestLorebookReferenceAuthorityObservation(mock sqlmock.Sqlmock, sco
 		WillReturnRows(sqlmock.NewRows([]string{"observed_at"}).AddRow(observedAt))
 }
 
+// expectStoredLorebooks answers what the session already holds.
+func expectStoredLorebooks(mock sqlmock.Sqlmock, chatSessionID string, rows ...[]driver.Value) {
+	list := sqlmock.NewRows([]string{"snapshot_id", "scope_id", "character_index", "chat_index", "observed_at", "provenance_json", "revoked", "authority", "entries", "current", "first_seen_at", "last_seen_at"})
+	for _, row := range rows {
+		list.AddRow(row...)
+	}
+	mock.ExpectQuery("(?s)FROM lorebook_reference_scopes AS scope.*GROUP BY snapshot.snapshot_id").WithArgs(chatSessionID).WillReturnRows(list)
+}
+
+func lorebookTestProvenance(t *testing.T, raw string, entries ...LorebookReferenceEntryObservation) string {
+	t.Helper()
+	stored, err := storedLorebookEntries(entries)
+	if err != nil {
+		t.Fatal(err)
+	}
+	provenance, err := lorebookProvenance(raw, lorebookSignature(stored), lorebookOrigins(stored))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return provenance
+}
+
 func TestApplyLorebookReferenceCompleteSnapshotReplacesOnlyExactScope(t *testing.T) {
 	maria, mock := newLorebookReferenceMock(t)
 	characterIndex := int64(2)
@@ -43,6 +66,15 @@ func TestApplyLorebookReferenceCompleteSnapshotReplacesOnlyExactScope(t *testing
 	if err != nil {
 		t.Fatal(err)
 	}
+	alwaysActive := false
+	insertOrder := 0
+	bookVersion := int64(3)
+	entry := LorebookReferenceEntryObservation{
+		HostEntryID: "entry-1", SourceKind: "current_host_aggregate", Key: "Han-eol", SecondKey: "exam",
+		Comment: "profile", Content: "Han-eol will take the exam.", Mode: "normal",
+		AlwaysActive: &alwaysActive, InsertOrder: &insertOrder, BookVersion: &bookVersion,
+		Folder: "cast", ExtensionsJSON: `{"risu_case_sensitive":false}`,
+	}
 	mock.ExpectBegin()
 	expectLorebookReferenceSessionLock(mock, "session-a")
 	mock.ExpectQuery("FROM lorebook_reference_scopes").
@@ -51,9 +83,10 @@ func TestApplyLorebookReferenceCompleteSnapshotReplacesOnlyExactScope(t *testing
 	mock.ExpectExec("INSERT INTO lorebook_reference_scopes").
 		WithArgs("session-a", int64(2), int64(7), modulesJSON, identityJSON).
 		WillReturnResult(sqlmock.NewResult(11, 1))
+	expectStoredLorebooks(mock, "session-a")
 	mock.ExpectExec("INSERT INTO lorebook_reference_snapshots").
 		WithArgs("0123456789abcdef0123456789abcdef", int64(11), LorebookReferenceSnapshotContractV1,
-			LorebookConsentActive, LorebookObservationObserved, true, 1, `{"source":"test"}`, observedAt).
+			LorebookConsentActive, LorebookObservationObserved, true, 1, lorebookTestProvenance(t, `{"source":"test"}`, entry), observedAt).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec("UPDATE lorebook_reference_entries").
 		WithArgs(LorebookLifecycleStale, observedAt, int64(11)).
@@ -67,19 +100,11 @@ func TestApplyLorebookReferenceCompleteSnapshotReplacesOnlyExactScope(t *testing
 		WillReturnResult(sqlmock.NewResult(41, 1))
 	mock.ExpectCommit()
 
-	alwaysActive := false
-	insertOrder := 0
-	bookVersion := int64(3)
 	result, err := maria.ApplyLorebookReferenceSnapshot(context.Background(), &LorebookReferenceSnapshot{
 		SnapshotID: "0123456789abcdef0123456789abcdef", ContractVersion: LorebookReferenceSnapshotContractV1,
 		ConsentState: LorebookConsentActive, ObservationState: LorebookObservationObserved, CompleteSnapshot: true,
 		Scope: scope, ProvenanceJSON: `{"source":"test"}`, ObservedAt: observedAt,
-		Entries: []LorebookReferenceEntryObservation{{
-			HostEntryID: "entry-1", SourceKind: "current_host_aggregate", Key: "Han-eol", SecondKey: "exam",
-			Comment: "profile", Content: "Han-eol will take the exam.", Mode: "normal",
-			AlwaysActive: &alwaysActive, InsertOrder: &insertOrder, BookVersion: &bookVersion,
-			Folder: "cast", ExtensionsJSON: `{"risu_case_sensitive":false}`,
-		}},
+		Entries: []LorebookReferenceEntryObservation{entry},
 	})
 	if err != nil {
 		t.Fatalf("ApplyLorebookReferenceSnapshot: %v", err)
@@ -103,16 +128,11 @@ func TestApplyLorebookReferencePartialSnapshotKeepsLastConfirmedProjection(t *te
 		WithArgs("session-a", nil, nil).
 		WillReturnRows(sqlmock.NewRows([]string{"scope_id", "enabled_modules_json", "scope_identity_json", "created_at", "updated_at"}).
 			AddRow(12, `[]`, identityJSON, observedAt, observedAt))
+	expectStoredLorebooks(mock, "session-a")
 	mock.ExpectExec("INSERT INTO lorebook_reference_snapshots").
 		WithArgs("fedcba9876543210fedcba9876543210", int64(12), LorebookReferenceSnapshotContractV1,
-			LorebookConsentActive, LorebookObservationPartial, false, 1, `{}`, observedAt).
+			LorebookConsentActive, LorebookObservationPartial, false, 1, lorebookTestProvenance(t, `{}`, LorebookReferenceEntryObservation{Key: "partial", Content: "partial body"}), observedAt).
 		WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectExec("INSERT INTO lorebook_reference_entries").
-		WithArgs(int64(12), "fedcba9876543210fedcba9876543210", nil, 0,
-			"current_host_aggregate", nil, "partial", "", "", "partial body", "partial partial body",
-			nil, nil, nil, nil, nil, nil, nil, nil, `{}`, lorebookDiagnosticContentHash("partial body"),
-			LorebookLifecyclePartial, false, observedAt, observedAt).
-		WillReturnResult(sqlmock.NewResult(51, 1))
 	mock.ExpectQuery(`SELECT COUNT\(\*\) FROM lorebook_reference_entries`).
 		WithArgs(int64(12)).
 		WillReturnRows(sqlmock.NewRows([]string{"count"}).AddRow(3))
@@ -184,9 +204,10 @@ func TestApplyLorebookReferenceUnavailableObservationKeepsLastConfirmedProjectio
 		WithArgs("session-a", nil, nil).
 		WillReturnRows(sqlmock.NewRows([]string{"scope_id", "enabled_modules_json", "scope_identity_json", "created_at", "updated_at"}).
 			AddRow(13, `["module-a"]`, identityJSON, observedAt, observedAt))
+	expectStoredLorebooks(mock, "session-a")
 	mock.ExpectExec("INSERT INTO lorebook_reference_snapshots").
 		WithArgs("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", int64(13), LorebookReferenceSnapshotContractV1,
-			LorebookConsentActive, LorebookObservationUnavailable, false, 0, `{}`, observedAt).
+			LorebookConsentActive, LorebookObservationUnavailable, false, 0, lorebookTestProvenance(t, `{}`), observedAt).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectQuery(`SELECT COUNT\(\*\) FROM lorebook_reference_entries`).
 		WithArgs(int64(13)).
@@ -221,9 +242,10 @@ func TestApplyLorebookReferenceConsentRevocationDisablesOnlyExactScope(t *testin
 		WillReturnRows(sqlmock.NewRows([]string{"scope_id", "enabled_modules_json", "scope_identity_json", "created_at", "updated_at"}).
 			AddRow(14, `[]`, identityJSON, observedAt, observedAt))
 	expectLatestLorebookReferenceAuthorityObservation(mock, 14, observedAt.Add(-time.Minute))
+	expectStoredLorebooks(mock, "session-a")
 	mock.ExpectExec("INSERT INTO lorebook_reference_snapshots").
 		WithArgs("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", int64(14), LorebookReferenceSnapshotContractV1,
-			LorebookConsentRevoked, LorebookObservationObserved, false, 0, `{}`, observedAt).
+			LorebookConsentRevoked, LorebookObservationObserved, false, 0, lorebookTestProvenance(t, `{}`), observedAt).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec("UPDATE lorebook_reference_entries").
 		WithArgs(LorebookLifecycleConsentRevoked, observedAt, int64(14)).
@@ -266,9 +288,10 @@ func TestApplyLorebookReferenceCompleteEmptySnapshotClearsOnlyExactCurrentProjec
 		WillReturnRows(sqlmock.NewRows([]string{"scope_id", "enabled_modules_json", "scope_identity_json", "created_at", "updated_at"}).
 			AddRow(15, `[]`, identityJSON, observedAt, observedAt))
 	expectLatestLorebookReferenceAuthorityObservation(mock, 15, observedAt.Add(-time.Minute))
+	expectStoredLorebooks(mock, "session-a")
 	mock.ExpectExec("INSERT INTO lorebook_reference_snapshots").
 		WithArgs("cccccccccccccccccccccccccccccccc", int64(15), LorebookReferenceSnapshotContractV1,
-			LorebookConsentActive, LorebookObservationObserved, true, 0, `{}`, observedAt).
+			LorebookConsentActive, LorebookObservationObserved, true, 0, lorebookTestProvenance(t, `{}`), observedAt).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec("UPDATE lorebook_reference_entries").
 		WithArgs(LorebookLifecycleStale, observedAt, int64(15)).
@@ -308,9 +331,10 @@ func TestApplyLorebookReferenceOlderCompleteSnapshotCannotReplaceNewerProjection
 		WillReturnRows(sqlmock.NewRows([]string{"scope_id", "enabled_modules_json", "scope_identity_json", "created_at", "updated_at"}).
 			AddRow(16, `[]`, identityJSON, observedAt, observedAt))
 	expectLatestLorebookReferenceAuthorityObservation(mock, 16, observedAt.Add(time.Minute))
+	expectStoredLorebooks(mock, "session-a")
 	mock.ExpectExec("INSERT INTO lorebook_reference_snapshots").
 		WithArgs("dddddddddddddddddddddddddddddddd", int64(16), LorebookReferenceSnapshotContractV1,
-			LorebookConsentActive, LorebookObservationObserved, true, 1, `{}`, observedAt).
+			LorebookConsentActive, LorebookObservationObserved, true, 1, lorebookTestProvenance(t, `{}`, LorebookReferenceEntryObservation{HostEntryID: "old-entry", Key: "old", Content: "old body"}), observedAt).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectExec("INSERT INTO lorebook_reference_entries").
 		WithArgs(int64(16), "dddddddddddddddddddddddddddddddd", "old-entry", 0,
@@ -352,9 +376,10 @@ func TestApplyLorebookReferenceOlderRevocationCannotDisableNewerProjection(t *te
 		WillReturnRows(sqlmock.NewRows([]string{"scope_id", "enabled_modules_json", "scope_identity_json", "created_at", "updated_at"}).
 			AddRow(17, `[]`, identityJSON, observedAt, observedAt))
 	expectLatestLorebookReferenceAuthorityObservation(mock, 17, observedAt.Add(time.Minute))
+	expectStoredLorebooks(mock, "session-a")
 	mock.ExpectExec("INSERT INTO lorebook_reference_snapshots").
 		WithArgs("eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", int64(17), LorebookReferenceSnapshotContractV1,
-			LorebookConsentRevoked, LorebookObservationObserved, false, 0, `{}`, observedAt).
+			LorebookConsentRevoked, LorebookObservationObserved, false, 0, lorebookTestProvenance(t, `{}`), observedAt).
 		WillReturnResult(sqlmock.NewResult(0, 1))
 	mock.ExpectQuery(`SELECT COUNT\(\*\) FROM lorebook_reference_entries`).
 		WithArgs(int64(17)).
