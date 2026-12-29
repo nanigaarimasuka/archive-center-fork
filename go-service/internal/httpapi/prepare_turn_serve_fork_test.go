@@ -34,7 +34,6 @@ func servePreparedTurn(t *testing.T, s *Server, rec *httptest.ResponseRecorder, 
 		"critic_input_pack":     run.criticInputPack,
 		"reference_recall":      run.referenceRecall,
 		"primary_canon_base":    run.primaryCanonBase,
-		"progression_ledger":    run.progressionLedger,
 	} {
 		answer[key] = value
 	}

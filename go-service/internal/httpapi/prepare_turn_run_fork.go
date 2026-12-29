@@ -197,7 +197,6 @@ type prepareTurnRun struct {
 	supervisorInputPack       map[string]any
 	criticInputPack           map[string]any
 	injectionPack             map[string]any
-	progressionLedger         map[string]any
 
 	// From describeRetrieval.
 
@@ -1311,8 +1310,6 @@ func (run *prepareTurnRun) buildInputPacks() {
 	run.injectionPack["primary_canon_base_text"] = nilIfEmpty(run.primaryCanonBase.Text)
 	run.injectionPack["primary_canon_base_status"] = run.primaryCanonBase.Status
 	run.injectionPack["injection_text"] = nilIfEmpty(run.injectionText)
-
-	run.progressionLedger = buildProgressionLedger(run.sid, run.degraded, run.storylines, run.worldRules, run.pendingThreads, run.episodeSums, run.supportRecallLimit)
 }
 
 // prepareGuidance decides whether the Publisher may guide this turn.
@@ -1691,9 +1688,6 @@ func (run *prepareTurnRun) describeAnswer() {
 		run.boundedMemoryDeliveryLineage,
 		mapFromAny(mapFromAny(run.supervisorInputPack["llm_trace"])["provider_call_budget_ledger"]),
 	)
-	for k, v := range progressionLedgerTracePreviewFields(run.progressionLedger) {
-		run.tracePreview[k] = v
-	}
 	run.inputTransparencyModel = buildPrepareTurnInputTransparencyRenderModel(run.sid, run.turnIndex, run.rawUserInput, run.inputContextText, run.injectionEnabled, run.inputContextEnabled, run.inputContextTruncated, run.degraded, run.fallbackReason, run.injectionAssembly)
 	run.inputTransparencyModel["payload_application_plan"] = run.payloadApplicationPlan
 	run.inputTransparencyModel["memory_transport_plan"] = run.memoryTransportPlan

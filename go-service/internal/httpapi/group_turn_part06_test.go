@@ -1001,17 +1001,6 @@ func TestPrepareTurnDegradedFailOpenPreservesTruthFloor(t *testing.T) {
 		t.Fatalf("status = %v, want ok", resp["status"])
 	}
 
-	pl, ok := resp["progression_ledger"].(map[string]any)
-	if !ok {
-		t.Fatalf("progression_ledger missing")
-	}
-	if pl["would_write"] != false {
-		t.Fatalf("progression_ledger.would_write = %v, want false (truth floor must not be overwritten)", pl["would_write"])
-	}
-	if pl["status"] != "degraded" {
-		t.Fatalf("progression_ledger.status = %v, want degraded", pl["status"])
-	}
-
 	tracePreview, ok := resp["trace_preview"].(map[string]any)
 	if !ok {
 		t.Fatalf("trace_preview missing")

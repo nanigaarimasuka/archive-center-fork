@@ -106,29 +106,6 @@ func nonNilSlice[T any](items []T) []T {
 	return items
 }
 
-func asString(value any) string {
-	if s, ok := value.(string); ok {
-		return s
-	}
-	return ""
-}
-
-func asStringSlice(value any) []string {
-	if items, ok := value.([]string); ok {
-		return items
-	}
-	if items, ok := value.([]any); ok {
-		out := make([]string, 0, len(items))
-		for _, item := range items {
-			if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
-				out = append(out, strings.TrimSpace(s))
-			}
-		}
-		return out
-	}
-	return []string{}
-}
-
 // asAnySlice coerces a value to []any, returning an empty slice on failure.
 func asAnySlice(value any) []any {
 	if items, ok := value.([]any); ok {

@@ -92,7 +92,7 @@ func TestSeq15P152StableCurrentSnapshotFieldBoundary(t *testing.T) {
 			t.Fatalf("stable sheet must not own current snapshot field %q", forbidden)
 		}
 	}
-	stableRedirects := asStringSlice(asMap(stable["sparse_policy"])["dynamic_redirects"])
+	stableRedirects := stringsFromAny(asMap(stable["sparse_policy"])["dynamic_redirects"])
 	mustContainAll(t, stableRedirects, []string{"current_status", "relationship_lane", "latest_interaction_anchor", "appearance_snapshot"})
 }
 
@@ -198,8 +198,8 @@ func TestSeq15P154RelationDescriptorBandGranularity(t *testing.T) {
 			}
 		}
 	}
-	if summary := lane["descriptor_summary"]; !strings.Contains(asString(summary), "trust: high") {
-		t.Fatalf("descriptor_summary = %v, want primary readable band summary", summary)
+	if !strings.Contains(stringFromMap(lane, "descriptor_summary"), "trust: high") {
+		t.Fatalf("descriptor_summary = %v, want primary readable band summary", lane["descriptor_summary"])
 	}
 }
 
@@ -312,7 +312,7 @@ func TestSeq1415AuditCharactersRouteExposesClosedCharacterSurfaces(t *testing.T)
 			t.Fatalf("route stable sheet leaked current/dynamic key %q", forbidden)
 		}
 	}
-	stableRedirects := asStringSlice(asMap(stable["sparse_policy"])["dynamic_redirects"])
+	stableRedirects := stringsFromAny(asMap(stable["sparse_policy"])["dynamic_redirects"])
 	mustContainAll(t, stableRedirects, []string{"current_status", "relationship_lane", "latest_interaction_anchor", "appearance_snapshot"})
 
 	dynamic := asMap(item["dynamic_continuity_digest"])
@@ -334,7 +334,7 @@ func TestSeq1415AuditCharactersRouteExposesClosedCharacterSurfaces(t *testing.T)
 	if relationshipLane["surface_type"] != "relationship_lane" {
 		t.Fatalf("route relationship_lane surface_type = %v, want relationship_lane", relationshipLane["surface_type"])
 	}
-	primaryBands := asStringSlice(relationshipLane["primary_descriptor_bands"])
+	primaryBands := stringsFromAny(relationshipLane["primary_descriptor_bands"])
 	mustContainAll(t, primaryBands, []string{"trust: high", "closeness: guarded", "tension: low"})
 
 	anchor := asMap(item["latest_interaction_anchor"])

@@ -2268,3 +2268,27 @@ func stringFromAnyNullable(v any) string {
 	}
 	return strings.TrimSpace(fmt.Sprint(v))
 }
+
+func characterEventPriority(eventType string) int {
+	switch eventType {
+	case "relationship_shift":
+		return 0
+	case "personality_change":
+		return 1
+	case "appearance_change":
+		return 2
+	case "status_change":
+		return 3
+	default:
+		return 4
+	}
+}
+
+func firstNonEmptyString(items []string) string {
+	for _, s := range items {
+		if strings.TrimSpace(s) != "" {
+			return strings.TrimSpace(s)
+		}
+	}
+	return ""
+}
