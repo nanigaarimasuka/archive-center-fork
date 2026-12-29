@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"reflect"
 	"strings"
@@ -235,6 +236,48 @@ func TestExplorerReadsTurnsDirectlyIfItCan(t *testing.T) {
 		}
 		if got := fmt.Sprint(ids[0], ids[1], ids[2], " ", first); got != test.want || first != second || second != third {
 			t.Errorf("%v: %s, %v %v", test.err, got, second, third)
+		}
+	}
+}
+
+func TestOnlySuccessIsNoFailure(t *testing.T) {
+	for status, want := range map[int]bool{199: true, 200: false, 299: false, 300: true, 0: true} {
+		if proxyFailed(status) != want {
+			t.Errorf("%d", status)
+		}
+	}
+}
+
+func TestProviderAnswersWithoutUsage(t *testing.T) {
+	for answer, want := range map[string]any{`{"output_text":"ok"}`: nil, `{"output_text":"ok","usage":{}}`: nil, `{"output_text":"ok","usage":{"input_tokens":2}}`: map[string]any{"input_tokens": 2.0}} {
+		answerWith(t, "200 "+answer)
+		got, _, err := askOnce(proxyRequest("custom", "https://b.example/v1/responses", "m"), publisherPolicy)
+		if usage := got["usage"]; err != nil || !reflect.DeepEqual(usage, want) {
+			t.Errorf("%s: %v %v", answer, usage, err)
+		}
+	}
+}
+
+func TestGeminiThinksOnlyWithABudget(t *testing.T) {
+	asked := answerWith(t, "200 {}")
+	req := proxyRequest("gemini", "", "gemini-2.5-pro")
+	req.ReasoningEffort = strPtr("high")
+	if _, _, err := askOnce(req, publisherPolicy); err != nil || mapFromAny((*asked)[0].body["generationConfig"])["thinkingConfig"] != nil {
+		t.Errorf("%v %v", err, (*asked)[0].body)
+	}
+}
+
+func TestProviderCallTellsInTheLogWhetherItFailed(t *testing.T) {
+	var out strings.Builder
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&out, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(old) })
+	for answer, want := range map[string]string{`200 {"choices":[{"message":{"content":"ok"}}]}`: "status=200 failed=false", "500 {}": "status=500 failed=true"} {
+		out.Reset()
+		answerWith(t, answer)
+		_, _, _ = askOnce(proxyRequest("custom", "https://b.example/v1", "m"), publisherPolicy)
+		if !strings.Contains(out.String(), want) || strings.Contains(out.String(), "AI provider call failed") != strings.HasPrefix(answer, "5") {
+			t.Errorf("%s: %s", answer, out.String())
 		}
 	}
 }

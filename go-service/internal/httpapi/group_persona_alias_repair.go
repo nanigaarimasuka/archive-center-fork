@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 
 	"github.com/risulongmemory/archive-center-go/internal/store"
@@ -61,22 +62,15 @@ func (s *Server) buildSubjectiveEntityAliasRepairPlan(ctx context.Context, sourc
 	groups := map[string]*groupState{}
 	canonicalBySurface := s.characterCanonicalSurfaceMapForRead(ctx, sourceSID)
 	for _, memory := range memories {
-		originalOwnerKey := strings.TrimSpace(firstNonEmpty(memory.OwnerEntityKey, memory.PersonaEntityKey))
-		originalOwnerName := strings.TrimSpace(firstNonEmpty(memory.OwnerEntityName, memory.PersonaEntityName, originalOwnerKey))
-		ownerRole := strings.TrimSpace(memory.OwnerEntityRole)
-		if ownerRole == "" {
-			ownerRole = "protagonist"
-		}
-		ownerVisibility := strings.TrimSpace(memory.OwnerVisibility)
-		if ownerVisibility == "" {
-			ownerVisibility = "player_known"
-		}
+		originalOwnerKey, originalOwnerName := entityMemoryOwnerKey(memory), entityMemoryOwnerName(memory)
+		ownerRole := extractionFirstNonEmpty(memory.OwnerEntityRole, "protagonist")
+		ownerVisibility := extractionFirstNonEmpty(memory.OwnerVisibility, "player_known")
 		canonicalMemory := canonicalizeSubjectiveEntityMemoryWithReadMap(memory, canonicalBySurface)
-		canonicalKey := strings.TrimSpace(firstNonEmpty(canonicalMemory.OwnerEntityKey, canonicalMemory.PersonaEntityKey))
+		canonicalKey := entityMemoryOwnerKey(canonicalMemory)
 		if canonicalKey == "" {
 			continue
 		}
-		canonicalName := strings.TrimSpace(firstNonEmpty(canonicalMemory.OwnerEntityName, canonicalMemory.PersonaEntityName, canonicalKey))
+		canonicalName := entityMemoryOwnerName(canonicalMemory)
 		groupKey := canonicalKey + "\x1f" + ownerRole + "\x1f" + ownerVisibility
 		group := groups[groupKey]
 		if group == nil {
@@ -94,31 +88,15 @@ func (s *Server) buildSubjectiveEntityAliasRepairPlan(ctx context.Context, sourc
 		}
 		group.MemoryCount++
 		aliasKey := originalOwnerKey + "\x1f" + originalOwnerName
-		if idx, ok := group.aliasIndex[aliasKey]; ok {
-			group.Aliases[idx].Count++
-			if memory.ID > 0 {
-				group.Aliases[idx].MemoryIDs = append(group.Aliases[idx].MemoryIDs, memory.ID)
-			}
-			group.Aliases[idx].SourceTurns = appendUniqueInt(group.Aliases[idx].SourceTurns, memory.SourceTurn)
-			preview := truncateRunes(strings.TrimSpace(memory.MemoryText), 120)
-			if preview != "" {
-				group.Aliases[idx].MemoryPreviews = appendUniqueString(group.Aliases[idx].MemoryPreviews, preview)
-			}
-		} else {
-			group.aliasIndex[aliasKey] = len(group.Aliases)
-			ids := []int64{}
-			if memory.ID > 0 {
-				ids = append(ids, memory.ID)
-			}
+		idx, known := group.aliasIndex[aliasKey]
+		if !known {
+			idx = len(group.Aliases)
+			group.aliasIndex[aliasKey] = idx
 			group.Aliases = append(group.Aliases, subjectiveEntityAliasRepairAlias{
-				OwnerEntityKey:  originalOwnerKey,
-				OwnerEntityName: originalOwnerName,
-				Count:           1,
-				MemoryIDs:       ids,
-				SourceTurns:     []int{memory.SourceTurn},
-				MemoryPreviews:  []string{truncateRunes(strings.TrimSpace(memory.MemoryText), 120)},
+				OwnerEntityKey: originalOwnerKey, OwnerEntityName: originalOwnerName, MemoryPreviews: []string{},
 			})
 		}
+		group.Aliases[idx].add(memory)
 		if !subjectiveEntityMemoryOwnerNeedsRepair(memory, canonicalMemory) {
 			continue
 		}
@@ -168,6 +146,17 @@ func (s *Server) buildSubjectiveEntityAliasRepairPlan(ctx context.Context, sourc
 	return plan
 }
 
+func (alias *subjectiveEntityAliasRepairAlias) add(memory store.ProtagonistEntityMemory) {
+	alias.Count++
+	alias.MemoryIDs = append(alias.MemoryIDs, memory.ID)
+	if !slices.Contains(alias.SourceTurns, memory.SourceTurn) {
+		alias.SourceTurns = append(alias.SourceTurns, memory.SourceTurn)
+	}
+	if preview := truncateRunes(strings.TrimSpace(memory.MemoryText), 120); preview != "" {
+		alias.MemoryPreviews = appendUniqueString(alias.MemoryPreviews, preview)
+	}
+}
+
 func subjectiveEntityAliasRepairDecision(memory store.ProtagonistEntityMemory) (string, string) {
 	if subjectiveEntityMemoryHasAnyTag(memory, "confirmed_identity_alias_canonicalized") {
 		if strings.TrimSpace(memory.EvidenceExcerpt) != "" {
@@ -181,56 +170,24 @@ func subjectiveEntityAliasRepairDecision(memory store.ProtagonistEntityMemory) (
 	return "review_required", "name_similarity_without_confirmed_identity"
 }
 
-func appendUniqueInt(items []int, value int) []int {
-	for _, item := range items {
-		if item == value {
-			return items
-		}
-	}
-	return append(items, value)
-}
-
 func subjectiveEntityMemoryOwnerNeedsRepair(before, after store.ProtagonistEntityMemory) bool {
-	return strings.TrimSpace(firstNonEmpty(before.OwnerEntityKey, before.PersonaEntityKey)) != strings.TrimSpace(after.OwnerEntityKey) ||
-		strings.TrimSpace(firstNonEmpty(before.PersonaEntityKey, before.OwnerEntityKey)) != strings.TrimSpace(after.PersonaEntityKey) ||
-		strings.TrimSpace(firstNonEmpty(before.OwnerEntityName, before.PersonaEntityName)) != strings.TrimSpace(after.OwnerEntityName) ||
-		strings.TrimSpace(firstNonEmpty(before.PersonaEntityName, before.OwnerEntityName)) != strings.TrimSpace(after.PersonaEntityName)
+	return entityMemoryOwnerKey(before) != strings.TrimSpace(after.OwnerEntityKey) ||
+		extractionFirstNonEmpty(before.PersonaEntityKey, before.OwnerEntityKey) != strings.TrimSpace(after.PersonaEntityKey) ||
+		extractionFirstNonEmpty(before.OwnerEntityName, before.PersonaEntityName) != strings.TrimSpace(after.OwnerEntityName) ||
+		extractionFirstNonEmpty(before.PersonaEntityName, before.OwnerEntityName) != strings.TrimSpace(after.PersonaEntityName)
 }
 
 func subjectiveEntityAliasRepairTags(before, after store.ProtagonistEntityMemory) string {
-	seen := map[string]bool{}
-	tags := []string{}
-	add := func(tag string) {
-		tag = strings.TrimSpace(tag)
-		if tag == "" || seen[tag] {
-			return
-		}
-		seen[tag] = true
-		tags = append(tags, tag)
+	beforeKey, beforeName := entityMemoryOwnerKey(before), entityMemoryOwnerName(before)
+	afterKey, afterName := strings.TrimSpace(after.OwnerEntityKey), strings.TrimSpace(after.OwnerEntityName)
+	tags := append(entityMemoryTags(before), "subjective_entity_memory", "entity_alias_repaired", "owner_entity_key:"+afterKey, "owner_entity_name:"+afterName)
+	if beforeKey != afterKey {
+		tags = append(tags, "owner_entity_alias_key:"+beforeKey, "raw_owner_entity_key:"+beforeKey)
 	}
-	var existing []string
-	if err := json.Unmarshal([]byte(strings.TrimSpace(before.TagsJSON)), &existing); err == nil {
-		for _, tag := range existing {
-			add(tag)
-		}
+	if beforeName != afterName {
+		tags = append(tags, "owner_entity_alias:"+beforeName, "raw_owner_entity_name:"+beforeName)
 	}
-	beforeKey := strings.TrimSpace(firstNonEmpty(before.OwnerEntityKey, before.PersonaEntityKey))
-	beforeName := strings.TrimSpace(firstNonEmpty(before.OwnerEntityName, before.PersonaEntityName, beforeKey))
-	afterKey := strings.TrimSpace(after.OwnerEntityKey)
-	afterName := strings.TrimSpace(after.OwnerEntityName)
-	add("subjective_entity_memory")
-	add("entity_alias_repaired")
-	add("owner_entity_key:" + afterKey)
-	add("owner_entity_name:" + afterName)
-	if beforeKey != "" && beforeKey != afterKey {
-		add("owner_entity_alias_key:" + beforeKey)
-		add("raw_owner_entity_key:" + beforeKey)
-	}
-	if beforeName != "" && beforeName != afterName {
-		add("owner_entity_alias:" + beforeName)
-		add("raw_owner_entity_name:" + beforeName)
-	}
-	return mustCompactJSON(tags)
+	return mustCompactJSON(uniqueTags(tags))
 }
 
 func subjectiveEntityAliasRepairPolicy() map[string]any {
@@ -251,83 +208,58 @@ func subjectiveEntityAliasRepairPolicy() map[string]any {
 }
 
 func subjectiveEntityForceMergeTags(before store.ProtagonistEntityMemory, req subjectiveEntityForceMergeRequest) string {
-	seen := map[string]bool{}
-	tags := []string{}
-	add := func(tag string) {
-		tag = strings.TrimSpace(tag)
-		if tag == "" || seen[tag] {
-			return
-		}
-		seen[tag] = true
-		tags = append(tags, tag)
-	}
-	var existing []string
-	if err := json.Unmarshal([]byte(strings.TrimSpace(before.TagsJSON)), &existing); err == nil {
-		for _, tag := range existing {
-			add(tag)
+	tags := append(entityMemoryTags(before), "subjective_entity_memory", "entity_force_merged",
+		"owner_entity_key:"+req.TargetOwnerKey, "owner_entity_name:"+req.TargetOwnerName,
+		"owner_entity_role:"+req.TargetOwnerRole, "owner_visibility:"+req.TargetVisibility)
+	for _, change := range [][3]string{
+		{"force_merge_source_owner_key:", entityMemoryOwnerKey(before), req.TargetOwnerKey},
+		{"force_merge_source_owner_name:", entityMemoryOwnerName(before), req.TargetOwnerName},
+		{"force_merge_source_owner_role:", before.OwnerEntityRole, req.TargetOwnerRole},
+		{"force_merge_source_visibility:", before.OwnerVisibility, req.TargetVisibility},
+	} {
+		if old := change[1]; old != "" && old != change[2] {
+			tags = append(tags, change[0]+old)
 		}
 	}
-	beforeKey := strings.TrimSpace(firstNonEmpty(before.OwnerEntityKey, before.PersonaEntityKey))
-	beforeName := strings.TrimSpace(firstNonEmpty(before.OwnerEntityName, before.PersonaEntityName, beforeKey))
-	add("subjective_entity_memory")
-	add("entity_force_merged")
-	add("owner_entity_key:" + req.TargetOwnerKey)
-	add("owner_entity_name:" + req.TargetOwnerName)
-	add("owner_entity_role:" + req.TargetOwnerRole)
-	add("owner_visibility:" + req.TargetVisibility)
-	if beforeKey != "" && beforeKey != req.TargetOwnerKey {
-		add("force_merge_source_owner_key:" + beforeKey)
-	}
-	if beforeName != "" && beforeName != req.TargetOwnerName {
-		add("force_merge_source_owner_name:" + beforeName)
-	}
-	if before.OwnerEntityRole != "" && before.OwnerEntityRole != req.TargetOwnerRole {
-		add("force_merge_source_owner_role:" + before.OwnerEntityRole)
-	}
-	if before.OwnerVisibility != "" && before.OwnerVisibility != req.TargetVisibility {
-		add("force_merge_source_visibility:" + before.OwnerVisibility)
-	}
-	return mustCompactJSON(tags)
+	return mustCompactJSON(uniqueTags(tags))
 }
 
-func subjectiveEntityManualEditTags(rawJSON, ownerKey, ownerName string) string {
-	ownerKey = strings.TrimSpace(ownerKey)
-	ownerName = strings.TrimSpace(ownerName)
-	seen := map[string]bool{}
+func subjectiveEntityManualEditTags(existing []string, ownerKey, ownerName string) string {
 	tags := []string{}
-	add := func(tag string) {
+	for _, tag := range existing {
 		tag = strings.TrimSpace(tag)
-		if tag == "" || seen[tag] {
-			return
-		}
-		seen[tag] = true
-		tags = append(tags, tag)
-	}
-	var existing []string
-	if err := json.Unmarshal([]byte(strings.TrimSpace(rawJSON)), &existing); err == nil {
-		for _, tag := range existing {
-			tag = strings.TrimSpace(tag)
-			switch {
-			case strings.HasPrefix(tag, "owner_entity_key:"):
-				old := strings.TrimSpace(strings.TrimPrefix(tag, "owner_entity_key:"))
-				if old != "" && old != ownerKey {
-					add("owner_entity_alias_key:" + old)
-				}
-			case strings.HasPrefix(tag, "owner_entity_name:"):
-				old := strings.TrimSpace(strings.TrimPrefix(tag, "owner_entity_name:"))
-				if old != "" && old != ownerName {
-					add("owner_entity_alias:" + old)
-				}
-			default:
-				add(tag)
+		if old, ok := strings.CutPrefix(tag, "owner_entity_key:"); ok {
+			if old = strings.TrimSpace(old); old != "" && old != ownerKey {
+				tags = append(tags, "owner_entity_alias_key:"+old)
 			}
+		} else if old, ok := strings.CutPrefix(tag, "owner_entity_name:"); ok {
+			if old = strings.TrimSpace(old); old != "" && old != ownerName {
+				tags = append(tags, "owner_entity_alias:"+old)
+			}
+		} else {
+			tags = append(tags, tag)
 		}
 	}
-	add("subjective_entity_memory")
-	add("entity_manual_owner_edit")
-	add("owner_entity_key:" + ownerKey)
-	add("owner_entity_name:" + ownerName)
-	return mustCompactJSON(tags)
+	return mustCompactJSON(uniqueTags(append(tags, "subjective_entity_memory", "entity_manual_owner_edit", "owner_entity_key:"+ownerKey, "owner_entity_name:"+ownerName)))
+}
+
+// entityMemoryTags are the tags of a memory, none if they cannot be read.
+func entityMemoryTags(memory store.ProtagonistEntityMemory) []string {
+	var tags []string
+	_ = json.Unmarshal([]byte(memory.TagsJSON), &tags)
+	return tags
+}
+
+// uniqueTags gives every tag once, in the order they first come, without
+// spaces around them and without empty ones.
+func uniqueTags(tags []string) []string {
+	out := make([]string, 0, len(tags))
+	for _, tag := range tags {
+		if tag = strings.TrimSpace(tag); tag != "" && !slices.Contains(out, tag) {
+			out = append(out, tag)
+		}
+	}
+	return out
 }
 
 func subjectiveEntityForceMergePolicy() map[string]any {

@@ -18,7 +18,7 @@ func proxyCallOpenAILike(ctx context.Context, req dto.ProxyPluginMainRequest, en
 	}
 	call := &proxyOpenAILikeCall{
 		ctx: ctx, req: req, endpoint: endpoint, apiKey: apiKey, model: model, provider: provider, policy: policy,
-		requestedTokens: maxInt64(1, int64Value(req.MaxTokens, 1024)),
+		requestedTokens: max(1, int64Value(req.MaxTokens, 1024)),
 	}
 	if answer, status, err := call.buildRequest(); err != nil {
 		return answer, status, err
@@ -307,7 +307,7 @@ func (call *proxyOpenAILikeCall) send(retryBudget *llmRetryBudget) (map[string]a
 			return nil, http.StatusBadGateway, err
 		}
 	}
-	if status < 200 || status >= 300 {
+	if proxyFailed(status) {
 		return data, status, fmt.Errorf("%s", scrubProxySecret(proxyErrorDetail(status, data, raw), call.apiKey))
 	}
 	if data == nil {

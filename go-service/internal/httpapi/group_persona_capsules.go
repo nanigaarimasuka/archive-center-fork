@@ -1,35 +1,29 @@
 package httpapi
 
 import (
-	"encoding/json"
 	"errors"
 	"net/http"
-	"strconv"
 	"strings"
 
 	"github.com/risulongmemory/archive-center-go/internal/store"
 )
 
 func (s *Server) handleCreatePersonaCapsule(w http.ResponseWriter, r *http.Request) {
-	st, ok := s.personaCapsuleStore()
+	st, ok := s.personaCapsuleStore(w)
 	if !ok {
-		writeError(w, http.StatusNotImplemented, "persona_capsule_store_not_enabled", "persona capsule store is not enabled")
 		return
 	}
 	var req personaCapsuleCreateRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, CodeBadRequest, err.Error())
+	if !readPersonaRequest(w, r, &req) {
 		return
 	}
 	req.PersonaKey = strings.TrimSpace(req.PersonaKey)
 	req.SourceChatSessionID = strings.TrimSpace(req.SourceChatSessionID)
 	req.Title = strings.TrimSpace(req.Title)
-	if req.PersonaKey == "" {
-		writeError(w, http.StatusBadRequest, CodeMissingParam, "persona_key is required")
+	if !personaParam(w, "persona_key", req.PersonaKey) {
 		return
 	}
-	if req.SourceChatSessionID == "" {
-		writeError(w, http.StatusBadRequest, CodeMissingParam, "source_chat_session_id is required")
+	if !personaParam(w, "source_chat_session_id", req.SourceChatSessionID) {
 		return
 	}
 	if len(req.Entries) == 0 {
@@ -42,20 +36,15 @@ func (s *Server) handleCreatePersonaCapsule(w http.ResponseWriter, r *http.Reque
 		if text == "" {
 			continue
 		}
-		tagsJSON, err := json.Marshal(personaCapsuleEntryContractTags(req.Mode, raw.Portability, raw.Tags))
-		if err != nil {
-			writeError(w, http.StatusBadRequest, CodeBadRequest, "invalid tags")
-			return
-		}
 		entries = append(entries, store.PersonaMemoryEntry{
 			SourceMemoryType: strings.TrimSpace(raw.SourceMemoryType),
 			SourceMemoryID:   raw.SourceMemoryID,
 			SourceTurn:       raw.SourceTurn,
 			MemoryText:       text,
-			EmotionalWeight:  raw.EmotionalWeight,
+			EmotionalWeight:  clampUnitFloat(raw.EmotionalWeight),
 			Importance10:     clampPersonaImportance10(raw.Importance10),
 			Portability:      strings.TrimSpace(raw.Portability),
-			TagsJSON:         string(tagsJSON),
+			TagsJSON:         string(mustJSON(personaCapsuleEntryContractTags(req.Mode, raw.Portability, raw.Tags))),
 			EvidenceExcerpt:  strings.TrimSpace(raw.EvidenceExcerpt),
 			InjectionPolicy:  strings.TrimSpace(raw.InjectionPolicy),
 		})
@@ -85,40 +74,20 @@ func (s *Server) handleCreatePersonaCapsule(w http.ResponseWriter, r *http.Reque
 }
 
 func personaCapsuleEntryContractTags(mode, portability string, existing []string) []string {
-	seen := map[string]bool{}
-	out := make([]string, 0, len(existing)+2)
-	add := func(value string) {
-		value = strings.TrimSpace(value)
-		if value == "" || seen[value] {
-			return
-		}
-		seen[value] = true
-		out = append(out, value)
-	}
-	for _, tag := range existing {
-		add(tag)
-	}
-	mode = strings.ToLower(strings.TrimSpace(mode))
-	portability = strings.ToLower(strings.TrimSpace(portability))
-	protectedKind := ""
-	switch mode {
+	protectedKind := strings.ToLower(strings.TrimSpace(mode))
+	switch protectedKind {
 	case "full_loop_memory", "regression_recollection", "reincarnation_carryover", "isekai_carryover":
-		protectedKind = mode
+	default:
+		if protectedKind = strings.ToLower(strings.TrimSpace(portability)); protectedKind != "cross_world" {
+			return uniqueTags(existing)
+		}
 	}
-	if protectedKind == "" && portability == "cross_world" {
-		protectedKind = portability
-	}
-	if protectedKind != "" {
-		add("secret_guard")
-		add("protected_secret_kind:" + protectedKind)
-	}
-	return out
+	return uniqueTags(append(existing, "secret_guard", "protected_secret_kind:"+protectedKind))
 }
 
 func (s *Server) handleListPersonaCapsules(w http.ResponseWriter, r *http.Request) {
-	st, ok := s.personaCapsuleStore()
+	st, ok := s.personaCapsuleStore(w)
 	if !ok {
-		writeError(w, http.StatusNotImplemented, "persona_capsule_store_not_enabled", "persona capsule store is not enabled")
 		return
 	}
 	items, err := st.ListPersonaMemoryCapsules(r.Context(), store.PersonaCapsuleFilter{
@@ -139,23 +108,17 @@ func (s *Server) handleListPersonaCapsules(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Server) handleGetPersonaCapsule(w http.ResponseWriter, r *http.Request) {
-	st, ok := s.personaCapsuleStore()
+	st, ok := s.personaCapsuleStore(w)
 	if !ok {
-		writeError(w, http.StatusNotImplemented, "persona_capsule_store_not_enabled", "persona capsule store is not enabled")
 		return
 	}
-	capsuleID, err := personaCapsulePathID(r)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, CodeBadRequest, err.Error())
+	capsuleID, ok := personaCapsulePathID(w, r)
+	if !ok {
 		return
 	}
 	capsule, entries, err := st.GetPersonaMemoryCapsule(r.Context(), capsuleID)
 	if err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			writeError(w, http.StatusNotFound, CodeNotFound, "persona capsule not found")
-			return
-		}
-		writeInternalError(w, err.Error())
+		writePersonaCapsuleError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -167,46 +130,36 @@ func (s *Server) handleGetPersonaCapsule(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handleDeletePersonaCapsule(w http.ResponseWriter, r *http.Request) {
-	st, ok := s.personaCapsuleStore()
+	st, ok := s.personaCapsuleStore(w)
 	if !ok {
-		writeError(w, http.StatusNotImplemented, "persona_capsule_store_not_enabled", "persona capsule store is not enabled")
 		return
 	}
-	capsuleID, err := personaCapsulePathID(r)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, CodeBadRequest, err.Error())
+	capsuleID, ok := personaCapsulePathID(w, r)
+	if !ok {
 		return
 	}
 	if err := st.DeletePersonaMemoryCapsule(r.Context(), capsuleID); err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			writeError(w, http.StatusNotFound, CodeNotFound, "persona capsule not found")
-			return
-		}
-		writeInternalError(w, err.Error())
+		writePersonaCapsuleError(w, err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"status": "ok", "deleted": true, "capsule_id": capsuleID})
 }
 
 func (s *Server) handleAttachPersonaCapsule(w http.ResponseWriter, r *http.Request) {
-	st, ok := s.personaCapsuleStore()
+	st, ok := s.personaCapsuleStore(w)
 	if !ok {
-		writeError(w, http.StatusNotImplemented, "persona_capsule_store_not_enabled", "persona capsule store is not enabled")
 		return
 	}
-	capsuleID, err := personaCapsulePathID(r)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, CodeBadRequest, err.Error())
+	capsuleID, ok := personaCapsulePathID(w, r)
+	if !ok {
 		return
 	}
 	var req personaCapsuleAttachRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, CodeBadRequest, err.Error())
+	if !readPersonaRequest(w, r, &req) {
 		return
 	}
 	req.TargetChatSessionID = strings.TrimSpace(req.TargetChatSessionID)
-	if req.TargetChatSessionID == "" {
-		writeError(w, http.StatusBadRequest, CodeMissingParam, "target_chat_session_id is required")
+	if !personaParam(w, "target_chat_session_id", req.TargetChatSessionID) {
 		return
 	}
 	enabled := true
@@ -232,19 +185,16 @@ func (s *Server) handleAttachPersonaCapsule(w http.ResponseWriter, r *http.Reque
 }
 
 func (s *Server) handleDetachPersonaCapsule(w http.ResponseWriter, r *http.Request) {
-	st, ok := s.personaCapsuleStore()
+	st, ok := s.personaCapsuleStore(w)
 	if !ok {
-		writeError(w, http.StatusNotImplemented, "persona_capsule_store_not_enabled", "persona capsule store is not enabled")
 		return
 	}
-	capsuleID, err := personaCapsulePathID(r)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, CodeBadRequest, err.Error())
+	capsuleID, ok := personaCapsulePathID(w, r)
+	if !ok {
 		return
 	}
 	targetSID := strings.TrimSpace(r.URL.Query().Get("target_chat_session_id"))
-	if targetSID == "" {
-		writeError(w, http.StatusBadRequest, CodeMissingParam, "target_chat_session_id is required")
+	if !personaParam(w, "target_chat_session_id", targetSID) {
 		return
 	}
 	if err := st.DetachPersonaMemoryCapsule(r.Context(), capsuleID, targetSID); err != nil {
@@ -255,14 +205,12 @@ func (s *Server) handleDetachPersonaCapsule(w http.ResponseWriter, r *http.Reque
 }
 
 func (s *Server) handleListPersonaCapsuleAttachments(w http.ResponseWriter, r *http.Request) {
-	st, ok := s.personaCapsuleStore()
+	st, ok := s.personaCapsuleStore(w)
 	if !ok {
-		writeError(w, http.StatusNotImplemented, "persona_capsule_store_not_enabled", "persona capsule store is not enabled")
 		return
 	}
 	targetSID := strings.TrimSpace(r.URL.Query().Get("target_chat_session_id"))
-	if targetSID == "" {
-		writeError(w, http.StatusBadRequest, CodeMissingParam, "target_chat_session_id is required")
+	if !personaParam(w, "target_chat_session_id", targetSID) {
 		return
 	}
 	items, err := st.ListPersonaCapsuleAttachments(r.Context(), targetSID)
@@ -279,37 +227,27 @@ func (s *Server) handleListPersonaCapsuleAttachments(w http.ResponseWriter, r *h
 }
 
 func (s *Server) handleListAttachedPersonaEntries(w http.ResponseWriter, r *http.Request) {
-	st, ok := s.personaCapsuleStore()
+	st, ok := s.personaCapsuleStore(w)
 	if !ok {
-		writeError(w, http.StatusNotImplemented, "persona_capsule_store_not_enabled", "persona capsule store is not enabled")
 		return
 	}
 	targetSID := strings.TrimSpace(r.URL.Query().Get("target_chat_session_id"))
-	if targetSID == "" {
-		writeError(w, http.StatusBadRequest, CodeMissingParam, "target_chat_session_id is required")
+	if !personaParam(w, "target_chat_session_id", targetSID) {
 		return
 	}
-	requestedLimit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	queryLimit := requestedLimit
-	if requestedLimit > 0 && requestedLimit < int(^uint(0)>>1) {
-		queryLimit++
-	}
-	items, err := st.ListAttachedPersonaMemoryEntries(r.Context(), targetSID, queryLimit)
+	page := personaPageOf(r)
+	items, err := st.ListAttachedPersonaMemoryEntries(r.Context(), targetSID, page.query())
 	if err != nil {
 		writeInternalError(w, err.Error())
 		return
 	}
-	hasMore := requestedLimit > 0 && len(items) > requestedLimit
-	if hasMore {
-		items = items[:requestedLimit]
+	writePersonaPage(w, page, items, personaCapsuleSupportPolicy())
+}
+
+func writePersonaCapsuleError(w http.ResponseWriter, err error) {
+	if errors.Is(err, store.ErrNotFound) {
+		writeNotFound(w, "persona capsule not found")
+		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"status":          "ok",
-		"items":           items,
-		"count":           len(items),
-		"has_more":        hasMore,
-		"complete_result": requestedLimit <= 0 || !hasMore,
-		"selection_mode":  map[bool]string{true: "explicit_limit", false: "all_matching_rows"}[requestedLimit > 0],
-		"policy":          personaCapsuleSupportPolicy(),
-	})
+	writeInternalError(w, err.Error())
 }

@@ -3,8 +3,11 @@ package httpapi
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"math"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -111,112 +114,88 @@ type subjectiveEntityForceMergeRequest struct {
 	Limit               int      `json:"limit"`
 }
 
+// protagonistEntityMemoryUpdateRequest replaces a memory as a whole. Its
+// session and turn stay as they are.
 type protagonistEntityMemoryUpdateRequest struct {
-	PersonaEntityKey    string   `json:"persona_entity_key"`
-	PersonaEntityName   string   `json:"persona_entity_name"`
-	OwnerEntityKey      string   `json:"owner_entity_key"`
-	OwnerEntityName     string   `json:"owner_entity_name"`
-	OwnerEntityRole     string   `json:"owner_entity_role"`
-	OwnerVisibility     string   `json:"owner_visibility"`
-	SourceChatSessionID string   `json:"source_chat_session_id"`
-	SourceCharacterName string   `json:"source_character_name"`
-	MemoryText          string   `json:"memory_text"`
-	EvidenceExcerpt     string   `json:"evidence_excerpt"`
-	SecretGuard         bool     `json:"secret_guard"`
-	Portability         string   `json:"portability"`
-	TargetRevealPolicy  string   `json:"target_reveal_policy"`
-	Tags                []string `json:"tags"`
-	TagsJSON            string   `json:"tags_json"`
-	Importance10        float64  `json:"importance_10"`
-	EmotionalWeight     float64  `json:"emotional_weight"`
+	protagonistEntityMemoryRequest
+	TagsJSON string `json:"tags_json"`
 }
 
-func (s *Server) personaCapsuleStore() (store.PersonaCapsuleStore, bool) {
-	if s == nil || s.Store == nil {
-		return nil, false
+// personaCapsuleStore gives the store for capsules. If ok is false it has
+// answered that there is none; so do the two below.
+func (s *Server) personaCapsuleStore(w http.ResponseWriter) (st store.PersonaCapsuleStore, ok bool) {
+	if st, ok = s.Store.(store.PersonaCapsuleStore); !ok {
+		writeError(w, http.StatusNotImplemented, "persona_capsule_store_not_enabled", "persona capsule store is not enabled")
 	}
-	st, ok := s.Store.(store.PersonaCapsuleStore)
 	return st, ok
 }
 
-func (s *Server) protagonistEntityMemoryStore() (store.ProtagonistEntityMemoryStore, bool) {
-	if s == nil || s.Store == nil {
-		return nil, false
-	}
-	st, ok := s.Store.(store.ProtagonistEntityMemoryStore)
-	return st, ok
-}
-
-func (s *Server) handleCreateProtagonistEntityMemory(w http.ResponseWriter, r *http.Request) {
-	st, ok := s.protagonistEntityMemoryStore()
-	if !ok {
+func (s *Server) protagonistEntityMemoryStore(w http.ResponseWriter) (st store.ProtagonistEntityMemoryStore, ok bool) {
+	if st, ok = s.Store.(store.ProtagonistEntityMemoryStore); !ok {
 		writeError(w, http.StatusNotImplemented, "protagonist_entity_memory_store_not_enabled", "protagonist entity memory store is not enabled")
-		return
 	}
-	var req protagonistEntityMemoryRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, CodeBadRequest, err.Error())
-		return
+	return st, ok
+}
+
+// managedEntityMemory gives the store that can change single memories and the
+// one that the path names.
+func (s *Server) managedEntityMemory(w http.ResponseWriter, r *http.Request) (st store.ProtagonistEntityMemoryManagementStore, id int64, ok bool) {
+	if st, ok = s.Store.(store.ProtagonistEntityMemoryManagementStore); !ok {
+		writeError(w, http.StatusNotImplemented, "protagonist_entity_memory_management_store_not_enabled", "subjective entity memory management store is not enabled")
+		return nil, 0, false
 	}
-	req.PersonaEntityKey = strings.TrimSpace(req.PersonaEntityKey)
-	req.PersonaEntityName = strings.TrimSpace(req.PersonaEntityName)
-	req.OwnerEntityKey = strings.TrimSpace(req.OwnerEntityKey)
-	req.OwnerEntityName = strings.TrimSpace(req.OwnerEntityName)
+	id, ok = subjectiveEntityMemoryPathID(w, r)
+	return st, id, ok
+}
+
+func readPersonaRequest(w http.ResponseWriter, r *http.Request, req any) bool {
+	if err := json.NewDecoder(r.Body).Decode(req); err != nil {
+		writeBadRequest(w, err.Error())
+		return false
+	}
+	return true
+}
+
+// personaParam tells whether a needed value was given, and answers if not.
+func personaParam(w http.ResponseWriter, name, value string) bool {
+	if value == "" {
+		writeError(w, http.StatusBadRequest, CodeMissingParam, name+" is required")
+	}
+	return value != ""
+}
+
+// setOwner cleans the owner of a memory: what is missing of the key and the
+// name under one label is taken from the other, a missing name from the key.
+func (req *protagonistEntityMemoryRequest) setOwner(w http.ResponseWriter) bool {
+	req.OwnerEntityKey = extractionFirstNonEmpty(req.OwnerEntityKey, req.PersonaEntityKey)
+	req.PersonaEntityKey = extractionFirstNonEmpty(req.PersonaEntityKey, req.OwnerEntityKey)
+	req.OwnerEntityName = extractionFirstNonEmpty(req.OwnerEntityName, req.PersonaEntityName, req.PersonaEntityKey)
+	req.PersonaEntityName = extractionFirstNonEmpty(req.PersonaEntityName, req.OwnerEntityName)
 	req.OwnerEntityRole = normalizeSubjectiveEntityRole(req.OwnerEntityRole)
 	req.OwnerVisibility = normalizeSubjectiveEntityVisibility(req.OwnerVisibility)
 	req.SourceChatSessionID = strings.TrimSpace(req.SourceChatSessionID)
 	req.MemoryText = strings.TrimSpace(req.MemoryText)
-	if req.OwnerEntityKey == "" {
-		req.OwnerEntityKey = req.PersonaEntityKey
-	}
-	if req.PersonaEntityKey == "" {
-		req.PersonaEntityKey = req.OwnerEntityKey
-	}
-	if req.PersonaEntityKey == "" {
-		writeError(w, http.StatusBadRequest, CodeMissingParam, "owner_entity_key is required")
+	req.Portability = extractionFirstNonEmpty(req.Portability, "portable_persona_recollection")
+	return personaParam(w, "owner_entity_key", req.OwnerEntityKey)
+}
+
+func (s *Server) handleCreateProtagonistEntityMemory(w http.ResponseWriter, r *http.Request) {
+	st, ok := s.protagonistEntityMemoryStore(w)
+	if !ok {
 		return
 	}
-	if req.OwnerEntityName == "" {
-		req.OwnerEntityName = req.PersonaEntityName
-	}
-	if req.PersonaEntityName == "" {
-		req.PersonaEntityName = req.OwnerEntityName
-	}
-	if req.PersonaEntityName == "" {
-		req.PersonaEntityName = req.PersonaEntityKey
-	}
-	if req.OwnerEntityName == "" {
-		req.OwnerEntityName = req.OwnerEntityKey
-	}
-	if req.SourceChatSessionID == "" {
-		writeError(w, http.StatusBadRequest, CodeMissingParam, "source_chat_session_id is required")
-		return
-	}
-	if req.MemoryText == "" {
-		writeError(w, http.StatusBadRequest, CodeMissingParam, "memory_text is required")
+	var req protagonistEntityMemoryRequest
+	if !readPersonaRequest(w, r, &req) || !req.setOwner(w) ||
+		!personaParam(w, "source_chat_session_id", req.SourceChatSessionID) || !personaParam(w, "memory_text", req.MemoryText) {
 		return
 	}
 	canonicalOwner := s.canonicalSubjectiveEntityOwner(r.Context(), req.SourceChatSessionID, req.OwnerEntityKey, req.OwnerEntityName)
-	req.OwnerEntityKey = canonicalOwner.Key
-	req.PersonaEntityKey = canonicalOwner.Key
-	if canonicalOwner.Name != "" {
-		req.OwnerEntityName = canonicalOwner.Name
-		req.PersonaEntityName = canonicalOwner.Name
-	}
+	req.OwnerEntityKey, req.PersonaEntityKey = canonicalOwner.Key, canonicalOwner.Key
+	req.OwnerEntityName, req.PersonaEntityName = canonicalOwner.Name, canonicalOwner.Name
 	req.Tags = append(req.Tags, canonicalOwner.AliasTags...)
 	if canonicalOwner.Changed {
 		req.Tags = append(req.Tags, "entity_alias_canonicalized")
 	}
-	tagsJSON, err := json.Marshal(req.Tags)
-	if err != nil {
-		writeError(w, http.StatusBadRequest, CodeBadRequest, "invalid tags")
-		return
-	}
-	portability := strings.TrimSpace(req.Portability)
-	if portability == "" {
-		portability = "portable_persona_recollection"
-	}
-	targetRevealPolicy := normalizeTargetRevealPolicy(req.TargetRevealPolicy)
 	item, err := st.CreateProtagonistEntityMemory(r.Context(), &store.ProtagonistEntityMemory{
 		PersonaEntityKey:    req.PersonaEntityKey,
 		PersonaEntityName:   req.PersonaEntityName,
@@ -230,9 +209,9 @@ func (s *Server) handleCreateProtagonistEntityMemory(w http.ResponseWriter, r *h
 		MemoryText:          req.MemoryText,
 		EvidenceExcerpt:     strings.TrimSpace(req.EvidenceExcerpt),
 		SecretGuard:         req.SecretGuard,
-		Portability:         portability,
-		TargetRevealPolicy:  targetRevealPolicy,
-		TagsJSON:            string(tagsJSON),
+		Portability:         req.Portability,
+		TargetRevealPolicy:  normalizeTargetRevealPolicy(req.TargetRevealPolicy),
+		TagsJSON:            string(mustJSON(req.Tags)),
 		Importance10:        clampPersonaImportance10(req.Importance10),
 		EmotionalWeight:     clampUnitFloat(req.EmotionalWeight),
 	})
@@ -247,129 +226,106 @@ func (s *Server) handleCreateProtagonistEntityMemory(w http.ResponseWriter, r *h
 	})
 }
 
-func (s *Server) handleListProtagonistEntityMemories(w http.ResponseWriter, r *http.Request) {
-	st, ok := s.protagonistEntityMemoryStore()
-	if !ok {
-		writeError(w, http.StatusNotImplemented, "protagonist_entity_memory_store_not_enabled", "protagonist entity memory store is not enabled")
-		return
+// personaPage is how many rows a list was asked for; 0 is all of them.
+type personaPage int
+
+func personaPageOf(r *http.Request) personaPage {
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	return personaPage(max(limit, 0))
+}
+
+// query is the limit to read with: one more row tells whether there are more.
+func (page personaPage) query() int {
+	if page == 0 || page == math.MaxInt {
+		return int(page)
 	}
-	requestedLimit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-	queryLimit := requestedLimit
-	if requestedLimit > 0 && requestedLimit < int(^uint(0)>>1) {
-		queryLimit++
-	}
-	ownerEntityKey := strings.TrimSpace(r.URL.Query().Get("owner_entity_key"))
-	personaEntityKey := strings.TrimSpace(r.URL.Query().Get("persona_entity_key"))
-	if ownerEntityKey == "" {
-		ownerEntityKey = personaEntityKey
-	}
-	ownerEntityName := strings.TrimSpace(r.URL.Query().Get("owner_entity_name"))
-	items, err := s.listProtagonistEntityMemoriesByCanonicalOwner(r.Context(), st, store.ProtagonistEntityMemoryFilter{
-		PersonaEntityKey:    personaEntityKey,
-		OwnerEntityKey:      ownerEntityKey,
-		OwnerEntityRole:     normalizeSubjectiveEntityRoleFilter(r.URL.Query().Get("owner_entity_role")),
-		OwnerVisibility:     normalizeSubjectiveEntityVisibilityFilter(r.URL.Query().Get("owner_visibility")),
-		SourceChatSessionID: strings.TrimSpace(r.URL.Query().Get("source_chat_session_id")),
-		Limit:               queryLimit,
-	})
-	if err != nil {
-		writeInternalError(w, err.Error())
-		return
-	}
-	if ownerEntityName != "" {
-		exactName := comparableEntityKey(ownerEntityName)
-		filtered := make([]store.ProtagonistEntityMemory, 0, len(items))
-		for _, item := range items {
-			itemName := strings.TrimSpace(firstNonEmpty(item.OwnerEntityName, item.PersonaEntityName, item.OwnerEntityKey, item.PersonaEntityKey))
-			if comparableEntityKey(itemName) == exactName {
-				filtered = append(filtered, item)
-			}
-		}
-		items = filtered
-	}
-	hasMore := requestedLimit > 0 && len(items) > requestedLimit
-	if hasMore {
-		items = items[:requestedLimit]
+	return int(page) + 1
+}
+
+// writePersonaPage answers with the rows up to the limit.
+func writePersonaPage[T any](w http.ResponseWriter, page personaPage, items []T, policy map[string]any) {
+	hasMore, mode := false, "all_matching_rows"
+	if page > 0 {
+		hasMore, mode = len(items) > int(page), "explicit_limit"
+		items = items[:min(len(items), int(page))]
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":          "ok",
 		"items":           items,
 		"count":           len(items),
 		"has_more":        hasMore,
-		"complete_result": requestedLimit <= 0 || !hasMore,
-		"selection_mode":  map[bool]string{true: "explicit_limit", false: "all_matching_rows"}[requestedLimit > 0],
-		"policy":          protagonistEntityMemoryPolicy(),
+		"complete_result": !hasMore,
+		"selection_mode":  mode,
+		"policy":          policy,
 	})
 }
 
-func (s *Server) handlePatchProtagonistEntityMemory(w http.ResponseWriter, r *http.Request) {
-	managementStore, ok := s.Store.(store.ProtagonistEntityMemoryManagementStore)
+// entityMemoryOwnerKey and entityMemoryOwnerName tell whose memory it is; rows
+// from before there were owners name only the persona.
+func entityMemoryOwnerKey(memory store.ProtagonistEntityMemory) string {
+	return extractionFirstNonEmpty(memory.OwnerEntityKey, memory.PersonaEntityKey)
+}
+
+func entityMemoryOwnerName(memory store.ProtagonistEntityMemory) string {
+	return extractionFirstNonEmpty(memory.OwnerEntityName, memory.PersonaEntityName, memory.OwnerEntityKey, memory.PersonaEntityKey)
+}
+
+// entityMemoriesOfName keeps the memories of the owner with that name, all if
+// the name is empty.
+func entityMemoriesOfName(memories []store.ProtagonistEntityMemory, name string) []store.ProtagonistEntityMemory {
+	if name == "" {
+		return memories
+	}
+	wanted := comparableEntityKey(name)
+	return slices.DeleteFunc(memories, func(memory store.ProtagonistEntityMemory) bool {
+		return comparableEntityKey(entityMemoryOwnerName(memory)) != wanted
+	})
+}
+
+func (s *Server) handleListProtagonistEntityMemories(w http.ResponseWriter, r *http.Request) {
+	st, ok := s.protagonistEntityMemoryStore(w)
 	if !ok {
-		writeError(w, http.StatusNotImplemented, "protagonist_entity_memory_management_store_not_enabled", "subjective entity memory management store is not enabled")
 		return
 	}
-	memoryID, ok := subjectiveEntityMemoryPathID(w, r)
+	query, page := r.URL.Query(), personaPageOf(r)
+	personaEntityKey := strings.TrimSpace(query.Get("persona_entity_key"))
+	ownerEntityName := strings.TrimSpace(query.Get("owner_entity_name"))
+	filter := store.ProtagonistEntityMemoryFilter{
+		PersonaEntityKey:    personaEntityKey,
+		OwnerEntityKey:      extractionFirstNonEmpty(query.Get("owner_entity_key"), personaEntityKey),
+		OwnerEntityRole:     normalizeSubjectiveEntityRoleFilter(query.Get("owner_entity_role")),
+		OwnerVisibility:     normalizeSubjectiveEntityVisibilityFilter(query.Get("owner_visibility")),
+		SourceChatSessionID: strings.TrimSpace(query.Get("source_chat_session_id")),
+	}
+	// The name is looked at here, so a limit may count only what has it.
+	if ownerEntityName == "" {
+		filter.Limit = page.query()
+	}
+	items, err := s.listProtagonistEntityMemoriesByCanonicalOwner(r.Context(), st, filter)
+	if err != nil {
+		writeInternalError(w, err.Error())
+		return
+	}
+	writePersonaPage(w, page, entityMemoriesOfName(items, ownerEntityName), protagonistEntityMemoryPolicy())
+}
+
+func (s *Server) handlePatchProtagonistEntityMemory(w http.ResponseWriter, r *http.Request) {
+	st, memoryID, ok := s.managedEntityMemory(w, r)
 	if !ok {
 		return
 	}
 	var req protagonistEntityMemoryUpdateRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, CodeBadRequest, err.Error())
+	if !readPersonaRequest(w, r, &req) || !req.setOwner(w) || !personaParam(w, "memory_text", req.MemoryText) {
 		return
 	}
-	req.PersonaEntityKey = strings.TrimSpace(req.PersonaEntityKey)
-	req.PersonaEntityName = strings.TrimSpace(req.PersonaEntityName)
-	req.OwnerEntityKey = strings.TrimSpace(req.OwnerEntityKey)
-	req.OwnerEntityName = strings.TrimSpace(req.OwnerEntityName)
-	req.OwnerEntityRole = normalizeSubjectiveEntityRole(req.OwnerEntityRole)
-	req.OwnerVisibility = normalizeSubjectiveEntityVisibility(req.OwnerVisibility)
-	req.SourceCharacterName = strings.TrimSpace(req.SourceCharacterName)
-	req.SourceChatSessionID = strings.TrimSpace(req.SourceChatSessionID)
-	req.MemoryText = strings.TrimSpace(req.MemoryText)
-	if req.OwnerEntityKey == "" {
-		req.OwnerEntityKey = req.PersonaEntityKey
-	}
-	if req.PersonaEntityKey == "" {
-		req.PersonaEntityKey = req.OwnerEntityKey
-	}
-	if req.PersonaEntityKey == "" {
-		writeError(w, http.StatusBadRequest, CodeMissingParam, "owner_entity_key is required")
-		return
-	}
-	if req.OwnerEntityName == "" {
-		req.OwnerEntityName = req.PersonaEntityName
-	}
-	if req.PersonaEntityName == "" {
-		req.PersonaEntityName = req.OwnerEntityName
-	}
-	if req.PersonaEntityName == "" {
-		req.PersonaEntityName = req.PersonaEntityKey
-	}
-	if req.OwnerEntityName == "" {
-		req.OwnerEntityName = req.OwnerEntityKey
-	}
-	if req.MemoryText == "" {
-		writeError(w, http.StatusBadRequest, CodeMissingParam, "memory_text is required")
-		return
-	}
-	tagsJSON := strings.TrimSpace(req.TagsJSON)
-	if tagsJSON == "" {
-		encoded, err := json.Marshal(req.Tags)
-		if err != nil {
-			writeError(w, http.StatusBadRequest, CodeBadRequest, "invalid tags")
+	if req.TagsJSON = strings.TrimSpace(req.TagsJSON); req.TagsJSON != "" {
+		req.Tags = nil
+		if json.Unmarshal([]byte(req.TagsJSON), &req.Tags) != nil {
+			writeBadRequest(w, "tags_json must be a JSON list of texts")
 			return
 		}
-		tagsJSON = string(encoded)
-	} else if !json.Valid([]byte(tagsJSON)) {
-		writeError(w, http.StatusBadRequest, CodeBadRequest, "tags_json must be valid JSON")
-		return
 	}
-	tagsJSON = subjectiveEntityManualEditTags(tagsJSON, req.OwnerEntityKey, req.OwnerEntityName)
-	portability := strings.TrimSpace(req.Portability)
-	if portability == "" {
-		portability = "portable_persona_recollection"
-	}
-	update := store.ProtagonistEntityMemoryUpdate{
+	if !answerEntityMemoryChange(w, st.UpdateProtagonistEntityMemory(r.Context(), store.ProtagonistEntityMemoryUpdate{
 		ID:                  memoryID,
 		PersonaEntityKey:    req.PersonaEntityKey,
 		PersonaEntityName:   req.PersonaEntityName,
@@ -377,22 +333,16 @@ func (s *Server) handlePatchProtagonistEntityMemory(w http.ResponseWriter, r *ht
 		OwnerEntityName:     req.OwnerEntityName,
 		OwnerEntityRole:     req.OwnerEntityRole,
 		OwnerVisibility:     req.OwnerVisibility,
-		SourceCharacterName: req.SourceCharacterName,
+		SourceCharacterName: strings.TrimSpace(req.SourceCharacterName),
 		MemoryText:          req.MemoryText,
 		EvidenceExcerpt:     strings.TrimSpace(req.EvidenceExcerpt),
 		SecretGuard:         req.SecretGuard,
-		Portability:         portability,
+		Portability:         req.Portability,
 		TargetRevealPolicy:  normalizeTargetRevealPolicy(req.TargetRevealPolicy),
-		TagsJSON:            tagsJSON,
+		TagsJSON:            subjectiveEntityManualEditTags(req.Tags, req.OwnerEntityKey, req.OwnerEntityName),
 		Importance10:        clampPersonaImportance10(req.Importance10),
 		EmotionalWeight:     clampUnitFloat(req.EmotionalWeight),
-	}
-	if err := managementStore.UpdateProtagonistEntityMemory(r.Context(), update); err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			writeJSON(w, http.StatusNotFound, map[string]any{"detail": "Not Found"})
-			return
-		}
-		writeInternalError(w, err.Error())
+	})) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -408,22 +358,20 @@ func (s *Server) handlePatchProtagonistEntityMemory(w http.ResponseWriter, r *ht
 	})
 }
 
-func (s *Server) handleDeleteProtagonistEntityMemory(w http.ResponseWriter, r *http.Request) {
-	managementStore, ok := s.Store.(store.ProtagonistEntityMemoryManagementStore)
-	if !ok {
-		writeError(w, http.StatusNotImplemented, "protagonist_entity_memory_management_store_not_enabled", "subjective entity memory management store is not enabled")
-		return
-	}
-	memoryID, ok := subjectiveEntityMemoryPathID(w, r)
-	if !ok {
-		return
-	}
-	if err := managementStore.DeleteProtagonistEntityMemory(r.Context(), memoryID); err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			writeJSON(w, http.StatusNotFound, map[string]any{"detail": "Not Found"})
-			return
-		}
+// answerEntityMemoryChange tells whether a memory was changed, and answers if not.
+func answerEntityMemoryChange(w http.ResponseWriter, err error) bool {
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		writeJSON(w, http.StatusNotFound, map[string]any{"detail": "Not Found"})
+	case err != nil:
 		writeInternalError(w, err.Error())
+	}
+	return err == nil
+}
+
+func (s *Server) handleDeleteProtagonistEntityMemory(w http.ResponseWriter, r *http.Request) {
+	st, memoryID, ok := s.managedEntityMemory(w, r)
+	if !ok || !answerEntityMemoryChange(w, st.DeleteProtagonistEntityMemory(r.Context(), memoryID)) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -438,14 +386,12 @@ func (s *Server) handleDeleteProtagonistEntityMemory(w http.ResponseWriter, r *h
 }
 
 func (s *Server) handleListSubjectiveEntityMemoryEntities(w http.ResponseWriter, r *http.Request) {
-	st, ok := s.protagonistEntityMemoryStore()
+	st, ok := s.protagonistEntityMemoryStore(w)
 	if !ok {
-		writeError(w, http.StatusNotImplemented, "protagonist_entity_memory_store_not_enabled", "protagonist entity memory store is not enabled")
 		return
 	}
 	sourceSID := strings.TrimSpace(r.URL.Query().Get("source_chat_session_id"))
-	if sourceSID == "" {
-		writeError(w, http.StatusBadRequest, CodeMissingParam, "source_chat_session_id is required")
+	if !personaParam(w, "source_chat_session_id", sourceSID) {
 		return
 	}
 	memories, err := st.ListProtagonistEntityMemories(r.Context(), store.ProtagonistEntityMemoryFilter{
@@ -465,19 +411,16 @@ func (s *Server) handleListSubjectiveEntityMemoryEntities(w http.ResponseWriter,
 }
 
 func (s *Server) handleCreateSubjectiveEntityMemoryCapsule(w http.ResponseWriter, r *http.Request) {
-	entityStore, ok := s.protagonistEntityMemoryStore()
+	entityStore, ok := s.protagonistEntityMemoryStore(w)
 	if !ok {
-		writeError(w, http.StatusNotImplemented, "protagonist_entity_memory_store_not_enabled", "protagonist entity memory store is not enabled")
 		return
 	}
-	capsuleStore, ok := s.personaCapsuleStore()
+	capsuleStore, ok := s.personaCapsuleStore(w)
 	if !ok {
-		writeError(w, http.StatusNotImplemented, "persona_capsule_store_not_enabled", "persona capsule store is not enabled")
 		return
 	}
 	var req subjectiveEntityMemoryCapsuleRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, CodeBadRequest, err.Error())
+	if !readPersonaRequest(w, r, &req) {
 		return
 	}
 	req.OwnerEntityKey = strings.TrimSpace(req.OwnerEntityKey)
@@ -485,19 +428,13 @@ func (s *Server) handleCreateSubjectiveEntityMemoryCapsule(w http.ResponseWriter
 	req.OwnerEntityRole = normalizeSubjectiveEntityRoleFilter(req.OwnerEntityRole)
 	req.OwnerVisibility = normalizeSubjectiveEntityVisibilityFilter(req.OwnerVisibility)
 	req.SourceChatSessionID = strings.TrimSpace(req.SourceChatSessionID)
-	req.SourceCharacterName = strings.TrimSpace(req.SourceCharacterName)
 	req.TargetRevealPolicy = normalizeTargetRevealPolicy(req.TargetRevealPolicy)
-	if req.OwnerEntityKey == "" {
-		writeError(w, http.StatusBadRequest, CodeMissingParam, "owner_entity_key is required")
-		return
-	}
-	if req.SourceChatSessionID == "" {
-		writeError(w, http.StatusBadRequest, CodeMissingParam, "source_chat_session_id is required")
+	if !personaParam(w, "owner_entity_key", req.OwnerEntityKey) || !personaParam(w, "source_chat_session_id", req.SourceChatSessionID) {
 		return
 	}
 	canonicalOwner := s.canonicalSubjectiveEntityOwner(r.Context(), req.SourceChatSessionID, req.OwnerEntityKey, req.OwnerEntityName)
 	req.OwnerEntityKey = canonicalOwner.Key
-	if canonicalOwner.Name != "" && (req.OwnerEntityName != "" || canonicalOwner.Name != canonicalOwner.Key) {
+	if req.OwnerEntityName != "" || canonicalOwner.Name != canonicalOwner.Key {
 		req.OwnerEntityName = canonicalOwner.Name
 	}
 	idSet := map[int64]bool{}
@@ -517,50 +454,22 @@ func (s *Server) handleCreateSubjectiveEntityMemoryCapsule(w http.ResponseWriter
 		writeInternalError(w, err.Error())
 		return
 	}
-	if req.OwnerEntityName != "" {
-		exactName := comparableEntityKey(req.OwnerEntityName)
-		filtered := make([]store.ProtagonistEntityMemory, 0, len(memories))
-		for _, memory := range memories {
-			memoryName := strings.TrimSpace(firstNonEmpty(memory.OwnerEntityName, memory.PersonaEntityName, memory.OwnerEntityKey, memory.PersonaEntityKey))
-			if comparableEntityKey(memoryName) == exactName {
-				filtered = append(filtered, memory)
-			}
-		}
-		memories = filtered
-	}
+	memories = slices.DeleteFunc(entityMemoriesOfName(memories, req.OwnerEntityName), func(memory store.ProtagonistEntityMemory) bool {
+		return !autoSelect && !idSet[memory.ID] || strings.TrimSpace(memory.MemoryText) == ""
+	})
+	req.setScope(memories)
 	entries := make([]store.PersonaMemoryEntry, 0, len(memories))
 	sourceMemoryIDs := []int64{}
 	for _, memory := range memories {
-		if !autoSelect && !idSet[memory.ID] {
-			continue
-		}
-		text := strings.TrimSpace(memory.MemoryText)
-		if text == "" {
-			continue
-		}
-		if req.OwnerEntityName == "" {
-			req.OwnerEntityName = strings.TrimSpace(firstNonEmpty(memory.OwnerEntityName, memory.PersonaEntityName, req.OwnerEntityKey))
-		}
-		if req.OwnerEntityRole == "" {
-			req.OwnerEntityRole = strings.TrimSpace(firstNonEmpty(memory.OwnerEntityRole, "protagonist"))
-		}
-		if req.OwnerVisibility == "" {
-			req.OwnerVisibility = strings.TrimSpace(firstNonEmpty(memory.OwnerVisibility, "player_known"))
-		}
-		tagsJSON, err := json.Marshal(subjectiveEntityCapsuleTags(memory, req))
-		if err != nil {
-			writeError(w, http.StatusBadRequest, CodeBadRequest, "invalid tags")
-			return
-		}
 		entries = append(entries, store.PersonaMemoryEntry{
 			SourceMemoryType: "subjective_entity_memory",
 			SourceMemoryID:   memory.ID,
 			SourceTurn:       memory.SourceTurn,
-			MemoryText:       text,
+			MemoryText:       strings.TrimSpace(memory.MemoryText),
 			EmotionalWeight:  clampUnitFloat(memory.EmotionalWeight),
 			Importance10:     clampPersonaImportance10(memory.Importance10),
 			Portability:      subjectiveEntityCapsulePortability(memory, req),
-			TagsJSON:         string(tagsJSON),
+			TagsJSON:         string(mustJSON(subjectiveEntityCapsuleTags(memory, req))),
 			EvidenceExcerpt:  strings.TrimSpace(memory.EvidenceExcerpt),
 			InjectionPolicy:  subjectiveEntityCapsuleInjectionPolicy(memory, req),
 		})
@@ -570,28 +479,13 @@ func (s *Server) handleCreateSubjectiveEntityMemoryCapsule(w http.ResponseWriter
 		writeError(w, http.StatusBadRequest, CodeMissingParam, "no matching subjective entity memories found for this owner/source scope")
 		return
 	}
-	if req.OwnerEntityName == "" {
-		req.OwnerEntityName = req.OwnerEntityKey
-	}
-	title := strings.TrimSpace(req.Title)
-	if title == "" {
-		title = req.OwnerEntityName + " private recollection capsule"
-	}
-	mode := strings.TrimSpace(req.Mode)
-	if mode == "" {
-		mode = subjectiveEntityCapsuleMode(req)
-	}
-	summary := strings.TrimSpace(req.Summary)
-	if summary == "" {
-		summary = req.OwnerEntityName + " subjective recollections from " + req.SourceChatSessionID
-	}
 	capsule, err := capsuleStore.CreatePersonaMemoryCapsule(r.Context(), &store.PersonaMemoryCapsule{
 		PersonaKey:          req.OwnerEntityKey,
 		SourceChatSessionID: req.SourceChatSessionID,
-		SourceCharacterName: firstNonEmpty(req.SourceCharacterName, req.OwnerEntityName),
-		Title:               title,
-		Mode:                mode,
-		Summary:             summary,
+		SourceCharacterName: extractionFirstNonEmpty(req.SourceCharacterName, req.OwnerEntityName),
+		Title:               extractionFirstNonEmpty(req.Title, req.OwnerEntityName+" private recollection capsule"),
+		Mode:                extractionFirstNonEmpty(req.Mode, subjectiveEntityCapsuleMode(req)),
+		Summary:             extractionFirstNonEmpty(req.Summary, req.OwnerEntityName+" subjective recollections from "+req.SourceChatSessionID),
 	}, entries)
 	if err != nil {
 		writeInternalError(w, err.Error())
@@ -608,23 +502,39 @@ func (s *Server) handleCreateSubjectiveEntityMemoryCapsule(w http.ResponseWriter
 	})
 }
 
+// setScope fills in what the request leaves open about the owner from the
+// memories that go into the capsule. If one of them is private, all count as
+// private: a capsule has one owner scope, and it must not give a secret away.
+func (req *subjectiveEntityMemoryCapsuleRequest) setScope(memories []store.ProtagonistEntityMemory) {
+	names, roles, visibilities := []string{req.OwnerEntityName}, []string{req.OwnerEntityRole}, []string{req.OwnerVisibility}
+	for _, memory := range memories {
+		names = append(names, memory.OwnerEntityName, memory.PersonaEntityName)
+		roles = append(roles, memory.OwnerEntityRole)
+		visibilities = append(visibilities, memory.OwnerVisibility)
+	}
+	if req.OwnerEntityRole == "" && slices.Contains(roles, "npc") {
+		req.OwnerEntityRole = "npc"
+	}
+	if req.OwnerVisibility == "" && slices.Contains(visibilities, "owner_private") {
+		req.OwnerVisibility = "owner_private"
+	}
+	req.OwnerEntityName = extractionFirstNonEmpty(append(names, req.OwnerEntityKey)...)
+	req.OwnerEntityRole = extractionFirstNonEmpty(append([]string{req.OwnerEntityRole}, append(roles, "protagonist")...)...)
+	req.OwnerVisibility = extractionFirstNonEmpty(append([]string{req.OwnerVisibility}, append(visibilities, "player_known")...)...)
+}
+
 func (s *Server) handleRepairSubjectiveEntityMemoryAliases(w http.ResponseWriter, r *http.Request) {
-	st, ok := s.protagonistEntityMemoryStore()
+	st, ok := s.protagonistEntityMemoryStore(w)
 	if !ok {
-		writeError(w, http.StatusNotImplemented, "protagonist_entity_memory_store_not_enabled", "protagonist entity memory store is not enabled")
 		return
 	}
 	var req subjectiveEntityAliasRepairRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil && !errors.Is(err, io.EOF) {
-		writeError(w, http.StatusBadRequest, CodeBadRequest, err.Error())
+		writeBadRequest(w, err.Error())
 		return
 	}
-	if req.SourceChatSessionID == "" {
-		req.SourceChatSessionID = r.URL.Query().Get("source_chat_session_id")
-	}
-	req.SourceChatSessionID = strings.TrimSpace(req.SourceChatSessionID)
-	if req.SourceChatSessionID == "" {
-		writeError(w, http.StatusBadRequest, CodeMissingParam, "source_chat_session_id is required")
+	req.SourceChatSessionID = extractionFirstNonEmpty(req.SourceChatSessionID, r.URL.Query().Get("source_chat_session_id"))
+	if !personaParam(w, "source_chat_session_id", req.SourceChatSessionID) {
 		return
 	}
 	if v := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("apply"))); v == "true" || v == "1" || v == "yes" {
@@ -639,8 +549,7 @@ func (s *Server) handleRepairSubjectiveEntityMemoryAliases(w http.ResponseWriter
 		return
 	}
 	plan := s.buildSubjectiveEntityAliasRepairPlan(r.Context(), req.SourceChatSessionID, memories)
-	updated := 0
-	updateErrors := []string{}
+	var done entityMemoryUpdates
 	if req.Apply && len(plan.Changes) > 0 {
 		repairStore, ok := s.Store.(store.ProtagonistEntityMemoryRepairStore)
 		if !ok {
@@ -648,23 +557,17 @@ func (s *Server) handleRepairSubjectiveEntityMemoryAliases(w http.ResponseWriter
 			return
 		}
 		for _, change := range plan.Changes {
-			err := repairStore.UpdateProtagonistEntityMemoryOwner(r.Context(), store.ProtagonistEntityMemoryOwnerUpdate{
+			done.add(change.ID, repairStore.UpdateProtagonistEntityMemoryOwner(r.Context(), store.ProtagonistEntityMemoryOwnerUpdate{
 				ID:                change.ID,
 				PersonaEntityKey:  change.ToOwnerKey,
 				PersonaEntityName: change.ToOwnerName,
 				OwnerEntityKey:    change.ToOwnerKey,
 				OwnerEntityName:   change.ToOwnerName,
 				TagsJSON:          change.TargetTagsJSON,
-			})
-			if err != nil {
-				updateErrors = append(updateErrors, err.Error())
-				continue
-			}
-			updated++
+			}))
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"status":                 "ok",
+	done.write(w, map[string]any{
 		"source_chat_session_id": req.SourceChatSessionID,
 		"dry_run_only":           !req.Apply,
 		"apply":                  req.Apply,
@@ -672,17 +575,40 @@ func (s *Server) handleRepairSubjectiveEntityMemoryAliases(w http.ResponseWriter
 		"alias_group_count":      len(plan.Groups),
 		"repairable_count":       len(plan.Changes),
 		"review_required_count":  plan.ReviewRequiredCount,
-		"updated_count":          updated,
-		"errors":                 updateErrors,
 		"groups":                 plan.Groups,
 		"policy":                 subjectiveEntityAliasRepairPolicy(),
 	})
 }
 
+// entityMemoryUpdates collects how the changes of several memories went. Each
+// is made on its own, so some can be done while others are not.
+type entityMemoryUpdates struct {
+	ids      []int64
+	failures []string
+}
+
+func (done *entityMemoryUpdates) add(id int64, err error) {
+	if err != nil {
+		done.failures = append(done.failures, err.Error())
+		return
+	}
+	done.ids = append(done.ids, id)
+}
+
+func (done *entityMemoryUpdates) write(w http.ResponseWriter, answer map[string]any) {
+	answer["status"] = "ok"
+	answer["updated_count"] = len(done.ids)
+	answer["errors"] = append([]string{}, done.failures...)
+	if failed := len(done.failures); failed > 0 {
+		answer["status"] = "partial_error"
+		answer["error"] = fmt.Sprintf("%d of %d memories could not be changed: %s", failed, failed+len(done.ids), done.failures[0])
+	}
+	writeJSON(w, http.StatusOK, answer)
+}
+
 func (s *Server) handleForceMergeSubjectiveEntityMemories(w http.ResponseWriter, r *http.Request) {
-	st, ok := s.protagonistEntityMemoryStore()
+	st, ok := s.protagonistEntityMemoryStore(w)
 	if !ok {
-		writeError(w, http.StatusNotImplemented, "protagonist_entity_memory_store_not_enabled", "protagonist entity memory store is not enabled")
 		return
 	}
 	repairStore, ok := s.Store.(store.ProtagonistEntityMemoryRepairStore)
@@ -691,8 +617,7 @@ func (s *Server) handleForceMergeSubjectiveEntityMemories(w http.ResponseWriter,
 		return
 	}
 	var req subjectiveEntityForceMergeRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeError(w, http.StatusBadRequest, CodeBadRequest, err.Error())
+	if !readPersonaRequest(w, r, &req) {
 		return
 	}
 	req.SourceChatSessionID = strings.TrimSpace(req.SourceChatSessionID)
@@ -700,24 +625,28 @@ func (s *Server) handleForceMergeSubjectiveEntityMemories(w http.ResponseWriter,
 	req.TargetOwnerName = strings.TrimSpace(req.TargetOwnerName)
 	req.TargetOwnerRole = normalizeSubjectiveEntityRole(req.TargetOwnerRole)
 	req.TargetVisibility = normalizeSubjectiveEntityVisibility(req.TargetVisibility)
-	if req.SourceChatSessionID == "" {
-		writeError(w, http.StatusBadRequest, CodeMissingParam, "source_chat_session_id is required")
+	if !personaParam(w, "source_chat_session_id", req.SourceChatSessionID) || !personaParam(w, "target_owner_key", req.TargetOwnerKey) {
 		return
 	}
-	if req.TargetOwnerKey == "" {
-		writeError(w, http.StatusBadRequest, CodeMissingParam, "target_owner_key is required")
+	sourceKeys, sourceIDs := map[string]bool{}, map[int64]bool{}
+	for _, key := range req.SourceOwnerKeys {
+		if key = strings.TrimSpace(key); key != "" {
+			sourceKeys[key] = true
+		}
+	}
+	for _, id := range req.MemoryIDs {
+		if id > 0 {
+			sourceIDs[id] = true
+		}
+	}
+	if len(sourceKeys)+len(sourceIDs) == 0 {
+		writeError(w, http.StatusBadRequest, CodeMissingParam, "source_owner_keys or memory_ids is required")
 		return
 	}
 	canonicalTarget := s.canonicalSubjectiveEntityOwner(r.Context(), req.SourceChatSessionID, req.TargetOwnerKey, req.TargetOwnerName)
 	req.TargetOwnerKey = canonicalTarget.Key
 	if req.TargetOwnerName == "" || canonicalTarget.Changed {
-		req.TargetOwnerName = strings.TrimSpace(firstNonEmpty(canonicalTarget.Name, req.TargetOwnerName, req.TargetOwnerKey))
-	}
-	if req.TargetOwnerRole == "" {
-		req.TargetOwnerRole = "protagonist"
-	}
-	if req.TargetVisibility == "" {
-		req.TargetVisibility = "player_known"
+		req.TargetOwnerName = canonicalTarget.Name
 	}
 	memories, err := st.ListProtagonistEntityMemories(r.Context(), store.ProtagonistEntityMemoryFilter{
 		SourceChatSessionID: req.SourceChatSessionID,
@@ -727,37 +656,12 @@ func (s *Server) handleForceMergeSubjectiveEntityMemories(w http.ResponseWriter,
 		writeInternalError(w, err.Error())
 		return
 	}
-	sourceKeys := map[string]bool{}
-	for _, key := range req.SourceOwnerKeys {
-		key = strings.TrimSpace(key)
-		if key != "" {
-			sourceKeys[key] = true
-		}
-	}
-	sourceIDs := map[int64]bool{}
-	for _, id := range req.MemoryIDs {
-		if id > 0 {
-			sourceIDs[id] = true
-		}
-	}
-	if len(sourceKeys) == 0 && len(sourceIDs) == 0 {
-		writeError(w, http.StatusBadRequest, CodeMissingParam, "source_owner_keys or memory_ids is required")
-		return
-	}
-	updated := 0
-	updateErrors := []string{}
-	changedIDs := []int64{}
+	var done entityMemoryUpdates
 	for _, memory := range memories {
-		ownerKey := strings.TrimSpace(firstNonEmpty(memory.OwnerEntityKey, memory.PersonaEntityKey))
-		selected := (memory.ID > 0 && sourceIDs[memory.ID]) || sourceKeys[ownerKey]
-		if !selected {
+		if !sourceIDs[memory.ID] && !sourceKeys[entityMemoryOwnerKey(memory)] {
 			continue
 		}
-		if memory.ID <= 0 {
-			continue
-		}
-		tagsJSON := subjectiveEntityForceMergeTags(memory, req)
-		err := repairStore.UpdateProtagonistEntityMemoryOwner(r.Context(), store.ProtagonistEntityMemoryOwnerUpdate{
+		done.add(memory.ID, repairStore.UpdateProtagonistEntityMemoryOwner(r.Context(), store.ProtagonistEntityMemoryOwnerUpdate{
 			ID:                memory.ID,
 			PersonaEntityKey:  req.TargetOwnerKey,
 			PersonaEntityName: req.TargetOwnerName,
@@ -765,26 +669,17 @@ func (s *Server) handleForceMergeSubjectiveEntityMemories(w http.ResponseWriter,
 			OwnerEntityName:   req.TargetOwnerName,
 			OwnerEntityRole:   req.TargetOwnerRole,
 			OwnerVisibility:   req.TargetVisibility,
-			TagsJSON:          tagsJSON,
-		})
-		if err != nil {
-			updateErrors = append(updateErrors, err.Error())
-			continue
-		}
-		updated++
-		changedIDs = append(changedIDs, memory.ID)
+			TagsJSON:          subjectiveEntityForceMergeTags(memory, req),
+		}))
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"status":                 "ok",
+	done.write(w, map[string]any{
 		"source_chat_session_id": req.SourceChatSessionID,
 		"target_owner_key":       req.TargetOwnerKey,
 		"target_owner_name":      req.TargetOwnerName,
 		"target_owner_role":      req.TargetOwnerRole,
 		"target_visibility":      req.TargetVisibility,
-		"matched_count":          len(changedIDs),
-		"updated_count":          updated,
-		"updated_ids":            changedIDs,
-		"errors":                 updateErrors,
+		"matched_count":          len(done.ids) + len(done.failures),
+		"updated_ids":            append([]int64{}, done.ids...),
 		"policy":                 subjectiveEntityForceMergePolicy(),
 	})
 }

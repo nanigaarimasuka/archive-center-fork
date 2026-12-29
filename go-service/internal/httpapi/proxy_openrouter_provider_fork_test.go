@@ -21,7 +21,7 @@ func TestOpenRouterProviderRoutingPassesThroughExtraBody(t *testing.T) {
 	for _, tc := range cases {
 		body := map[string]any{"model": "deepseek/deepseek-v4.1-flash"}
 		raw := extra
-		trace, err := proxyApplyRequestOverrides(map[string]string{}, body, dto.ProxyPluginMainRequest{ExtraBodyJSON: &raw}, tc.provider, false)
+		trace, err := proxyApplyRequestOverrides(map[string]string{}, body, dto.ProxyPluginMainRequest{ExtraBodyJSON: &raw}, tc.provider, false, proxyRequestPolicy{})
 		if err != nil {
 			t.Fatalf("%s: %v", tc.provider, err)
 		}
@@ -48,7 +48,7 @@ func TestOpenRouterProviderRoutingPassesThroughExtraBody(t *testing.T) {
 	// A string provider is never taken, even for OpenRouter.
 	body := map[string]any{}
 	raw := `{"provider":"anthropic"}`
-	trace, err := proxyApplyRequestOverrides(map[string]string{}, body, dto.ProxyPluginMainRequest{ExtraBodyJSON: &raw}, "openrouter", false)
+	trace, err := proxyApplyRequestOverrides(map[string]string{}, body, dto.ProxyPluginMainRequest{ExtraBodyJSON: &raw}, "openrouter", false, proxyRequestPolicy{})
 	if err != nil || body["provider"] != nil || !reflect.DeepEqual(trace["extra_body_blocked"], []string{"provider"}) {
 		t.Fatalf("body=%v trace=%v err=%v", body, trace, err)
 	}

@@ -1,8 +1,8 @@
 //@name Archive Center Fork
-//@display-name Archive Center Fork 4.9.0.40
+//@display-name Archive Center Fork 4.9.0.41
 //@author memory-scaffold
 //@api 3.0
-//@version 4.9.0.40
+//@version 4.9.0.41
 //@update-url https://raw.githubusercontent.com/nanigaarimasuka/archive-center-fork/custom/release/Archive%20Center.js
 
 // ════════════════════════════════════════════════════════════════
@@ -39,7 +39,7 @@
   const LOG_PREFIX = "[MemOrch]";
   // The upstream release this fork is based on, then the fork revision.
   // Risu offers an update when the @version above grows.
-  const VERSION = "4.9.0.40";
+  const VERSION = "4.9.0.41";
   const BUILD_ID = VERSION;
   const BUILD_CHANNEL = "stable";
   const BUILD_TIME = "2026-09-27 KST";
@@ -32551,17 +32551,16 @@
         body: {
           source_chat_session_id: sid,
           apply: !!apply,
-          limit: 1000,
         },
         timeoutMs: getRequestTimeoutSettingMs(),
       });
+      if (apply && result && Number(result.updated_count || 0) > 0) {
+        await explorerFetchEntities();
+      }
       if (!result || result.status !== "ok") {
         throw new Error(result && result.error ? String(result.error) : "alias repair failed");
       }
       ent.aliasRepair = { loading: false, applying: false, result, error: "" };
-      if (apply && Number(result.updated_count || 0) > 0) {
-        await explorerFetchEntities();
-      }
     } catch (err) {
       ent.aliasRepair = {
         loading: false,
@@ -32632,19 +32631,21 @@
           target_owner_role: String(target.owner_entity_role || ""),
           target_visibility: String(target.owner_visibility || ""),
           source_owner_keys: Array.from(new Set(sourceOwnerKeys)),
-          limit: 1000,
         },
         timeoutMs: getRequestTimeoutSettingMs(),
       });
-      if (!result || result.status !== "ok") {
+      const done = !!result && result.status === "ok";
+      if (done || (result && Number(result.updated_count || 0) > 0)) {
+        if (done) ent.forceMergeKeys.clear();
+        ent.forceMergeStatus = explorerFormatTemplate(t('explorer.entities.forceMergeDone'), {
+          updated: Number(result.updated_count || 0),
+        });
+        await explorerFetchEntities();
+        await explorerFetchSelectedEntityMemoryItems();
+      }
+      if (!done) {
         throw new Error(result && result.error ? String(result.error) : "force merge failed");
       }
-      ent.forceMergeKeys.clear();
-      ent.forceMergeStatus = explorerFormatTemplate(t('explorer.entities.forceMergeDone'), {
-        updated: Number(result.updated_count || 0),
-      });
-      await explorerFetchEntities();
-      await explorerFetchSelectedEntityMemoryItems();
     } catch (err) {
       ent.forceMergeError = err && err.message ? err.message : String(err);
     }

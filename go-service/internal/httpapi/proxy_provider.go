@@ -126,7 +126,7 @@ func callProxyProviderOnce(ctx context.Context, req dto.ProxyPluginMainRequest, 
 	}
 	if req.TimeoutMs != nil && *req.TimeoutMs > 0 {
 		timeout := time.Duration(*req.TimeoutMs) * time.Millisecond
-		if timeout <= 0 || int64(timeout/time.Millisecond) != *req.TimeoutMs {
+		if int64(timeout/time.Millisecond) != *req.TimeoutMs {
 			return nil, http.StatusBadRequest, &proxyLocalRequestError{
 				Stage: "configuration",
 				Cause: errors.New("timeout_ms is outside the supported duration range"),
@@ -200,12 +200,12 @@ func proxyCallOpenAIResponses(ctx context.Context, req dto.ProxyPluginMainReques
 	parsed.Path = strings.TrimRight(parsed.Path, "/")
 	target := parsed.String()
 	headers := proxyOpenAILikeHeaders(provider, apiKey)
-	requestedTokens := maxInt64(1, int64Value(req.MaxTokens, 1024))
-	configuredMax := maxInt64(0, int64Value(req.MaxCompletionTokens, 0))
+	requestedTokens := max(1, int64Value(req.MaxTokens, 1024))
+	configuredMax := max(0, int64Value(req.MaxCompletionTokens, 0))
 	body := map[string]any{
 		"model":             model,
 		"input":             req.Messages,
-		"max_output_tokens": maxInt64(requestedTokens, firstPositiveInt64(configuredMax, requestedTokens)),
+		"max_output_tokens": max(requestedTokens, firstPositiveInt64(configuredMax, requestedTokens)),
 		"stream":            false,
 	}
 	if req.Temperature != nil {
@@ -224,13 +224,10 @@ func proxyCallOpenAIResponses(ctx context.Context, req dto.ProxyPluginMainReques
 	if overrideErr != nil {
 		return nil, http.StatusBadRequest, &proxyLocalRequestError{Stage: "request_build", Cause: overrideErr}
 	}
-	if len(managedReasoning) > 0 {
-		actual, _ := json.Marshal(body["reasoning"])
-		if !bytes.Equal(actual, managedReasoning) {
-			return nil, http.StatusBadRequest, &proxyLocalRequestError{
-				Stage: "request_build",
-				Cause: fmt.Errorf("extra_body_json conflicts with backend-managed reasoning"),
-			}
+	if actual, _ := json.Marshal(body["reasoning"]); !bytes.Equal(actual, managedReasoning) {
+		return nil, http.StatusBadRequest, &proxyLocalRequestError{
+			Stage: "request_build",
+			Cause: fmt.Errorf("extra_body_json conflicts with backend-managed reasoning"),
 		}
 	}
 	if policy.JSONResponse {
@@ -251,7 +248,7 @@ func proxyCallOpenAIResponses(ctx context.Context, req dto.ProxyPluginMainReques
 	if callErr != nil {
 		return nil, http.StatusBadGateway, callErr
 	}
-	if status < 200 || status >= 300 {
+	if proxyFailed(status) {
 		return data, status, fmt.Errorf("%s", scrubProxySecret(proxyErrorDetail(status, data, raw), apiKey))
 	}
 	if data == nil {
@@ -411,7 +408,7 @@ func proxyClaudeEndpoint(endpoint string) string {
 func proxyCallClaude(ctx context.Context, req dto.ProxyPluginMainRequest, endpoint, apiKey, model string, policy proxyRequestPolicy) (map[string]any, int, error) {
 	target := proxyClaudeEndpoint(endpoint)
 	system, user := proxySplitSystemUser(req.Messages)
-	requestedTokens := maxInt64(1, int64Value(req.MaxTokens, 1024))
+	requestedTokens := max(1, int64Value(req.MaxTokens, 1024))
 	body := map[string]any{
 		"model":       model,
 		"messages":    []map[string]any{{"role": "user", "content": user}},
@@ -422,9 +419,9 @@ func proxyCallClaude(ctx context.Context, req dto.ProxyPluginMainRequest, endpoi
 	if system != "" {
 		body["system"] = system
 	}
-	budget := maxInt64(0, firstPositiveInt64(int64Value(req.ReasoningBudgetTokens, 0), int64Value(req.BudgetTokens, 0)))
-	configuredMax := maxInt64(0, int64Value(req.MaxCompletionTokens, 0))
-	maxTokens := maxInt64(requestedTokens, firstPositiveInt64(configuredMax, requestedTokens))
+	budget := max(0, firstPositiveInt64(int64Value(req.ReasoningBudgetTokens, 0), int64Value(req.BudgetTokens, 0)))
+	configuredMax := max(0, int64Value(req.MaxCompletionTokens, 0))
+	maxTokens := max(requestedTokens, firstPositiveInt64(configuredMax, requestedTokens))
 	if err := proxyApplyClaudeThinking(body, model, budget, maxTokens, stringPtrValue(req.ReasoningEffort, "")); err != nil {
 		return nil, http.StatusBadRequest, err
 	}
@@ -459,7 +456,7 @@ func proxyCallClaude(ctx context.Context, req dto.ProxyPluginMainRequest, endpoi
 	if err != nil {
 		return nil, http.StatusBadGateway, err
 	}
-	if status < 200 || status >= 300 {
+	if proxyFailed(status) {
 		return data, status, fmt.Errorf("%s", scrubProxySecret(proxyErrorDetail(status, data, raw), apiKey))
 	}
 	content := proxyExtractClaudeText(data)
@@ -480,15 +477,15 @@ func proxyCallClaude(ctx context.Context, req dto.ProxyPluginMainRequest, endpoi
 
 func proxyCallGemini(ctx context.Context, req dto.ProxyPluginMainRequest, endpoint, apiKey, model string, vertex bool, policy proxyRequestPolicy) (map[string]any, int, error) {
 	system, user := proxySplitSystemUser(req.Messages)
-	requestedTokens := maxInt64(1, int64Value(req.MaxTokens, 1024))
-	configuredMax := maxInt64(0, int64Value(req.MaxCompletionTokens, 0))
-	budget := maxInt64(0, firstPositiveInt64(int64Value(req.ReasoningBudgetTokens, 0), int64Value(req.BudgetTokens, 0)))
+	requestedTokens := max(1, int64Value(req.MaxTokens, 1024))
+	configuredMax := max(0, int64Value(req.MaxCompletionTokens, 0))
+	budget := max(0, firstPositiveInt64(int64Value(req.ReasoningBudgetTokens, 0), int64Value(req.BudgetTokens, 0)))
 	effort := strings.ToLower(strings.TrimSpace(stringPtrValue(req.ReasoningEffort, "")))
 	thinkingMode := proxyGeminiThinkingMode(model)
 	isThinking := thinkingMode != "none"
 	maxOutputTokens := requestedTokens
 	if isThinking {
-		maxOutputTokens = maxInt64(requestedTokens, firstPositiveInt64(configuredMax, requestedTokens))
+		maxOutputTokens = max(requestedTokens, firstPositiveInt64(configuredMax, requestedTokens))
 	}
 	body := map[string]any{
 		"contents": []map[string]any{{"role": "user", "parts": []map[string]any{{"text": user}}}},
@@ -547,7 +544,7 @@ func proxyCallGemini(ctx context.Context, req dto.ProxyPluginMainRequest, endpoi
 	if err != nil {
 		return nil, http.StatusBadGateway, err
 	}
-	if status < 200 || status >= 300 {
+	if proxyFailed(status) {
 		detail := proxyErrorDetail(status, data, raw)
 		if vertex {
 			detail = proxyVertexEndpointErrorDetail(status, target, data, raw)
@@ -895,7 +892,7 @@ func proxyGetCopilotToken(ctx context.Context, apiKey string) (string, int, erro
 		return "", http.StatusBadGateway, err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+	if proxyFailed(resp.StatusCode) {
 		return source, http.StatusOK, nil
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
@@ -975,7 +972,7 @@ func proxyGetVertexAccessToken(ctx context.Context, serviceAccountJSON string) (
 	}
 	var data map[string]any
 	_ = json.Unmarshal(raw, &data)
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+	if proxyFailed(resp.StatusCode) {
 		return "", resp.StatusCode, fmt.Errorf("%s", proxyErrorDetail(resp.StatusCode, data, string(raw)))
 	}
 	token := strings.TrimSpace(extractionStringFromAny(data["access_token"]))
@@ -1002,6 +999,9 @@ func proxyPost(ctx context.Context, target string, headers map[string]string, bo
 	return proxyHTTPClient.Do(req)
 }
 
+// proxyFailed tells whether the status of an answer is not one of success.
+func proxyFailed(status int) bool { return status < 200 || status >= 300 }
+
 // proxyReadAnswer is the whole answer. data is nil if it is no JSON object,
 // except after a failure, which always has its metadata.
 func proxyReadAnswer(resp *http.Response) (int, map[string]any, string, error) {
@@ -1013,7 +1013,7 @@ func proxyReadAnswer(resp *http.Response) (int, map[string]any, string, error) {
 	if json.Unmarshal(raw, &data) != nil {
 		data = nil
 	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+	if proxyFailed(resp.StatusCode) {
 		data = proxyAttachHTTPFailureMetadata(data, resp.StatusCode, resp.Header, time.Now().UTC())
 	}
 	return resp.StatusCode, data, string(raw), nil
@@ -1034,7 +1034,7 @@ func proxyDoNeuralWattFlex(ctx context.Context, target string, headers map[strin
 		return http.StatusBadGateway, nil, "", err
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+	if proxyFailed(resp.StatusCode) {
 		return proxyReadAnswer(resp)
 	}
 
@@ -1180,7 +1180,7 @@ func proxyDoNeuralWattFlex(ctx context.Context, target string, headers map[strin
 	return http.StatusOK, data, "", nil
 }
 
-func proxyApplyRequestOverrides(headers map[string]string, body map[string]any, req dto.ProxyPluginMainRequest, provider string, vertex bool, policies ...proxyRequestPolicy) (map[string]any, error) {
+func proxyApplyRequestOverrides(headers map[string]string, body map[string]any, req dto.ProxyPluginMainRequest, provider string, vertex bool, policy proxyRequestPolicy) (map[string]any, error) {
 	trace := map[string]any{}
 	headerJSON := strings.TrimSpace(stringPtrValue(req.ExtraHeadersJSON, ""))
 	if headerJSON != "" {
@@ -1197,11 +1197,7 @@ func proxyApplyRequestOverrides(headers map[string]string, body map[string]any, 
 	}
 
 	if strings.EqualFold(stringPtrValue(req.Provider, ""), "opencode-go") {
-		sid := "archive-center-auxiliary"
-		if len(policies) > 0 && strings.TrimSpace(policies[0].SessionID) != "" {
-			sid = strings.TrimSpace(policies[0].SessionID)
-		}
-		digest := sha256.Sum256([]byte(sid))
+		digest := sha256.Sum256([]byte(extractionFirstNonEmpty(policy.SessionID, "archive-center-auxiliary")))
 		hasSession, hasAgent := false, false
 		for key := range headers {
 			hasSession = hasSession || strings.EqualFold(key, "x-opencode-session")
@@ -1419,9 +1415,8 @@ func proxyApplyLLMGatewayServiceTier(body map[string]any, req dto.ProxyPluginMai
 		bodyKey = "serviceTier"
 	}
 	if existing, exists := body[bodyKey]; exists {
-		existingText, isString := existing.(string)
-		existingTier, valid := proxyNormalizeLLMGatewayServiceTier(existingText)
-		if !isString || !valid || existingTier != tier {
+		existingText, _ := existing.(string)
+		if existingTier, _ := proxyNormalizeLLMGatewayServiceTier(existingText); existingTier != tier {
 			trace["llm_gateway_service_tier_applied"] = false
 			trace["llm_gateway_service_tier_conflict"] = true
 			return fmt.Errorf("llm_gateway_service_tier conflicts with extra_body_json service_tier")
@@ -1587,10 +1582,10 @@ func proxyRetryAfterSecondsFromValue(value any) int {
 	case string:
 		seconds, _ = strconv.ParseFloat(strings.TrimSpace(typed), 64)
 	}
-	if !(seconds > 0) { // also what is no number
+	if math.IsNaN(seconds) {
 		return 0
 	}
-	return int(math.Ceil(min(seconds, math.MaxInt32)))
+	return int(math.Ceil(min(max(seconds, 0), math.MaxInt32)))
 }
 
 func buildProxyResponseMetadata(adapter, finishReason string, usage map[string]any) map[string]any {
@@ -2246,8 +2241,9 @@ func proxyErrorDetail(status int, data map[string]any, raw string) string {
 // firstText is the first value that is a text with something in it.
 func firstText(values ...any) string {
 	for _, value := range values {
-		if text, ok := value.(string); ok && strings.TrimSpace(text) != "" {
-			return strings.TrimSpace(text)
+		text, _ := value.(string)
+		if text = strings.TrimSpace(text); text != "" {
+			return text
 		}
 	}
 	return ""
@@ -2323,13 +2319,6 @@ func cloneMap(src map[string]any) map[string]any {
 		dst[key] = value
 	}
 	return dst
-}
-
-func maxInt64(a, b int64) int64 {
-	if a > b {
-		return a
-	}
-	return b
 }
 
 func firstPositiveInt64(values ...int64) int64 {

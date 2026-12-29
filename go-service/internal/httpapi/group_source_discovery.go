@@ -1172,7 +1172,7 @@ func executeOllamaWebSearch(ctx context.Context, cfg completeTurnLLMConfig, quer
 	}
 	status, data, raw, err := proxyDoJSON(ctx, target, map[string]string{
 		"Content-Type": "application/json", "Accept": "application/json", "Authorization": "Bearer " + strings.TrimSpace(cfg.APIKey),
-	}, map[string]any{"query": ollamaSourceSearchQuery(query), "max_results": ollamaMinInt64(10, maxInt64(1, maxResults))})
+	}, map[string]any{"query": ollamaSourceSearchQuery(query), "max_results": ollamaMinInt64(10, max(1, maxResults))})
 	if err != nil {
 		return nil, err
 	}
@@ -1229,7 +1229,7 @@ func executeOllamaSourceSearchAgent(ctx context.Context, cfg completeTurnLLMConf
 			"think": ollamaSourceSearchThink(cfg.ReasoningEffort),
 			"options": map[string]any{
 				"temperature": cfg.Temperature,
-				"num_predict": maxInt64(1, cfg.MaxTokens),
+				"num_predict": max(1, cfg.MaxTokens),
 			},
 		}
 		status, data, raw, err := proxyDoJSON(ctx, chatTarget, map[string]string{
@@ -1374,7 +1374,7 @@ func executeOpenAINativeSourceSearch(ctx context.Context, cfg completeTurnLLMCon
 	}
 	body := map[string]any{
 		"model": cfg.Model, "input": prompt, "tools": []any{map[string]any{"type": "web_search", "search_context_size": "low"}},
-		"temperature": cfg.Temperature, "max_output_tokens": maxInt64(1, cfg.MaxTokens), "store": false,
+		"temperature": cfg.Temperature, "max_output_tokens": max(1, cfg.MaxTokens), "store": false,
 	}
 	if effort := strings.TrimSpace(cfg.ReasoningEffort); effort != "" && effort != "none" {
 		body["reasoning"] = map[string]any{"effort": effort}
@@ -1407,7 +1407,7 @@ func executeOpenAINativeSourceSearch(ctx context.Context, cfg completeTurnLLMCon
 
 func executeGeminiNativeSourceSearch(ctx context.Context, cfg completeTurnLLMConfig, prompt string) ([]sourceSearchProviderResult, error) {
 	target := proxyNormalizeGeminiEndpoint(cfg.Endpoint, cfg.Model, "generateContent")
-	generation := map[string]any{"temperature": cfg.Temperature, "maxOutputTokens": maxInt64(1, cfg.MaxTokens)}
+	generation := map[string]any{"temperature": cfg.Temperature, "maxOutputTokens": max(1, cfg.MaxTokens)}
 	if cfg.ReasoningBudgetTokens > 0 {
 		generation["thinkingConfig"] = map[string]any{"thinkingBudget": cfg.ReasoningBudgetTokens, "includeThoughts": false}
 	}
@@ -1430,11 +1430,11 @@ func executeGeminiNativeSourceSearch(ctx context.Context, cfg completeTurnLLMCon
 func executeClaudeNativeSourceSearch(ctx context.Context, cfg completeTurnLLMConfig, prompt string) ([]sourceSearchProviderResult, error) {
 	target := proxyClaudeEndpoint(proxyProviderBaseURL("claude", cfg.Endpoint))
 	body := map[string]any{
-		"model": cfg.Model, "max_tokens": maxInt64(1, cfg.MaxTokens), "temperature": cfg.Temperature,
+		"model": cfg.Model, "max_tokens": max(1, cfg.MaxTokens), "temperature": cfg.Temperature,
 		"messages": []any{map[string]any{"role": "user", "content": prompt}},
 		"tools":    []any{map[string]any{"type": "web_search_20250305", "name": "web_search", "max_uses": 1}},
 	}
-	if err := proxyApplyClaudeThinking(body, cfg.Model, cfg.ReasoningBudgetTokens, maxInt64(1, cfg.MaxTokens), cfg.ReasoningEffort); err != nil {
+	if err := proxyApplyClaudeThinking(body, cfg.Model, cfg.ReasoningBudgetTokens, max(1, cfg.MaxTokens), cfg.ReasoningEffort); err != nil {
 		return nil, err
 	}
 	status, data, raw, err := proxyDoJSON(ctx, target, map[string]string{
@@ -1989,7 +1989,7 @@ func callSourceCandidateExtractionLLM(ctx context.Context, cfg completeTurnLLMCo
 				"incomplete_source_refs": map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
 			},
 		},
-		"options": map[string]any{"temperature": cfg.Temperature, "num_predict": maxInt64(1, int64Value(request.MaxCompletionTokens, cfg.MaxTokens))},
+		"options": map[string]any{"temperature": cfg.Temperature, "num_predict": max(1, int64Value(request.MaxCompletionTokens, cfg.MaxTokens))},
 	}
 	status, data, raw, err := proxyDoJSON(ctx, target, map[string]string{
 		"Content-Type": "application/json", "Accept": "application/json", "Authorization": "Bearer " + strings.TrimSpace(cfg.APIKey),

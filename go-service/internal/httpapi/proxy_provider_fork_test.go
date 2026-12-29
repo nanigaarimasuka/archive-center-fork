@@ -686,7 +686,7 @@ func TestProviderExtraSettings(t *testing.T) {
 		headers, body := map[string]string{"X-Title": "ours", "Content-Type": "json"}, map[string]any{"model": "m", "nested": map[string]any{"a": 1, "b": 2}}
 		req := dto.ProxyPluginMainRequest{Provider: &provider}
 		change(&req)
-		trace, err := proxyApplyRequestOverrides(headers, body, req, provider, vertex)
+		trace, err := proxyApplyRequestOverrides(headers, body, req, provider, vertex, proxyRequestPolicy{})
 		return headers, body, trace, err
 	}
 	headers, body, trace, err := apply("custom", false, func(r *dto.ProxyPluginMainRequest) {
@@ -897,7 +897,7 @@ func TestProviderTexts(t *testing.T) {
 			t.Errorf("%s: %q", text, got)
 		}
 	}
-	if firstPositiveInt64(-1, 0, 3, 4) != 3 || firstPositiveInt64(0) != 0 || maxInt64(1, 2) != 2 || maxInt64(3, 2) != 3 {
+	if firstPositiveInt64(-1, 0, 3, 4) != 3 || firstPositiveInt64(0) != 0 || max(1, 2) != 2 || max(3, 2) != 3 {
 		t.Error("numbers")
 	}
 }
