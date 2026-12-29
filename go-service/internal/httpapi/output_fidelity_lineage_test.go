@@ -575,22 +575,22 @@ func TestMemoryInjectionBaseline41SeparatesStagesAndOnlyReportsDuplicateCandidat
 			map[string]any{"source_ref": "memory:baseline-41:1", "selection_lane": "protected", "delivered": true},
 		},
 	}
-	baseline := buildMemoryInjectionBaseline41(
-		sid, "request-41", "same fact",
-		[]store.Memory{{ID: 1, ChatSessionID: sid, SummaryJSON: `{"turn_summary":"same fact"}`}},
-		[]store.DirectEvidence{{ID: 2, ChatSessionID: sid, EvidenceText: "same fact"}},
-		[]store.KGTriple{{ID: 3, ChatSessionID: sid, Subject: "Alice", Predicate: "knows", Object: "Bob"}},
-		[]store.WorldRule{{ID: 4, ChatSessionID: sid, Key: "doors", ValueJSON: `"locked"`}},
-		[]store.CharacterState{{ID: 5, ChatSessionID: sid, CharacterName: "Alice", StatusJSON: `{"alert":true}`, RelationshipsJSON: `{"Bob":"trust"}`}},
-		[]store.ActiveState{{ID: 6, ChatSessionID: sid, Content: "night"}},
-		[]store.CanonicalStateLayer{{ID: 7, ChatSessionID: sid, Content: "manor"}},
-		[]store.PersonaMemoryEntry{{ID: 8, MemoryText: "I remember the garden"}}, nil,
-		[]store.Storyline{{ID: 9, ChatSessionID: sid, Name: "Manor", CurrentContext: "mystery"}},
-		[]store.PendingThread{{ID: 10, ChatSessionID: sid, Description: "Who sent the letter?"}},
-		[]store.EpisodeSummary{{ID: 11, ChatSessionID: sid, SummaryText: "They reached the manor"}},
-		[]store.ChatLog{{ID: 12, ChatSessionID: sid, Role: "user", Content: "same fact"}},
-		"[Reversible State]\nnight", assembly, lineage,
-	)
+	baseline := buildMemoryInjectionBaseline41(memoryInjectionBaselineInput{
+		sessionID: sid, requestCorrelationID: "request-41", rawUserInput: "same fact",
+		memories:            []store.Memory{{ID: 1, ChatSessionID: sid, SummaryJSON: `{"turn_summary":"same fact"}`}},
+		evidence:            []store.DirectEvidence{{ID: 2, ChatSessionID: sid, EvidenceText: "same fact"}},
+		kgTriples:           []store.KGTriple{{ID: 3, ChatSessionID: sid, Subject: "Alice", Predicate: "knows", Object: "Bob"}},
+		worldRules:          []store.WorldRule{{ID: 4, ChatSessionID: sid, Key: "doors", ValueJSON: `"locked"`}},
+		charStates:          []store.CharacterState{{ID: 5, ChatSessionID: sid, CharacterName: "Alice", StatusJSON: `{"alert":true}`, RelationshipsJSON: `{"Bob":"trust"}`}},
+		activeStates:        []store.ActiveState{{ID: 6, ChatSessionID: sid, Content: "night"}},
+		canonicalLayers:     []store.CanonicalStateLayer{{ID: 7, ChatSessionID: sid, Content: "manor"}},
+		personaEntries:      []store.PersonaMemoryEntry{{ID: 8, MemoryText: "I remember the garden"}},
+		storylines:          []store.Storyline{{ID: 9, ChatSessionID: sid, Name: "Manor", CurrentContext: "mystery"}},
+		pendingThreads:      []store.PendingThread{{ID: 10, ChatSessionID: sid, Description: "Who sent the letter?"}},
+		episodeSums:         []store.EpisodeSummary{{ID: 11, ChatSessionID: sid, SummaryText: "They reached the manor"}},
+		chatLogs:            []store.ChatLog{{ID: 12, ChatSessionID: sid, Role: "user", Content: "same fact"}},
+		reversibleStateText: "[Reversible State]\nnight", assembly: assembly, memoryLineage: lineage,
+	})
 	if baseline["contract_version"] != "memory_injection_baseline.v1" || baseline["policy_mode"] != "observation_only_4_1" || baseline["canonical_mutation"] != false || baseline["vector_mutation"] != false {
 		t.Fatalf("baseline contract=%#v", baseline)
 	}

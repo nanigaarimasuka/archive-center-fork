@@ -1592,12 +1592,23 @@ func (run *prepareTurnRun) planPayload() {
 		run.responseExecutionContract,
 		run.boundedMemoryDeliveryLineage,
 	)
-	run.memoryInjectionBaseline = buildMemoryInjectionBaseline41(
-		run.sid, requestCorrelationID, run.rawUserInput,
-		run.memories, run.evidence, run.kgTriples, run.worldRules, run.charStates, run.activeStates, run.canonicalLayers,
-		run.personaEntries, run.characterPrivateMemories, run.storylines, run.pendingThreads, run.episodeSums, run.chatLogs,
-		run.reversibleStateText, run.injectionAssembly, run.boundedMemoryDeliveryLineage,
-	)
+	run.memoryInjectionBaseline = buildMemoryInjectionBaseline41(memoryInjectionBaselineInput{
+		sessionID: run.sid, requestCorrelationID: requestCorrelationID, rawUserInput: run.rawUserInput,
+		memories:                 run.memories,
+		evidence:                 run.evidence,
+		kgTriples:                run.kgTriples,
+		worldRules:               run.worldRules,
+		charStates:               run.charStates,
+		activeStates:             run.activeStates,
+		canonicalLayers:          run.canonicalLayers,
+		personaEntries:           run.personaEntries,
+		characterPrivateMemories: run.characterPrivateMemories,
+		storylines:               run.storylines,
+		pendingThreads:           run.pendingThreads,
+		episodeSums:              run.episodeSums,
+		chatLogs:                 run.chatLogs,
+		reversibleStateText:      run.reversibleStateText, assembly: run.injectionAssembly, memoryLineage: run.boundedMemoryDeliveryLineage,
+	})
 	run.sourceToPayloadLineage["memory_injection_baseline_id"] = run.memoryInjectionBaseline["baseline_id"]
 	run.sourceToPayloadLineage["memory_injection_baseline"] = run.memoryInjectionBaseline
 	run.injectionPack["payload_application_plan"] = run.payloadApplicationPlan
