@@ -389,6 +389,13 @@ func (run *prepareTurnVectorRecall) launch(pass prepareTurnVectorPass) func() ([
 	}
 }
 
+// prepareTurnFoundDocument is a document of a pass: its best result, and the
+// queries that found it.
+type prepareTurnFoundDocument struct {
+	best         *vector.VectorDocument
+	observations []any
+}
+
 // merge joins the results of a pass, best first. A document that several
 // searches found is kept once, with its best score.
 func (run *prepareTurnVectorRecall) merge(pass string, calls []*prepareTurnVectorSearchCall) ([]vector.VectorDocument, error) {
@@ -397,8 +404,8 @@ func (run *prepareTurnVectorRecall) merge(pass string, calls []*prepareTurnVecto
 	defer run.countsMu.Unlock()
 	run.counts[pass+".sessions"] = len(run.sessionIDs)
 	run.counts[pass+".queries"] = len(run.vectors)
-	byID := map[string]vector.VectorDocument{}
-	order := []string{}
+	found := []*prepareTurnFoundDocument{}
+	byKey := map[prepareTurnVectorDocumentKey]*prepareTurnFoundDocument{}
 	var firstErr error
 	for _, call := range calls {
 		run.counts[pass+".calls"]++
@@ -413,55 +420,59 @@ func (run *prepareTurnVectorRecall) merge(pass string, calls []*prepareTurnVecto
 			continue
 		}
 		for index := range call.results {
-			if strings.TrimSpace(call.results[index].ChatSessionID) == "" {
-				call.results[index].ChatSessionID = call.sessionID
+			doc := &call.results[index]
+			if strings.TrimSpace(doc.ChatSessionID) == "" {
+				doc.ChatSessionID = call.sessionID
 			}
-			doc := call.results[index]
-			key := prepareTurnVectorDocumentKey(doc)
-			previous, exists := byID[key]
-			if !exists {
-				order = append(order, key)
-			}
-			best := previous
-			if !exists || prepareTurnVectorDocumentRanksBefore(doc, previous) {
-				best = doc
+			key := newPrepareTurnVectorDocumentKey(doc)
+			document := byKey[key]
+			if document == nil {
+				document = &prepareTurnFoundDocument{best: doc}
+				byKey[key] = document
+				found = append(found, document)
+			} else if prepareTurnVectorDocumentRanksBefore(doc, document.best) {
+				document.best = doc
 			}
 			// Only the best score per unit is read from the precise pass.
 			if pass != "precise" {
 				query := run.vectorQueries[call.queryIndex]
-				observations := append([]any{}, sliceFromAny(previous.Metadata["recall_queries"])...)
-				observations = append(observations, map[string]any{
+				document.observations = append(document.observations, map[string]any{
 					"query": query.Text, "source": query.Source,
 					"query_index": call.queryIndex, "rank": index + 1,
 					"similarity": doc.Similarity, "similarity_observed": doc.SimilarityAvailable,
 				})
-				metadata := make(map[string]any, len(best.Metadata)+1)
-				maps.Copy(metadata, best.Metadata)
-				metadata["recall_queries"] = observations
-				best.Metadata = metadata
 			}
-			byID[key] = best
 		}
 	}
-	if len(order) == 0 {
+	if len(found) == 0 {
 		return nil, cmp.Or(firstErr, vector.ErrNotFound)
 	}
-	results := make([]vector.VectorDocument, 0, len(order))
-	for _, key := range order {
-		results = append(results, byID[key])
-	}
-	sort.SliceStable(results, func(i, j int) bool {
-		return prepareTurnVectorDocumentRanksBefore(results[i], results[j])
+	sort.SliceStable(found, func(i, j int) bool {
+		return prepareTurnVectorDocumentRanksBefore(found[i].best, found[j].best)
 	})
+	results := make([]vector.VectorDocument, len(found))
+	for i, document := range found {
+		results[i] = *document.best
+		if document.observations != nil {
+			metadata := make(map[string]any, len(document.best.Metadata)+1)
+			maps.Copy(metadata, document.best.Metadata)
+			metadata["recall_queries"] = document.observations
+			results[i].Metadata = metadata
+		}
+	}
 	return results, nil
 }
 
-// prepareTurnVectorDocumentKey identifies a found document.
-func prepareTurnVectorDocumentKey(doc vector.VectorDocument) string {
-	id := strings.TrimSpace(doc.ID)
-	key := strings.TrimSpace(doc.ChatSessionID) + "\x1f" + id
-	if id == "" {
-		key += "\x1f" + strings.TrimSpace(doc.SourceTable) + "\x1f" + strings.TrimSpace(doc.SourceRowID) + "\x1f" + strings.TrimSpace(doc.DocumentText)
+// prepareTurnVectorDocumentKey identifies a found document: by its id, or by
+// its source and text if it has none.
+type prepareTurnVectorDocumentKey struct {
+	sessionID, id, sourceTable, sourceRowID, text string
+}
+
+func newPrepareTurnVectorDocumentKey(doc *vector.VectorDocument) prepareTurnVectorDocumentKey {
+	key := prepareTurnVectorDocumentKey{sessionID: strings.TrimSpace(doc.ChatSessionID), id: strings.TrimSpace(doc.ID)}
+	if key.id == "" {
+		key.sourceTable, key.sourceRowID, key.text = strings.TrimSpace(doc.SourceTable), strings.TrimSpace(doc.SourceRowID), strings.TrimSpace(doc.DocumentText)
 	}
 	return key
 }

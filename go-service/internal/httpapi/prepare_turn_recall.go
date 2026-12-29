@@ -48,7 +48,7 @@ type prepareTurnRetrievalQuery struct {
 	Source string
 }
 
-func prepareTurnVectorDocumentRanksBefore(left, right vector.VectorDocument) bool {
+func prepareTurnVectorDocumentRanksBefore(left, right *vector.VectorDocument) bool {
 	if left.SimilarityAvailable != right.SimilarityAvailable {
 		return left.SimilarityAvailable
 	}
