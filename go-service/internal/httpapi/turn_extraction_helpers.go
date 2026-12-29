@@ -142,6 +142,8 @@ func extractionStringFromAny(v any) string {
 		return t.String()
 	case nil:
 		return ""
+	case float64: // Sprint would write a million as 1e+06.
+		return strconv.FormatFloat(t, 'f', -1, 64)
 	default:
 		return fmt.Sprint(t)
 	}

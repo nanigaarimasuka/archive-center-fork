@@ -304,11 +304,11 @@ func (m *mariadbStore) SaveCriticInputSnapshot(
 		FROM memory_source_revisions
 		WHERE chat_session_id = ? AND source_revision = ?
 	`, chatSessionID, sourceRevision).Scan(&lifecycleState, &existingHash)
-	if err == sql.ErrNoRows || lifecycleState != "active" {
-		return ErrSourceRevisionStale
-	}
-	if err != nil {
+	if err != nil && err != sql.ErrNoRows {
 		return err
+	}
+	if lifecycleState != "active" { // The turn is gone or was replaced.
+		return ErrSourceRevisionStale
 	}
 	if strings.EqualFold(strings.TrimSpace(existingHash.String), snapshotHash) {
 		return nil
@@ -597,10 +597,7 @@ func memoryVectorDeleteAuditJSON(reason string) string {
 	if reason == "" {
 		return ""
 	}
-	encoded, err := json.Marshal(map[string]string{"delete_reason": reason})
-	if err != nil {
-		return ""
-	}
+	encoded, _ := json.Marshal(map[string]string{"delete_reason": reason}) // Text always encodes.
 	return string(encoded)
 }
 
@@ -804,6 +801,14 @@ func (m *mariadbStore) ClaimMemoryReprocessingJob(ctx context.Context, leaseOwne
 		return nil, err
 	}
 	job, err := selectMemoryReprocessingJobForLease(ctx, tx, now)
+	if err == ErrNotFound {
+		// Nothing is left to do, but what was rejected above stays rejected.
+		if err := tx.Commit(); err != nil {
+			return nil, err
+		}
+		committed = true
+		return nil, ErrNotFound
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -1116,6 +1121,14 @@ func (m *mariadbStore) claimMemoryVectorOperations(ctx context.Context, leaseOwn
 		return nil, err
 	}
 	item, err := selectMemoryVectorOperationForLease(ctx, tx, now, operation)
+	if err == ErrNotFound {
+		// Nothing is left to do, but what was rejected above stays rejected.
+		if err := tx.Commit(); err != nil {
+			return nil, err
+		}
+		committed = true
+		return nil, ErrNotFound
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -1419,10 +1432,6 @@ func (m *mariadbStore) coalesceInactiveMemoryVectorDeleteBatch(
 		}
 		ids = append(ids, id)
 	}
-	if err := rows.Err(); err != nil {
-		_ = rows.Close()
-		return 0, err
-	}
 	if err := finishRows(rows); err != nil {
 		return 0, err
 	}
@@ -1433,11 +1442,9 @@ func (m *mariadbStore) coalesceInactiveMemoryVectorDeleteBatch(
 		committed = true
 		return 0, nil
 	}
-	placeholders := make([]string, len(ids))
 	args := make([]any, 0, len(ids)+3)
 	args = append(args, "duplicate_delete_operation_key_4_0_4", now)
-	for index, id := range ids {
-		placeholders[index] = "?"
+	for _, id := range ids {
 		args = append(args, id)
 	}
 	args = append(args, now)
@@ -1445,7 +1452,7 @@ func (m *mariadbStore) coalesceInactiveMemoryVectorDeleteBatch(
 		UPDATE memory_vector_outbox
 		SET status = 'stale_rejected', retry_after = NULL,
 		    lease_owner = NULL, lease_until = NULL, last_error = ?, updated_at = ?
-		WHERE id IN (`+strings.Join(placeholders, ",")+`)
+		WHERE id IN `+placeholders(len(ids))+`
 		  AND status IN ('pending', 'retryable', 'leased', 'needs_embedding')
 		  AND (status <> 'leased' OR lease_until IS NULL OR lease_until <= ?)
 	`, args...)

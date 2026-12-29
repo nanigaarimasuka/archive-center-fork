@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/risulongmemory/archive-center-go/internal/dto"
+	"github.com/risulongmemory/archive-center-go/internal/parallel"
 	"github.com/risulongmemory/archive-center-go/internal/vector"
 )
 
@@ -280,7 +281,7 @@ func (run *prepareTurnVectorRecall) requestEmbeddings(cfg completeTurnEmbeddingC
 		for offset, batched := range prepareTurnBatchQueryEmbeddings(run.ctx, cfg, historyTexts, skipKept, keepNew) {
 			embeddings[offset+1] = prepareTurnQueryEmbedding{parseFloat32JSONList(batched.embedding), batched.model, nil, true, false}
 		}
-		var workers sync.WaitGroup
+		var workers parallel.Group
 		for index := range embeddings {
 			if !embeddings[index].attempted {
 				workers.Go(func() { embed(index) })
@@ -333,7 +334,11 @@ func (run *prepareTurnVectorRecall) startEarlySearches(cfg completeTurnEmbedding
 				go func() {
 					defer close(search.done)
 					started := time.Now()
-					search.results, search.err = run.s.Vector.Search(run.passContexts[pass.name], sessionID, known, limit, filter)
+					if caught := parallel.Catch(func() {
+						search.results, search.err = run.s.Vector.Search(run.passContexts[pass.name], sessionID, known, limit, filter)
+					}); caught != nil {
+						search.err = caught
+					}
 					search.duration = time.Since(started)
 				}()
 			})
@@ -364,7 +369,7 @@ type prepareTurnVectorSearchCall struct {
 func (run *prepareTurnVectorRecall) launch(pass prepareTurnVectorPass) func() ([]vector.VectorDocument, error) {
 	passStarted := time.Now()
 	calls := []*prepareTurnVectorSearchCall{}
-	var searches sync.WaitGroup
+	var searches parallel.Group
 	run.eachSearch(pass, func(sessionID string, limit int, filter string) {
 		for queryIndex, queryVector := range run.vectors {
 			call := &prepareTurnVectorSearchCall{sessionID: sessionID, queryIndex: queryIndex}

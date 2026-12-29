@@ -117,10 +117,7 @@ func lorebookJSONOrEmpty(raw string) (string, error) {
 // whether an observation with authority is stored already that is later.
 func (s *lorebookSnapshotSave) findScope() (outOfOrder bool, err error) {
 	scope := s.item.Scope
-	modulesJSON, identityJSON, err := lorebookScopeJSON(scope)
-	if err != nil {
-		return false, err
-	}
+	modulesJSON, identityJSON := lorebookScopeJSON(scope)
 	if err := lockLorebookReferenceSession(s.ctx, s.tx, scope.ChatSessionID); err != nil {
 		return false, err
 	}
@@ -198,7 +195,7 @@ func (s *lorebookSnapshotSave) insertEntries(entries []LorebookReferenceEntryObs
 		VALUES`, row: placeholders(25)}
 	size := 0
 	for _, entry := range entries {
-		if err := batch.add(s.ctx, s.tx, s.scopeID, s.item.SnapshotID, referenceNullable(entry.HostEntryID), entry.EntryOrdinal,
+		if err := batch.add(s.ctx, s.tx, s.scopeID, s.result.SnapshotID, referenceNullable(entry.HostEntryID), entry.EntryOrdinal,
 			entry.SourceKind, referenceNullable(entry.SourceIdentity), entry.Key, entry.SecondKey,
 			entry.Comment, entry.Content, entry.NormalizedSearch, referenceNullable(entry.Mode),
 			nullableBoolPointer(entry.AlwaysActive), nullableBoolPointer(entry.Selective), nullableBoolPointer(entry.UseRegex),

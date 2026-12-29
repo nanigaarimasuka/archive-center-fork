@@ -7,6 +7,8 @@ import (
 	"math"
 	"slices"
 	"sync"
+
+	"github.com/risulongmemory/archive-center-go/internal/parallel"
 )
 
 type exhaustiveSearchKey struct{}
@@ -115,16 +117,14 @@ func (s *chromaStore) fillExhaustiveListing(ctx context.Context, ref string, sha
 	}
 	// Embeddings are the bulk of the data, so those not kept from earlier
 	// requests are read in bounded responses.
-	var wg sync.WaitGroup
+	var wg parallel.Group
 	var mu sync.Mutex
 	complete := true
 	slots := make(chan struct{}, exhaustiveEmbeddingGets)
 	for start := 0; start < len(ids); start += exhaustiveEmbeddingsPerGet {
 		end := min(start+exhaustiveEmbeddingsPerGet, len(ids))
-		wg.Add(1)
 		slots <- struct{}{}
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			defer func() { <-slots }()
 			embeddings, ok := s.sharedSearchEmbeddings(ctx, ref, shared, generation, ids[start:end])
 			if !ok {
@@ -136,7 +136,7 @@ func (s *chromaStore) fillExhaustiveListing(ctx context.Context, ref string, sha
 			for i, embedding := range embeddings {
 				docs[start+i].Embedding = embedding
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	if !complete {

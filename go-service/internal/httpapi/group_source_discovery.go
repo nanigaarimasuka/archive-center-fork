@@ -1469,8 +1469,8 @@ func executeClaudeNativeSourceSearch(ctx context.Context, cfg completeTurnLLMCon
 		"messages": []any{map[string]any{"role": "user", "content": prompt}},
 		"tools":    []any{map[string]any{"type": "web_search_20250305", "name": "web_search", "max_uses": 1}},
 	}
-	if cfg.ReasoningBudgetTokens >= 1024 {
-		body["thinking"] = map[string]any{"type": "enabled", "budget_tokens": cfg.ReasoningBudgetTokens}
+	if err := proxyApplyClaudeThinking(body, cfg.Model, cfg.ReasoningBudgetTokens, maxInt64(1, cfg.MaxTokens), cfg.ReasoningEffort); err != nil {
+		return nil, err
 	}
 	status, data, raw, err := proxyDoJSON(ctx, target, map[string]string{
 		"Content-Type": "application/json", "Accept": "application/json", "x-api-key": strings.TrimSpace(cfg.APIKey), "anthropic-version": "2023-06-01",
@@ -1609,14 +1609,11 @@ func providerSourcesFromResults(input store.SourceDiscoveryInput, results []sour
 			continue
 		}
 		host := strings.TrimSuffix(strings.ToLower(parsed.Hostname()), ".")
-		var policy store.SourceDiscoveryDomainPolicy
-		matched := fallbackPolicy.PolicyConfirmed
-		if matched {
-			policy = fallbackPolicy
-		}
-		for domain, candidate := range policies {
-			if host == domain || strings.HasSuffix(host, "."+domain) {
-				policy, matched = candidate, true
+		policy, matched := fallbackPolicy, fallbackPolicy.PolicyConfirmed
+		// The rule of the host itself, or of the closest domain above it.
+		for domain, more := host, true; more; _, domain, more = strings.Cut(domain, ".") {
+			if own, found := policies[domain]; found {
+				policy, matched = own, true
 				break
 			}
 		}

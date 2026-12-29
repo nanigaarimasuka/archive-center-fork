@@ -1,6 +1,6 @@
 package httpapi
 
-import "sync"
+import "github.com/risulongmemory/archive-center-go/internal/parallel"
 
 // lookupConcurrently calls lookup once for each distinct key, up to limit at a
 // time, and returns the results by key. It is for independent store reads
@@ -16,15 +16,13 @@ func lookupConcurrently[K comparable, V any](keys []K, limit int, lookup func(K)
 	}
 	values := make([]V, len(distinct))
 	slots := make(chan struct{}, max(limit, 1))
-	var wg sync.WaitGroup
+	var wg parallel.Group
 	for i, key := range distinct {
-		wg.Add(1)
 		slots <- struct{}{}
-		go func(i int, key K) {
-			defer wg.Done()
+		wg.Go(func() {
 			defer func() { <-slots }()
 			values[i] = lookup(key)
-		}(i, key)
+		})
 	}
 	wg.Wait()
 	out := make(map[K]V, len(distinct))

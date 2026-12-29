@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"strings"
+	"time"
 
 	_ "github.com/go-sql-driver/mysql"
 )
@@ -16,12 +17,7 @@ func (m *mariadbStore) ListConsequenceRecords(ctx context.Context, chatSessionID
 	if err := m.ensureDB(); err != nil {
 		return nil, err
 	}
-	if limit <= 0 {
-		limit = 100
-	}
-	if limit > 1000 {
-		limit = 1000
-	}
+	limit = statusListLimit(limit)
 	rows, err := m.db.QueryContext(ctx, `
 		SELECT id, chat_session_id, source_turn_start, source_turn_end, decision, immediate_result,
 		       delayed_effect, affected_relations, affected_world, status, importance, confidence,
@@ -122,12 +118,7 @@ func (m *mariadbStore) ListPsychologyBranches(ctx context.Context, chatSessionID
 	if err := m.ensureDB(); err != nil {
 		return nil, err
 	}
-	if limit <= 0 {
-		limit = 100
-	}
-	if limit > 1000 {
-		limit = 1000
-	}
+	limit = statusListLimit(limit)
 	rows, err := m.db.QueryContext(ctx, `
 		SELECT id, chat_session_id, character_name, branch_type, axis_name, summary, status,
 		       confidence, confidence_label, source_kind, source_turn_start, source_turn_end,
@@ -221,12 +212,7 @@ func (m *mariadbStore) ListForkLineageRecords(ctx context.Context, chatSessionID
 	if err := m.ensureDB(); err != nil {
 		return nil, err
 	}
-	if limit <= 0 {
-		limit = 100
-	}
-	if limit > 1000 {
-		limit = 1000
-	}
+	limit = statusListLimit(limit)
 	rows, err := m.db.QueryContext(ctx, `
 		SELECT `+forkLineageColumns+`
 		FROM session_fork_lineage
@@ -270,7 +256,8 @@ func (m *mariadbStore) SaveForkLineageRecord(ctx context.Context, record ForkLin
 		record.LineageState == "confirmed" && record.ForkSourceRole == "" {
 		return record, errors.New("fork_source_role is required for confirmed Risu worldline lineage")
 	}
-	importedAt := nonZeroTime(record.ImportedAt)
+	// The database keeps milliseconds; the record is compared with what it kept.
+	importedAt := nonZeroTime(record.ImportedAt).Truncate(time.Millisecond)
 	now := nonZeroTime(record.CreatedAt)
 	record.ImportedAt = importedAt
 	record.CreatedAt = now
@@ -439,12 +426,7 @@ func (m *mariadbStore) ListThemeOffscreenCarries(ctx context.Context, chatSessio
 	if err := m.ensureDB(); err != nil {
 		return nil, err
 	}
-	if limit <= 0 {
-		limit = 100
-	}
-	if limit > 1000 {
-		limit = 1000
-	}
+	limit = statusListLimit(limit)
 	rows, err := m.db.QueryContext(ctx, `
 		SELECT id, chat_session_id, surface_type, label, summary, status, confidence,
 		       confidence_label, source_kind, source_turn_start, source_turn_end,
@@ -543,12 +525,7 @@ func (m *mariadbStore) ListCaptureVerifications(ctx context.Context, chatSession
 	if err := m.ensureDB(); err != nil {
 		return nil, err
 	}
-	if limit <= 0 {
-		limit = 100
-	}
-	if limit > 1000 {
-		limit = 1000
-	}
+	limit = statusListLimit(limit)
 	rows, err := m.db.QueryContext(ctx, `
 		SELECT id, chat_session_id, turn_index, stage_name, verification_state, degraded_reason,
 		       compact_metadata_json, content_hash, evidence_json, previous_record_id, repaired_by_record_id,

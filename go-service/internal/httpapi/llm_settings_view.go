@@ -218,7 +218,13 @@ func resolveLLMSettingsControls(provider, preset, model, endpoint string) llmRea
 	}
 	if family == "claude" && slices.Contains([]string{"claude", "opencode", "opencode-go"}, provider) {
 		if claudeMode == "adaptive" {
-			return makeControls("claude_adaptive", []string{"none", "low", "medium", "high", "max"})
+			options := []string{"none"}
+			for _, value := range []string{"low", "medium", "high", "xhigh", "max"} {
+				if proxyClaudeAdaptiveEffort(model, value) == value {
+					options = append(options, value)
+				}
+			}
+			return makeControls("claude_adaptive", options)
 		}
 		if claudeMode == "manual_budget" {
 			return makeControls("claude_budget", nil)

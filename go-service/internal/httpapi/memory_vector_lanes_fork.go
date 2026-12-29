@@ -4,10 +4,10 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/risulongmemory/archive-center-go/internal/parallel"
 	"github.com/risulongmemory/archive-center-go/internal/store"
 )
 
@@ -26,7 +26,7 @@ type memoryVectorDrain struct {
 	owner                    string
 	leaseDuration            time.Duration
 	lanes                    int
-	running                  sync.WaitGroup
+	running                  parallel.Group
 	upsertsDone, deletesDone atomic.Bool
 	workLeft, worked, failed atomic.Bool
 }
@@ -40,7 +40,7 @@ func (s *Server) processMemoryVectorLanes(ctx context.Context, owner string, lea
 	}
 	for {
 		drain := &memoryVectorDrain{s: s, owner: owner, leaseDuration: leaseDuration, lanes: lanes}
-		drain.lane(ctx, 0)
+		drain.running.Go(func() { drain.lane(ctx, 0) })
 		drain.running.Wait()
 		if drain.workLeft.Load() {
 			return true
@@ -74,11 +74,7 @@ func (d *memoryVectorDrain) lane(ctx context.Context, index int) {
 		}
 		if err == nil {
 			if groups == 0 && index+1 < d.lanes {
-				d.running.Add(1)
-				go func() {
-					defer d.running.Done()
-					d.lane(ctx, index+1)
-				}()
+				d.running.Go(func() { d.lane(ctx, index+1) })
 			}
 			_, err = d.s.processClaimedMemoryVectorGroup(ctx, items, leaseOwner, d.leaseDuration)
 		}

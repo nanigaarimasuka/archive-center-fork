@@ -1521,13 +1521,13 @@ func TestMariaDBHierarchyZeroLimitDoesNotAddHiddenLimit(t *testing.T) {
 	defer db.Close()
 	m := &mariadbStore{db: db}
 
-	mock.ExpectQuery(`(?s)FROM chapter_summaries.*ORDER BY chapter_index DESC, id DESC\s*$`).
+	mock.ExpectQuery(`(?s)FROM chapter_summaries.*ORDER BY to_turn DESC, chapter_index DESC, id DESC\s*$`).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}))
 	if _, err := m.SearchChapterSummaries(context.Background(), "session", "", 0, 0, 0); err != nil {
 		t.Fatalf("chapter search: %v", err)
 	}
 
-	mock.ExpectQuery(`(?s)FROM arc_summaries.*ORDER BY arc_index DESC, id DESC\s*$`).
+	mock.ExpectQuery(`(?s)FROM arc_summaries.*ORDER BY to_turn DESC, arc_index DESC, id DESC\s*$`).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}))
 	if _, err := m.SearchArcSummaries(context.Background(), "session", "", 0, 0, 0); err != nil {
 		t.Fatalf("arc search: %v", err)

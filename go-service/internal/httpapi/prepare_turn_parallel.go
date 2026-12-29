@@ -2,8 +2,9 @@ package httpapi
 
 import (
 	"runtime"
-	"sync"
 	"sync/atomic"
+
+	"github.com/risulongmemory/archive-center-go/internal/parallel"
 )
 
 // prepareTurnParallelFor runs fn for every index in [0, n) on up to
@@ -17,11 +18,9 @@ func prepareTurnParallelFor(n int, fn func(int)) {
 		return
 	}
 	var next atomic.Int64
-	var wg sync.WaitGroup
+	var wg parallel.Group
 	for w := 0; w < workers; w++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for {
 				i := int(next.Add(1) - 1)
 				if i >= n {
@@ -29,7 +28,7 @@ func prepareTurnParallelFor(n int, fn func(int)) {
 				}
 				fn(i)
 			}
-		}()
+		})
 	}
 	wg.Wait()
 }
@@ -43,17 +42,15 @@ func prepareTurnParallelScores(texts []string, newScorer func() func(string) flo
 	if workers == 0 {
 		return scores
 	}
-	var wg sync.WaitGroup
+	var wg parallel.Group
 	for w := 0; w < workers; w++ {
-		wg.Add(1)
-		go func(w int) {
-			defer wg.Done()
+		wg.Go(func() {
 			score := newScorer()
 			// Interleaved indexes spread long and short texts across workers.
 			for i := w; i < len(texts); i += workers {
 				scores[i] = score(texts[i])
 			}
-		}(w)
+		})
 	}
 	wg.Wait()
 	return scores

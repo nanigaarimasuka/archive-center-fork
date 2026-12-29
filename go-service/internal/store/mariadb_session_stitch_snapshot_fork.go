@@ -198,7 +198,8 @@ func (source *sessionStitchSource) moved(entry SessionMigrationManifestEntry, or
 func (source *sessionStitchSource) movedCell(column string, cell sessionMigrationCell) sessionMigrationCell {
 	if cell.Valid {
 		switch {
-		case sessionStitchTurnColumn(column):
+		// Only relations have these two, which may name a turn yet to come.
+		case sessionStitchTurnColumn(column), column == "valid_from", column == "valid_to":
 			if turn, err := strconv.Atoi(cell.Text); err == nil && turn > 0 {
 				cell.Text = strconv.Itoa(turn + source.offset)
 			}
@@ -219,7 +220,7 @@ func (source *sessionStitchSource) movedCell(column string, cell sessionMigratio
 // sessionStitchRehashResult updates the hash of a revision's stored result,
 // which covers the ids and turns in it.
 func sessionStitchRehashResult(row sessionMigrationRow) error {
-	hash, _, err := sessionMigrationRemappedAdmissionResult(row)
+	hash, err := sessionMigrationRemappedAdmissionResult(row)
 	if err == nil && hash != "" {
 		row.Values["derived_result_hash"] = sessionStitchText(hash)
 	}

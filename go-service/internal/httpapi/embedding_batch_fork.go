@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/risulongmemory/archive-center-go/internal/parallel"
 )
 
 // Several texts are embedded together: an OpenAI-compatible endpoint takes
@@ -131,7 +133,7 @@ func embedEachInput(ctx context.Context, cfg completeTurnEmbeddingConfig, timeou
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	var wg sync.WaitGroup
+	var wg parallel.Group
 	var errMu sync.Mutex
 	var firstErr error
 	fail := func(err error) {
@@ -143,7 +145,6 @@ func embedEachInput(ctx context.Context, cfg completeTurnEmbeddingConfig, timeou
 		errMu.Unlock()
 	}
 	single := func(index int) {
-		defer wg.Done()
 		release, err := embeddingRequests.acquire(ctx)
 		if err != nil {
 			fail(err)
@@ -162,14 +163,11 @@ func embedEachInput(ctx context.Context, cfg completeTurnEmbeddingConfig, timeou
 	for _, s := range spans {
 		if !batchable || s.to-s.from == 1 {
 			for index := s.from; index < s.to; index++ {
-				wg.Add(1)
-				go single(index)
+				wg.Go(func() { single(index) })
 			}
 			continue
 		}
-		wg.Add(1)
-		go func(s span) {
-			defer wg.Done()
+		wg.Go(func() {
 			release, err := embeddingRequests.acquire(ctx)
 			if err != nil {
 				fail(err)
@@ -191,14 +189,9 @@ func embedEachInput(ctx context.Context, cfg completeTurnEmbeddingConfig, timeou
 			}
 			// One by one instead; if every text goes through that way, the
 			// endpoint refused the array, not a text in it.
-			var group sync.WaitGroup
+			var group parallel.Group
 			for index := s.from; index < s.to; index++ {
-				group.Add(1)
-				wg.Add(1)
-				go func(index int) {
-					defer group.Done()
-					single(index)
-				}(index)
+				group.Go(func() { single(index) })
 			}
 			group.Wait()
 			errMu.Lock()
@@ -207,7 +200,7 @@ func embedEachInput(ctx context.Context, cfg completeTurnEmbeddingConfig, timeou
 			if succeeded {
 				embeddingBatchRefused.Store(key, true)
 			}
-		}(s)
+		})
 	}
 	wg.Wait()
 	if firstErr != nil {

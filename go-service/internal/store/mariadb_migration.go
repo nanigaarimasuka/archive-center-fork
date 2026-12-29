@@ -88,9 +88,6 @@ func (m *mariadbStore) InspectSessionMigrationOccupancy(ctx context.Context, ses
 		if !entry.Direct {
 			continue
 		}
-		if _, ok := SessionMigrationExecutionPlanFor(entry.Table); !ok {
-			return SessionMigrationOccupancy{}, fmt.Errorf("session migration manifest plan missing for %s", entry.Table)
-		}
 		var count int
 		query := fmt.Sprintf("SELECT COUNT(*) FROM `%s` WHERE `%s` = ?", entry.Table, entry.SessionColumn)
 		if err := tx.QueryRowContext(ctx, query, sid).Scan(&count); err != nil {
@@ -336,10 +333,7 @@ func validateSessionMigrationManifestSchema(ctx context.Context, db *sql.DB) err
 		return err
 	}
 	for _, entry := range SessionMigrationManifest() {
-		plan, ok := SessionMigrationExecutionPlanFor(entry.Table)
-		if !ok {
-			return fmt.Errorf("session migration manifest plan missing for %s", entry.Table)
-		}
+		plan, _ := SessionMigrationExecutionPlanFor(entry.Table)
 		if err := sessionMigrationValidateSchema(schemas, plan); err != nil {
 			return err
 		}
@@ -555,13 +549,7 @@ func completeSessionMigrationManifestTx(ctx context.Context, tx *sql.Tx, req Ses
 		return nil, err
 	}
 	for _, entry := range manifest {
-		if !entry.Implemented {
-			return nil, fmt.Errorf("session migration manifest entry %s is not implemented", entry.Table)
-		}
-		plan, ok := SessionMigrationExecutionPlanFor(entry.Table)
-		if !ok {
-			return nil, fmt.Errorf("session migration manifest plan missing for %s", entry.Table)
-		}
+		plan, _ := SessionMigrationExecutionPlanFor(entry.Table)
 		if err := sessionMigrationValidateSchema(schemas, plan); err != nil {
 			return nil, err
 		}
@@ -780,16 +768,12 @@ func (m *sessionMigrationSnapshot) repairProjections(ctx context.Context) error 
 		}
 		if text != "" {
 			item.Operation = "upsert"
-			document, err := json.Marshal(map[string]any{
+			item.DocumentJSON = canonJSON(map[string]any{
 				"ID": documentID, "Tier": "memory", "ChatSessionID": m.req.SourceSessionID,
 				"SourceTable": "memories", "SourceRowID": memoryID, "SchemaVersion": "memory.v2",
 				"DocumentText": text,
 				"Metadata":     memoryVectorVerificationMetadata(revision, MemorySourceRevisionContract, MemoryPublicProjectionIndex, text),
 			})
-			if err != nil {
-				return err
-			}
-			item.DocumentJSON = string(document)
 		}
 		if _, err := enqueueMemoryVectorOperation(ctx, m.tx, item); err != nil {
 			return err
@@ -950,16 +934,12 @@ func (m *sessionMigrationSnapshot) copyProjection(ctx context.Context, sourceDoc
 		RequiredSourceState: "active", Status: "completed",
 	}
 	if projection.Operation == "upsert" {
-		document, err := json.Marshal(map[string]any{
+		item.DocumentJSON = canonJSON(map[string]any{
 			"ID": targetDocumentID, "Tier": "memory", "ChatSessionID": m.req.TargetSessionID,
 			"SourceTable": "memories", "SourceRowID": targetMemoryID, "SchemaVersion": "memory.v2",
 			"DocumentText": projection.DocumentText,
 			"Metadata":     memoryVectorVerificationMetadata(targetRevision, MemorySourceRevisionContract, MemoryPublicProjectionIndex, projection.DocumentText),
 		})
-		if err != nil {
-			return err
-		}
-		item.DocumentJSON = string(document)
 	}
 	if _, err := enqueueMemoryVectorOperation(ctx, m.tx, item); err != nil {
 		return err
@@ -1517,7 +1497,7 @@ func sessionMigrationPrepareRow(
 		if err := sessionMigrationValidateAdmissionResult(source); err != nil {
 			return sessionMigrationPreparedRow{}, err
 		}
-		resultHash, _, err := sessionMigrationRemappedAdmissionResult(target)
+		resultHash, err := sessionMigrationRemappedAdmissionResult(target)
 		if err != nil {
 			return sessionMigrationPreparedRow{}, err
 		}
@@ -1553,8 +1533,11 @@ func sessionMigrationInsertPreparedRows(
 		// The rows of one INSERT get consecutive keys, and the result names the
 		// first. The parity check compares every copied row by its key later.
 		firstID, err = insertResult.LastInsertId()
-		if err != nil || firstID <= 0 {
+		if err != nil {
 			return fmt.Errorf("target primary key readback failed: %w", err)
+		}
+		if firstID <= 0 {
+			return fmt.Errorf("target primary key readback failed: got %d", firstID)
 		}
 	}
 	for index := range rows {
@@ -1625,9 +1608,6 @@ func sessionMigrationRecordCopiedRow(
 }
 
 func sessionMigrationRemapLorebookScopeIdentity(target *sessionMigrationRow, targetSessionID string) error {
-	if target == nil {
-		return errors.New("lorebook reference scope target is required")
-	}
 	value := target.Values["scope_identity_json"]
 	if !value.Valid || strings.TrimSpace(value.Text) == "" {
 		return errors.New("lorebook_reference_scopes scope_identity_json is empty")
@@ -1637,31 +1617,30 @@ func sessionMigrationRemapLorebookScopeIdentity(target *sessionMigrationRow, tar
 		return fmt.Errorf("lorebook_reference_scopes scope_identity_json: %w", err)
 	}
 	scope.ChatSessionID = strings.TrimSpace(targetSessionID)
-	_, identityJSON, err := lorebookScopeJSON(scope)
-	if err != nil {
-		return fmt.Errorf("lorebook_reference_scopes scope_identity_json: %w", err)
-	}
+	_, identityJSON := lorebookScopeJSON(scope)
 	target.Values["scope_identity_json"] = sessionMigrationCell{Valid: true, Text: identityJSON}
 	return nil
 }
 
-func sessionMigrationRemappedAdmissionResult(row sessionMigrationRow) (string, string, error) {
+// sessionMigrationRemappedAdmissionResult is the hash the kept extraction of a
+// source revision should have; "" when there is none to check.
+func sessionMigrationRemappedAdmissionResult(row sessionMigrationRow) (string, error) {
 	// Deletion deliberately redacts the result body but retains its historical
 	// fingerprint and admission metadata. Copy that tombstone unchanged instead
 	// of validating or rehashing it as a retained extraction result.
 	if strings.EqualFold(strings.TrimSpace(row.Values["lifecycle_state"].Text), LogicalTurnLifecycleDeleted) {
-		return "", "", nil
+		return "", nil
 	}
 	committed := strings.EqualFold(strings.TrimSpace(row.Values["derived_admission_state"].Text), "committed")
 	if strings.TrimSpace(row.Values["derived_result_hash"].Text) == "" {
 		if committed {
-			return "", "", errors.New("session migration committed derived result contract is incomplete")
+			return "", errors.New("session migration committed derived result contract is incomplete")
 		}
-		return "", "", nil
+		return "", nil
 	}
 	resultJSON := strings.TrimSpace(row.Values["derived_result_json"].Text)
 	if resultJSON == "" || resultJSON == "null" || !json.Valid([]byte(resultJSON)) {
-		return "", "", errors.New("session migration committed derived result is invalid")
+		return "", errors.New("session migration committed derived result is invalid")
 	}
 	admission := &MemoryAdmission{
 		SourceRevision:    row.Values["source_revision"].Text,
@@ -1674,13 +1653,13 @@ func sessionMigrationRemappedAdmissionResult(row sessionMigrationRow) (string, s
 		strings.TrimSpace(admission.DerivationVersion) == "" ||
 		strings.TrimSpace(admission.ExtractorVersion) == "" ||
 		strings.TrimSpace(admission.IndexVersion) == "" {
-		return "", "", errors.New("session migration committed derived result contract is incomplete")
+		return "", errors.New("session migration committed derived result contract is incomplete")
 	}
-	return memoryAdmissionExpectedResultHash(admission), admission.ResultJSON, nil
+	return memoryAdmissionExpectedResultHash(admission), nil
 }
 
 func sessionMigrationValidateAdmissionResult(row sessionMigrationRow) error {
-	expectedHash, _, err := sessionMigrationRemappedAdmissionResult(row)
+	expectedHash, err := sessionMigrationRemappedAdmissionResult(row)
 	if err != nil {
 		return err
 	}
@@ -2006,7 +1985,7 @@ func sessionMigrationWriteCanonicalRow(
 				textValue = canonical
 			}
 		} else if entry.Table == "memory_source_revisions" && column == "derived_result_hash" && strings.TrimSpace(textValue) != "" {
-			ownHash, _, ownErr := sessionMigrationRemappedAdmissionResult(row)
+			ownHash, ownErr := sessionMigrationRemappedAdmissionResult(row)
 			if ownErr == nil && ownHash != "" && strings.EqualFold(strings.TrimSpace(textValue), ownHash) {
 				canonicalRow := row
 				if target {
@@ -2020,7 +1999,7 @@ func sessionMigrationWriteCanonicalRow(
 						}
 					}
 				}
-				if canonicalHash, _, err := sessionMigrationRemappedAdmissionResult(canonicalRow); err == nil && canonicalHash != "" {
+				if canonicalHash, err := sessionMigrationRemappedAdmissionResult(canonicalRow); err == nil && canonicalHash != "" {
 					textValue = canonicalHash
 				}
 			}
@@ -2056,10 +2035,7 @@ func sessionMigrationCanonicalLorebookScopeIdentity(raw string) (string, bool) {
 		return "", false
 	}
 	scope.ChatSessionID = "<session>"
-	_, identityJSON, err := lorebookScopeJSON(scope)
-	if err != nil {
-		return "", false
-	}
+	_, identityJSON := lorebookScopeJSON(scope)
 	return identityJSON, true
 }
 
@@ -2293,10 +2269,10 @@ func sessionMigrationCanonicalSemanticSourceValue(plan SessionMigrationExecution
 		if json.Unmarshal([]byte(strings.TrimSpace(value)), &ids) != nil {
 			return value
 		}
-		encoded, err := json.Marshal(ids)
-		if err == nil {
-			return string(encoded)
+		if ids == nil {
+			ids = []int64{} // A copy writes null as an empty list.
 		}
+		return canonJSON(ids)
 	}
 	return value
 }
@@ -2323,11 +2299,7 @@ func sessionMigrationRemapSourceRevisionJSON(raw string, reference SessionMigrat
 			value["source_revision"], _ = json.Marshal(mapped)
 		}
 	}
-	encoded, err := json.Marshal(value)
-	if err != nil {
-		return raw
-	}
-	return string(encoded)
+	return canonJSON(value)
 }
 
 func sessionMigrationRemapBodyTrackingEntity(id string, maps *sessionMigrationKeyMaps, inverse bool) string {
@@ -2447,11 +2419,7 @@ func sessionMigrationRemapBodyTrackingJSON(raw string, maps *sessionMigrationKey
 			}
 		}
 	}
-	encoded, err := json.Marshal(value)
-	if err != nil {
-		return raw, 0
-	}
-	return string(encoded), count
+	return canonJSON(value), count
 }
 
 func sessionMigrationRemapJSONIDArray(
@@ -2486,11 +2454,7 @@ func sessionMigrationRemapJSONIDArray(
 		}
 		mapped = append(mapped, parsed)
 	}
-	encoded, err := json.Marshal(mapped)
-	if err != nil {
-		return "", err
-	}
-	return string(encoded), nil
+	return canonJSON(mapped), nil
 }
 
 func sessionMigrationSemanticReferenceValueCount(row sessionMigrationRow, semantic SessionMigrationSemanticReferencePlan) int {

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 
+	"github.com/risulongmemory/archive-center-go/internal/parallel"
 	"github.com/risulongmemory/archive-center-go/internal/store"
 	"github.com/risulongmemory/archive-center-go/internal/vector"
 )
@@ -199,7 +200,9 @@ func (e *replayEmbedder) prefetch(ctx context.Context, candidates []adminCanonic
 			next := turns[i]
 			turns[i] = nil
 			if candidate.RequiresEmbedding {
-				next.text = replayMemoryText(ctx, candidate.Source)
+				// The save works the text out again, and meets the same panic
+				// where the request can report it.
+				parallel.Catch(func() { next.text = replayMemoryText(ctx, candidate.Source) })
 			}
 			if _, known := e.stored[vectorContentFingerprint(next.text)]; next.text == "" || known {
 				close(next.ready)
@@ -218,7 +221,12 @@ func (e *replayEmbedder) request(ctx context.Context, group []*aheadEmbedding) {
 	for i, next := range group {
 		texts[i] = next.text
 	}
-	embeddings, model, err := callDocumentEmbeddings(ctx, e.cfg, texts)
+	var embeddings []string
+	var model string
+	var err error
+	if caught := parallel.Catch(func() { embeddings, model, err = callDocumentEmbeddings(ctx, e.cfg, texts) }); caught != nil {
+		err = caught
+	}
 	if err == nil && len(embeddings) != len(texts) {
 		err = fmt.Errorf("%d embeddings for %d texts", len(embeddings), len(texts))
 	}

@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -57,17 +59,18 @@ func (m *mariadbStore) SearchCanonRegistry(ctx context.Context, query string, li
 			items[index].MatchedTitles = appendUniqueString(items[index].MatchedTitles, matchedTitle)
 			continue
 		}
-		_ = json.Unmarshal(coverageRaw, &item.CoverageReport)
+		if limit > 0 && len(items) == limit {
+			continue // Later rows may hold more titles of the packs that were found.
+		}
 		var manifest map[string]any
-		_ = json.Unmarshal(manifestRaw, &manifest)
+		if item.CoverageReport, manifest, err = canonPackReports(coverageRaw, manifestRaw); err != nil {
+			return nil, err
+		}
 		item.ConflictCount = len(canonArray(manifest["conflicts"]))
 		item.UncertainCount = len(canonArray(manifest["uncertainties"]))
 		item.MatchedTitles = []string{matchedTitle}
 		byInstall[item.InstallID] = len(items)
 		items = append(items, item)
-		if limit > 0 && len(items) >= limit {
-			break
-		}
 	}
 	if err := finishRows(rows); err != nil {
 		return nil, err
@@ -104,12 +107,13 @@ func (m *mariadbStore) GetCanonPackDiagnostics(ctx context.Context, installID st
 	if err := m.ensureDB(); err != nil {
 		return nil, err
 	}
+	installID = strings.TrimSpace(installID)
 	var lifecycle string
 	var manifestRaw, coverageRaw []byte
 	if err := m.db.QueryRowContext(ctx, `
 		SELECT lifecycle_status, manifest_json, coverage_report_json
 		FROM canon_pack_installs WHERE install_id = ?
-	`, strings.TrimSpace(installID)).Scan(&lifecycle, &manifestRaw, &coverageRaw); errors.Is(err, sql.ErrNoRows) {
+	`, installID).Scan(&lifecycle, &manifestRaw, &coverageRaw); errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	} else if err != nil {
 		return nil, err
@@ -118,9 +122,11 @@ func (m *mariadbStore) GetCanonPackDiagnostics(ctx context.Context, installID st
 		Contract: CanonPackDiagnosticsContract, InstallID: installID,
 		LifecycleStatus: lifecycle, Sources: []map[string]any{}, Quality: map[string]any{},
 	}
-	var manifest map[string]any
-	_ = json.Unmarshal(manifestRaw, &manifest)
-	_ = json.Unmarshal(coverageRaw, &result.CoverageReport)
+	coverage, manifest, err := canonPackReports(coverageRaw, manifestRaw)
+	if err != nil {
+		return nil, err
+	}
+	result.CoverageReport = coverage
 	result.Conflicts = canonArray(manifest["conflicts"])
 	result.Uncertainties = canonArray(manifest["uncertainties"])
 
@@ -129,7 +135,7 @@ func (m *mariadbStore) GetCanonPackDiagnostics(ctx context.Context, installID st
 		       retrieved_at, document_sha256, COALESCE(document_id, '')
 		FROM reference_source_observations WHERE install_id = ?
 		ORDER BY source_type, source_key
-	`, strings.TrimSpace(installID))
+	`, installID)
 	if err != nil {
 		return nil, err
 	}
@@ -206,11 +212,24 @@ func (m *mariadbStore) GetCanonPackDiagnostics(ctx context.Context, installID st
 	return result, nil
 }
 
-func appendUniqueString(values []string, value string) []string {
-	for _, existing := range values {
-		if existing == value {
-			return values
+// canonPackReports reads the two texts kept with a pack; either may be missing.
+func canonPackReports(coverageRaw, manifestRaw []byte) (coverage, manifest map[string]any, err error) {
+	if len(coverageRaw) > 0 {
+		if err := json.Unmarshal(coverageRaw, &coverage); err != nil {
+			return nil, nil, fmt.Errorf("coverage report of a canon pack: %w", err)
 		}
+	}
+	if len(manifestRaw) > 0 {
+		if err := json.Unmarshal(manifestRaw, &manifest); err != nil {
+			return nil, nil, fmt.Errorf("manifest of a canon pack: %w", err)
+		}
+	}
+	return coverage, manifest, nil
+}
+
+func appendUniqueString(values []string, value string) []string {
+	if slices.Contains(values, value) {
+		return values
 	}
 	return append(values, value)
 }

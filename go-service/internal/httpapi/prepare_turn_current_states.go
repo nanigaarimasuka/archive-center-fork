@@ -7,6 +7,8 @@ import (
 	"sync"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/risulongmemory/archive-center-go/internal/parallel"
 )
 
 // prepareTurnCurrentStatePlan is what attaching current states needs from the
@@ -242,16 +244,11 @@ func (plan *prepareTurnCurrentStatePlan) factMentions(seeds []prepareTurnPriorit
 	for id, source := range sources {
 		terms[id], mentions.phrases[id] = source.terms, source.phrase
 	}
-	var parts sync.WaitGroup
-	parts.Add(2)
-	go func() {
-		defer parts.Done()
+	var parts parallel.Group
+	parts.Go(func() {
 		mentions.index = newPrepareTurnStateMentionIndex(prepareTurnTokensLikeSubjects(terms, plan.states))
-	}()
-	go func() {
-		defer parts.Done()
-		mentions.indexWords(plan.states)
-	}()
+	})
+	parts.Go(func() { mentions.indexWords(plan.states) })
 	plan.indexEntityKeys(mentions, seeds, aliases)
 	parts.Wait()
 	return mentions

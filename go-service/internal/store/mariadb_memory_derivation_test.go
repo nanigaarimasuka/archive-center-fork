@@ -1144,7 +1144,7 @@ func TestMariaDBCoalescesOnlyUnleasedInactiveSameRevisionDocumentDeletes(t *test
 	mock.ExpectQuery(`(?s)SELECT o.id.*o.chat_session_id = \?.*o.operation = 'delete'.*o.required_source_state = 'inactive'.*s.lifecycle_state <> 'active'.*NOT EXISTS \(.*active_lease.source_revision = o.source_revision.*active_lease.document_id = o.document_id.*active_lease.lease_until > \?.*SELECT MIN\(keep.id\).*keep.source_revision = o.source_revision.*keep.document_id = o.document_id.*LIMIT \?.*FOR UPDATE`).
 		WithArgs("session", int64(0), now, now, now, now, now, now, memoryVectorDeleteCoalesceBatchSize).
 		WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(102).AddRow(103))
-	mock.ExpectExec(`(?s)UPDATE memory_vector_outbox.*SET status = 'stale_rejected'.*WHERE id IN \(\?,\?\).*status IN.*lease_until <= \?`).
+	mock.ExpectExec(`(?s)UPDATE memory_vector_outbox.*SET status = 'stale_rejected'.*WHERE id IN \(\?, \?\).*status IN.*lease_until <= \?`).
 		WithArgs("duplicate_delete_operation_key_4_0_4", now, int64(102), int64(103), now).
 		WillReturnResult(sqlmock.NewResult(0, 2))
 	mock.ExpectCommit()

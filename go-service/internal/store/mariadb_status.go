@@ -20,6 +20,7 @@ func (m *mariadbStore) ListStatusSchemaProposals(ctx context.Context, chatSessio
 	if err := m.ensureDB(); err != nil {
 		return nil, err
 	}
+	limit = statusListLimit(limit) // The database refuses a negative one.
 	query := `
 		SELECT id, chat_session_id, input_channel, proposal_state, schema_name, ruleset_label,
 		       schema_json, provenance_json, review_note, reviewer, reviewed_at, created_at, updated_at
@@ -150,12 +151,7 @@ func (m *mariadbStore) ListStatusSchemaDefinitions(ctx context.Context, chatSess
 	if err := m.ensureDB(); err != nil {
 		return nil, err
 	}
-	if limit <= 0 {
-		limit = 100
-	}
-	if limit > 1000 {
-		limit = 1000
-	}
+	limit = statusListLimit(limit)
 	query := `
 		SELECT id, chat_session_id, source_proposal_id, schema_name, ruleset_label,
 		       status_key, label, owner_scope, value_kind, bounds_json, options_json,
@@ -232,15 +228,35 @@ func (m *mariadbStore) GetStatusSchemaDefinitionByKey(ctx context.Context, chatS
 	return item, nil
 }
 
+// SaveStatusSchemaDefinitions saves all of the definitions or none.
 func (m *mariadbStore) SaveStatusSchemaDefinitions(ctx context.Context, definitions []StatusSchemaDefinition) ([]StatusSchemaDefinition, error) {
 	if err := m.ensureDB(); err != nil {
 		return definitions, err
 	}
+	if len(definitions) <= 1 {
+		return saveStatusSchemaDefinitions(ctx, m.db, definitions)
+	}
+	tx, err := m.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	saved, err := saveStatusSchemaDefinitions(ctx, tx, definitions)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return saved, nil
+}
+
+func saveStatusSchemaDefinitions(ctx context.Context, db memoryDerivationSQLExecutor, definitions []StatusSchemaDefinition) ([]StatusSchemaDefinition, error) {
 	out := make([]StatusSchemaDefinition, 0, len(definitions))
 	for _, def := range definitions {
 		now := nonZeroTime(def.CreatedAt)
 		state := firstNonEmptyString(def.RegistryState, "active")
-		res, err := m.db.ExecContext(ctx, `
+		res, err := db.ExecContext(ctx, `
 			INSERT INTO status_schema_registry (
 				chat_session_id, source_proposal_id, schema_name, ruleset_label,
 				status_key, label, owner_scope, value_kind, bounds_json, options_json,
@@ -251,7 +267,7 @@ func (m *mariadbStore) SaveStatusSchemaDefinitions(ctx context.Context, definiti
 			def.OwnerScope, def.ValueKind, nullableString(def.BoundsJSON), nullableString(def.OptionsJSON),
 			nullableString(def.DefaultValueJSON), state, now)
 		if err != nil {
-			return out, err
+			return nil, err
 		}
 		if id, err := res.LastInsertId(); err == nil && id > 0 {
 			def.ID = id
@@ -276,11 +292,8 @@ func (m *mariadbStore) ListStatusCurrentValues(ctx context.Context, chatSessionI
 	}
 	// -1 requests the complete projection while retaining the existing legacy
 	// and accepted-source eligibility; other callers keep their bounded default.
-	if limit <= 0 && limit != -1 {
-		limit = 100
-	}
-	if limit > 1000 {
-		limit = 1000
+	if limit != -1 {
+		limit = statusListLimit(limit)
 	}
 	query := `
 		SELECT current_value.id, current_value.chat_session_id, current_value.registry_id, current_value.status_key, current_value.owner_scope, current_value.owner_id,
@@ -313,31 +326,29 @@ func (m *mariadbStore) ListStatusCurrentValues(ctx context.Context, chatSessionI
 		query += ` LIMIT ?`
 		args = append(args, limit)
 	}
-	rows, err := m.db.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
+	return readStatusCurrentValues(ctx, m.db, nil, query, args...)
+}
 
-	var out []StatusCurrentValue
-	for rows.Next() {
+// readStatusCurrentValues adds the values that a query found to out.
+func readStatusCurrentValues(ctx context.Context, db mariaQueryer, out []StatusCurrentValue, query string, args ...any) ([]StatusCurrentValue, error) {
+	err := queryRows(ctx, db, func(row rowScanner) error {
 		var item StatusCurrentValue
 		var ownerLabel sql.NullString
 		var sourceTurn sql.NullInt64
-		if err := rows.Scan(
+		err := row.Scan(
 			&item.ID, &item.ChatSessionID, &item.RegistryID, &item.StatusKey, &item.OwnerScope, &item.OwnerID,
 			&ownerLabel, &item.ValueKind, &item.ValueJSON, &item.EvidenceJSON, &sourceTurn,
 			&item.WriteState, &item.CreatedAt, &item.UpdatedAt,
-		); err != nil {
-			return nil, err
-		}
+		)
 		item.OwnerLabel = stringFromNull(ownerLabel)
-		if sourceTurn.Valid {
-			item.SourceTurn = int(sourceTurn.Int64)
-		}
+		item.SourceTurn = int(sourceTurn.Int64)
 		out = append(out, item)
+		return err
+	}, query, args...)
+	if err != nil {
+		return nil, err
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 func (m *mariadbStore) SaveStatusCurrentValue(ctx context.Context, value StatusCurrentValue) (StatusCurrentValue, error) {
@@ -361,11 +372,8 @@ func (m *mariadbStore) SaveStatusCurrentValue(ctx context.Context, value StatusC
 }
 
 func (m *mariadbStore) ListStatusChangeEvents(ctx context.Context, chatSessionID, ownerScope, ownerID, statusKey string, limit int) ([]StatusChangeEvent, error) {
-	if limit <= 0 && limit != -1 {
-		limit = 100
-	}
-	if limit > 1000 {
-		limit = 1000
+	if limit != -1 {
+		limit = statusListLimit(limit)
 	}
 	query := ""
 	args := []any{chatSessionID}
@@ -459,7 +467,7 @@ func (m *mariadbStore) SaveStatusChangeEvent(ctx context.Context, event StatusCh
 
 func repairStatusEvidence(raw, sourceRevision, sourceUnitID string, remove bool) string {
 	evidence := map[string]any{}
-	_ = json.Unmarshal([]byte(raw), &evidence)
+	_ = unmarshalExact(raw, &evidence)
 	if evidence == nil {
 		evidence = map[string]any{}
 	}
@@ -474,14 +482,18 @@ func repairStatusEvidence(raw, sourceRevision, sourceUnitID string, remove bool)
 	return string(encoded)
 }
 
+// repairPendingSnapshotValue is the JSON object raw, with the pending thread to
+// restore if there is one. Anything but an object counts as an empty one.
 func repairPendingSnapshotValue(raw string, snapshot *PendingThread) string {
 	value := map[string]any{}
-	_ = json.Unmarshal([]byte(raw), &value)
+	_ = unmarshalExact(raw, &value)
 	if value == nil {
 		value = map[string]any{}
 	}
-	value["pending_thread"] = snapshot
-	value["repair_pending_snapshot"] = true
+	if snapshot != nil {
+		value["pending_thread"] = snapshot
+		value["repair_pending_snapshot"] = true
+	}
 	encoded, _ := json.Marshal(value)
 	return string(encoded)
 }
@@ -580,9 +592,11 @@ func insertStatusTransitionDependenciesTx(ctx context.Context, tx *sql.Tx, event
 		}{kind: "status_change_event", id: strconv.FormatInt(priorEventID, 10)})
 	}
 	evidence := map[string]any{}
-	_ = json.Unmarshal([]byte(event.EvidenceJSON), &evidence)
+	// As floats, ids from a million on would read as 1e+06.
+	_ = unmarshalExact(event.EvidenceJSON, &evidence)
 	seenEvidence := map[int64]bool{}
-	for _, rawID := range anySlice(evidence["direct_evidence_ids"]) {
+	evidenceIDs, _ := evidence["direct_evidence_ids"].([]any)
+	for _, rawID := range evidenceIDs {
 		id, err := strconv.ParseInt(strings.TrimSpace(fmt.Sprint(rawID)), 10, 64)
 		if err != nil || id <= 0 || seenEvidence[id] {
 			continue
@@ -612,21 +626,6 @@ func insertStatusTransitionDependenciesTx(ctx context.Context, tx *sql.Tx, event
 	}
 	_ = sourceUnitID // retained in event evidence and idempotency lookup; not a fabricated parent ID.
 	return nil
-}
-
-func anySlice(value any) []any {
-	switch typed := value.(type) {
-	case []any:
-		return typed
-	case []int64:
-		out := make([]any, 0, len(typed))
-		for _, item := range typed {
-			out = append(out, item)
-		}
-		return out
-	default:
-		return nil
-	}
 }
 
 // restoreActiveStatusCurrentValuesTx rematerializes current values strictly
@@ -694,7 +693,7 @@ func restoreActiveStatusCurrentValuesTx(ctx context.Context, tx *sql.Tx, chatSes
 }
 
 func (m *mariadbStore) listStatusCurrentValuesWithExecutor(ctx context.Context, exec mariaQueryer, chatSessionID, ownerScope, ownerID, statusKey string) ([]StatusCurrentValue, error) {
-	rows, err := exec.QueryContext(ctx, `
+	return readStatusCurrentValues(ctx, exec, []StatusCurrentValue{}, `
 		SELECT current_value.id, current_value.chat_session_id, current_value.registry_id, current_value.status_key, current_value.owner_scope, current_value.owner_id,
 		       current_value.owner_label, current_value.value_kind, current_value.value_json, current_value.evidence_json, current_value.source_turn,
 		       current_value.write_state, current_value.created_at, current_value.updated_at
@@ -706,29 +705,6 @@ func (m *mariadbStore) listStatusCurrentValuesWithExecutor(ctx context.Context, 
 		  AND current_value.write_state = 'current'
 		ORDER BY current_value.updated_at DESC, current_value.id DESC
 	`, chatSessionID, ownerScope, ownerID, statusKey)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []StatusCurrentValue{}
-	for rows.Next() {
-		var item StatusCurrentValue
-		var ownerLabel sql.NullString
-		var sourceTurn sql.NullInt64
-		if err := rows.Scan(
-			&item.ID, &item.ChatSessionID, &item.RegistryID, &item.StatusKey, &item.OwnerScope, &item.OwnerID,
-			&ownerLabel, &item.ValueKind, &item.ValueJSON, &item.EvidenceJSON, &sourceTurn,
-			&item.WriteState, &item.CreatedAt, &item.UpdatedAt,
-		); err != nil {
-			return nil, err
-		}
-		item.OwnerLabel = stringFromNull(ownerLabel)
-		if sourceTurn.Valid {
-			item.SourceTurn = int(sourceTurn.Int64)
-		}
-		out = append(out, item)
-	}
-	return out, rows.Err()
 }
 
 func (m *mariadbStore) ListReversibleStatusCurrentValues(ctx context.Context, chatSessionID, ownerScope string, statusKeys []string) ([]StatusCurrentValue, error) {
@@ -759,30 +735,7 @@ func (m *mariadbStore) ListReversibleStatusCurrentValues(ctx context.Context, ch
 	for _, key := range keys {
 		args = append(args, key)
 	}
-	rows, err := m.db.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []StatusCurrentValue{}
-	for rows.Next() {
-		var item StatusCurrentValue
-		var ownerLabel sql.NullString
-		var sourceTurn sql.NullInt64
-		if err := rows.Scan(
-			&item.ID, &item.ChatSessionID, &item.RegistryID, &item.StatusKey, &item.OwnerScope, &item.OwnerID,
-			&ownerLabel, &item.ValueKind, &item.ValueJSON, &item.EvidenceJSON, &sourceTurn,
-			&item.WriteState, &item.CreatedAt, &item.UpdatedAt,
-		); err != nil {
-			return nil, err
-		}
-		item.OwnerLabel = stringFromNull(ownerLabel)
-		if sourceTurn.Valid {
-			item.SourceTurn = int(sourceTurn.Int64)
-		}
-		out = append(out, item)
-	}
-	return out, rows.Err()
+	return readStatusCurrentValues(ctx, m.db, []StatusCurrentValue{}, query, args...)
 }
 
 func (m *mariadbStore) ListLatestReversibleCurrentProjectionEvents(ctx context.Context, chatSessionID string, statusKeys []string) ([]StatusChangeEvent, error) {
@@ -822,6 +775,15 @@ func (m *mariadbStore) ListLatestReversibleCurrentProjectionEvents(ctx context.C
 		out = append(out, event)
 	}
 	return out, rows.Err()
+}
+
+// statusListLimit is how many rows a list returns: 100 unless the caller asks
+// for a number, and never more than 1000.
+func statusListLimit(limit int) int {
+	if limit <= 0 {
+		return 100
+	}
+	return min(limit, 1000)
 }
 
 func normalizedNonEmptyStrings(values []string) []string {
@@ -910,12 +872,7 @@ func (m *mariadbStore) ListStatusEffects(ctx context.Context, chatSessionID, own
 	if err := m.ensureDB(); err != nil {
 		return nil, err
 	}
-	if limit <= 0 {
-		limit = 100
-	}
-	if limit > 1000 {
-		limit = 1000
-	}
+	limit = statusListLimit(limit)
 	query := `
 		SELECT id, chat_session_id, registry_id, status_key, owner_scope, owner_id,
 		       effect_kind, effect_label, effect_payload_json, evidence_json, source_turn,

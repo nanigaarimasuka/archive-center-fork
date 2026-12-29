@@ -5,10 +5,10 @@ import (
 	"math"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/risulongmemory/archive-center-go/internal/dto"
+	"github.com/risulongmemory/archive-center-go/internal/parallel"
 )
 
 // multiAgentRun lets the roles recommend memories in two rounds. Between the
@@ -92,17 +92,15 @@ func (run *multiAgentRun) askFirstRound() {
 	// Role inputs only read the shared candidates and context, as in round two;
 	// each role writes its own indexed slot.
 	firstInputs := make([]map[string]any, len(run.result.Roles))
-	var firstInputWG sync.WaitGroup
+	var firstInputWG parallel.Group
 	for i := range run.result.Roles {
-		firstInputWG.Add(1)
-		go func(i int) {
-			defer firstInputWG.Done()
+		firstInputWG.Go(func() {
 			input := multiAgentInput(run.result.Roles[i].Role, run.facts, run.summaries, run.req, run.cfg, run.capChars, run.maxItems, run.laneCaps, run.inputContext)
 			if len(run.scopedContext) > 0 {
 				input["scope"] = run.scope
 			}
 			firstInputs[i] = input
-		}(i)
+		})
 	}
 	firstInputWG.Wait()
 	run.measurement.addElapsed("first_input_preparation", run.stageStarted)
@@ -227,6 +225,7 @@ type multiAgentSearchResult struct {
 	summaries []prepareTurnPriorityTurnSummaryCandidate
 	trace     map[string]any
 	duration  time.Duration
+	panicked  *parallel.Panic
 }
 
 // runSearches runs every different question once, shows the progress, and
@@ -244,15 +243,20 @@ func (run *multiAgentRun) runSearches(requestID string, hud *turnWorkflowHUDPrep
 		if querySlots[job.query][0] != index {
 			continue
 		}
-		go func(index int, job multiAgentSearchJob) {
+		go func() {
 			started := time.Now()
-			found, sums, trace := run.search(job.query)
-			completed <- multiAgentSearchResult{index: index, facts: found, summaries: sums, trace: trace, duration: time.Since(started)}
-		}(index, job)
+			result := multiAgentSearchResult{index: index}
+			result.panicked = parallel.Catch(func() { result.facts, result.summaries, result.trace = run.search(job.query) })
+			result.duration = time.Since(started)
+			completed <- result
+		}()
 	}
 	slots := make([]multiAgentSearchResult, len(run.searchJobs))
 	for range querySlots {
 		outcome := <-completed
+		if outcome.panicked != nil {
+			panic(outcome.panicked) // Here it ends this request, there the program.
+		}
 		for _, index := range querySlots[run.searchJobs[outcome.index].query] {
 			slots[index] = outcome
 			query := &hud.Queries[index]
@@ -345,18 +349,14 @@ func multiAgentSearchesStatus(queries []turnWorkflowHUDPreprocessingSearchQuery)
 
 // askSecondRound asks the roles again that wanted more or were handed something.
 func (run *multiAgentRun) askSecondRound() {
-	var wg sync.WaitGroup
+	var wg parallel.Group
 	secondInputs := make([]map[string]any, len(run.result.Roles))
 	for i := range run.result.Roles {
 		r := &run.result.Roles[i]
 		if !run.needs[r.Role] {
 			continue
 		}
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			secondInputs[i] = run.secondInput(r)
-		}()
+		wg.Go(func() { secondInputs[i] = run.secondInput(r) })
 	}
 	wg.Wait()
 	run.measurement.addElapsed("second_input_preparation", run.stageStarted)

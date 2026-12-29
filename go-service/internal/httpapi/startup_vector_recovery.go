@@ -14,6 +14,7 @@ import (
 	"strings"
 
 	"github.com/risulongmemory/archive-center-go/internal/diagnostics"
+	"github.com/risulongmemory/archive-center-go/internal/parallel"
 	"github.com/risulongmemory/archive-center-go/internal/store"
 	"github.com/risulongmemory/archive-center-go/internal/vector"
 )
@@ -32,7 +33,12 @@ func (s *Server) retryIndexRecoveryAfterConfigSync() {
 		if ctx == nil {
 			ctx = context.Background()
 		}
-		if err := s.recoverStartupVectorIndex(ctx, s.Vector.(vector.IndexRecovery)); err != nil {
+		var err error
+		if caught := parallel.Catch(func() { err = s.recoverStartupVectorIndex(ctx, s.Vector.(vector.IndexRecovery)) }); caught != nil {
+			slog.Error("Chroma automatic index recovery panicked", "error", caught, "stack", caught.Stack)
+			err = caught
+		}
+		if err != nil {
 			if errors.Is(err, errRecoveryEmbeddingSettingsRequired) {
 				s.indexRecoveryState.Store(1)
 				// A Host sync may finish just after the missing-settings read,

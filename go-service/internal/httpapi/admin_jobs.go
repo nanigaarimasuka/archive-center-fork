@@ -13,6 +13,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/risulongmemory/archive-center-go/internal/parallel"
 )
 
 type adminJobProgressFunc func(map[string]any)
@@ -108,9 +110,16 @@ func (m *adminJobManager) start(kind, sid string, request map[string]any, work f
 	go func() {
 		defer cancelJob()
 		m.update(id, "running", map[string]any{"status": "running", "started": true})
-		result, err := work(jobCtx, func(progress map[string]any) {
-			m.update(id, "running", progress)
-		})
+		var result map[string]any
+		var err error
+		if caught := parallel.Catch(func() {
+			result, err = work(jobCtx, func(progress map[string]any) {
+				m.update(id, "running", progress)
+			})
+		}); caught != nil {
+			slog.Error("admin job panicked", "kind", normalizedKind, "error", caught, "stack", caught.Stack)
+			err = caught
+		}
 		if err != nil {
 			if errors.Is(err, context.Canceled) {
 				m.finish(id, "cancelled", result, err.Error())

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"io"
 	"reflect"
 	"regexp"
 	"sort"
@@ -125,7 +126,7 @@ func (m *mariadbStore) ListBodyRepairArtifacts(ctx context.Context, sid, entityI
 			change := StateRepairArtifactChange{Table: spec.table, ID: id, Before: map[string]*string{}, After: map[string]*string{}}
 			bound := false
 			for _, value := range values[len(columns):] {
-				if value.String == entityID || value.String == name {
+				if value.String != "" && (value.String == entityID || value.String == name) {
 					bound = true
 				}
 			}
@@ -211,6 +212,19 @@ func (m *mariadbStore) bodyRepairSourceLinks(ctx context.Context, sid, entityID 
 	return turns, ids, rows.Err()
 }
 
+// unmarshalExact reads JSON and keeps the digits of large numbers, such as IDs.
+func unmarshalExact(raw string, into any) error {
+	decoder := json.NewDecoder(strings.NewReader(raw))
+	decoder.UseNumber()
+	if err := decoder.Decode(into); err != nil {
+		return err
+	}
+	if _, err := decoder.Token(); err != io.EOF {
+		return fmt.Errorf("more than one JSON value")
+	}
+	return nil
+}
+
 func bodyRepairPartialTable(table string) bool {
 	switch table {
 	case "character_states", "character_events", "status_current_values", "status_change_events", "active_states", "canonical_state_layers":
@@ -226,7 +240,8 @@ func bodyRepairPruneJSON(raw, entityID, name string, bound bool) string {
 	mentions := func(text string) bool {
 		return entityID != "" && strings.Contains(text, entityID) || name != "" && strings.Contains(strings.ToLower(text), strings.ToLower(name))
 	}
-	if json.Unmarshal([]byte(raw), &value) != nil {
+	isSubject := func(id string) bool { return id != "" && (id == entityID || id == name) }
+	if unmarshalExact(raw, &value) != nil {
 		if bound || mentions(raw) {
 			return "{}"
 		}
@@ -248,7 +263,7 @@ func bodyRepairPruneJSON(raw, entityID, name string, bound bool) string {
 			}
 			for _, key := range []string{"subject_entity_id", "character_id", "character_name", "subject_label", "subject", "name", "owner_id"} {
 				if id, ok := item[key].(string); ok && id != "" {
-					owned = id == entityID || id == name
+					owned = isSubject(id)
 					break // An explicit nested subject replaces inherited ownership.
 				}
 			}
@@ -262,11 +277,11 @@ func bodyRepairPruneJSON(raw, entityID, name string, bound bool) string {
 					removed = true
 					continue
 				}
-				if cleaned, keep := prune(child, owned || key == entityID || key == name); keep {
+				if cleaned, keep := prune(child, owned || isSubject(key)); keep {
 					out[key] = cleaned
 				}
 			}
-			return out, len(out) > 0
+			return out, len(out) > 0 || len(item) == 0
 		case []any:
 			out := []any{}
 			for _, child := range item {
@@ -274,7 +289,7 @@ func bodyRepairPruneJSON(raw, entityID, name string, bound bool) string {
 					out = append(out, cleaned)
 				}
 			}
-			return out, len(out) > 0
+			return out, len(out) > 0 || len(item) == 0
 		case string:
 			if bodyRepairTopic.MatchString(item) && (owned || mentions(item)) {
 				removed = true
@@ -300,7 +315,7 @@ func bodyRepairPruneJSON(raw, entityID, name string, bound bool) string {
 // The stored before/after pair already describes both delete and restore deltas.
 func bodyRepairApplyJSONDelta(current, before, after string) string {
 	var currentValue, beforeValue, afterValue any
-	if json.Unmarshal([]byte(current), &currentValue) != nil || json.Unmarshal([]byte(before), &beforeValue) != nil || json.Unmarshal([]byte(after), &afterValue) != nil {
+	if unmarshalExact(current, &currentValue) != nil || unmarshalExact(before, &beforeValue) != nil || unmarshalExact(after, &afterValue) != nil {
 		return after
 	}
 	if reflect.DeepEqual(currentValue, beforeValue) {
@@ -535,6 +550,9 @@ func repairArtifactVectorTx(ctx context.Context, tx *sql.Tx, sid, operation stri
 	if _, err := tx.ExecContext(ctx, `UPDATE memory_vector_outbox SET status='stale_rejected', lease_owner=NULL, lease_until=NULL, retry_after=NULL, last_error='explicit_body_data_repair', updated_at=? WHERE chat_session_id=? AND document_id=? AND status IN ('pending','retryable','needs_embedding','leased')`, now, sid, documentID); err != nil {
 		return err
 	}
+	if !cleared && state != "active" {
+		return nil // The turn was replaced since, and its vectors are gone for good.
+	}
 	item := &MemoryVectorOutboxItem{OperationKey: memoryVectorOperationKey("repair:"+operation, sid, revision, documentID), ChatSessionID: sid, SourceRevision: revision, DocumentID: documentID, Status: "pending", CreatedAt: now, UpdatedAt: now, RequiredSourceState: "active", EmbeddingReady: ready}
 	if state != "active" {
 		item.RequiredSourceState = "inactive"
@@ -562,7 +580,7 @@ func stateRepairVectorIDs(ctx context.Context, db interface {
 
 func stateRepairArtifactsEvidence(raw string, changes []StateRepairArtifactChange) string {
 	var evidence map[string]any
-	_ = json.Unmarshal([]byte(raw), &evidence)
+	_ = unmarshalExact(raw, &evidence)
 	if evidence == nil {
 		evidence = map[string]any{}
 	}

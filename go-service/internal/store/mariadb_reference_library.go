@@ -748,6 +748,7 @@ func (m *mariadbStore) ListReferenceClaims(ctx context.Context, workID, continui
 	if err != nil {
 		return nil, err
 	}
+	defer rows.Close()
 	items := []ReferenceClaim{}
 	for rows.Next() {
 		var item ReferenceClaim
@@ -772,10 +773,6 @@ func (m *mariadbStore) ListReferenceClaims(ctx context.Context, workID, continui
 			item.ReviewedAt = &value
 		}
 		items = append(items, item)
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return nil, err
 	}
 	if err := finishRows(rows); err != nil {
 		return nil, err

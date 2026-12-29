@@ -1,12 +1,15 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -33,7 +36,7 @@ func (m *mariadbStore) CommitMemoryAdmission(ctx context.Context, admission *Mem
 	}
 	m.memoryDerivationWriteMu.Lock()
 	defer m.memoryDerivationWriteMu.Unlock()
-	for attempt := 1; attempt <= memoryAdmissionTransactionMaxAttempts; attempt++ {
+	for attempt := 1; ; attempt++ {
 		result, err := m.commitMemoryAdmissionOnce(ctx, admission)
 		if err == nil {
 			return result, nil
@@ -50,7 +53,6 @@ func (m *mariadbStore) CommitMemoryAdmission(ctx context.Context, admission *Mem
 			return result, err
 		}
 	}
-	return result, nil
 }
 
 // stageFailedMemoryAdmissionResult preserves the already successful Critic
@@ -97,11 +99,11 @@ func (m *mariadbStore) stageFailedMemoryAdmissionResult(ctx context.Context, adm
 		&lifecycleState, &admissionState, &derivationVersion,
 		&extractorVersion, &indexVersion, &resultHash,
 	)
-	if err == sql.ErrNoRows || lifecycleState != "active" {
-		return ErrSourceRevisionStale
-	}
-	if err != nil {
+	if err != nil && err != sql.ErrNoRows {
 		return err
+	}
+	if lifecycleState != "active" { // The turn is gone or was replaced.
+		return ErrSourceRevisionStale
 	}
 	if (admissionState == "pending" || admissionState == "committed") &&
 		derivationVersion == admission.DerivationVersion &&
@@ -153,15 +155,7 @@ func (m *mariadbStore) commitMemoryAdmissionOnce(ctx context.Context, admission 
 		derivationVersion == admission.DerivationVersion &&
 		extractorVersion == admission.ExtractorVersion &&
 		indexVersion == admission.IndexVersion {
-		if vectorReplay.Refresh &&
-			(existingResultHash.String != admission.ResultHash ||
-				existingResultJSON.String != admission.ResultJSON) {
-			return result, fmt.Errorf("memory admission committed result conflict")
-		}
-		if vectorReplay.Refresh {
-			// The committed extraction is unchanged. Continue only to rebuild its
-			// deterministic projections and reactivate the exact outbox rows.
-		} else {
+		if !vectorReplay.Refresh {
 			result.Idempotent = true
 			result.ExistingResultHash = existingResultHash.String
 			result.ExistingResultJSON = existingResultJSON.String
@@ -171,6 +165,11 @@ func (m *mariadbStore) commitMemoryAdmissionOnce(ctx context.Context, admission 
 			}
 			committed = true
 			return result, nil
+		}
+		// A refresh goes on only to rebuild what follows from the extraction and
+		// to put its outbox rows back to work, so that has to be the same.
+		if existingResultHash.String != admission.ResultHash || existingResultJSON.String != admission.ResultJSON {
+			return result, fmt.Errorf("memory admission committed result conflict")
 		}
 	}
 
@@ -536,13 +535,7 @@ func reconcileAdmissionPreciseMemoryTx(
 			}
 			documentID := "precise_memory:" + admission.ChatSessionID + ":" + unit.UnitID
 			if !preciseMemoryGeneralVectorEligible(unit) {
-				if _, err := tx.ExecContext(ctx, `
-					UPDATE memory_vector_outbox
-					SET status = 'stale_rejected', lease_owner = NULL, lease_until = NULL,
-					    last_error = 'private_precise_memory', updated_at = ?
-					WHERE document_id = ? AND operation = 'upsert'
-					  AND status IN ('pending', 'retryable', 'needs_embedding')
-				`, nonZeroTime(admission.CreatedAt), documentID); err != nil {
+				if err := cancelAdmissionPendingVectorUpsertsTx(ctx, tx, documentID, "private_precise_memory", admission.CreatedAt); err != nil {
 					return result, err
 				}
 				queued, err := enqueueAdmissionVectorDeleteTx(
@@ -587,6 +580,7 @@ func reconcileAdmissionPreciseMemoryTx(
 			retired = append(retired, prior)
 		}
 	}
+	slices.SortFunc(retired, func(a, b admissionPreciseRow) int { return cmp.Compare(a.id, b.id) })
 	queued, err := retirePreciseUnitsTx(ctx, tx, admission, retired)
 	result.vectorOperations += queued
 	result.retired += len(retired)
@@ -646,17 +640,12 @@ func reconcileAdmissionAggregateVectorEligibilityTx(
 	}
 
 	queued := 0
-	for documentID, reason := range candidates {
+	for _, documentID := range slices.Sorted(maps.Keys(candidates)) {
+		reason := candidates[documentID]
 		if desired[documentID] {
 			continue
 		}
-		if _, err := tx.ExecContext(ctx, `
-			UPDATE memory_vector_outbox
-			SET status = 'stale_rejected', lease_owner = NULL, lease_until = NULL,
-			    retry_after = NULL, last_error = ?, updated_at = ?
-			WHERE document_id = ? AND operation = 'upsert'
-			  AND status IN ('pending', 'retryable', 'needs_embedding')
-		`, reason, nonZeroTime(admission.CreatedAt), documentID); err != nil {
+		if err := cancelAdmissionPendingVectorUpsertsTx(ctx, tx, documentID, reason, admission.CreatedAt); err != nil {
 			return queued, err
 		}
 		inserted, err := enqueueAdmissionVectorDeleteTx(

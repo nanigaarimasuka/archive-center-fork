@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	archivebridge "github.com/risulongmemory/archive-center-go/internal/archive"
+	"github.com/risulongmemory/archive-center-go/internal/parallel"
 
 	"github.com/risulongmemory/archive-center-go/internal/store"
 )
@@ -151,7 +152,8 @@ func (run *prepareTurnAssembly) takeInput() {
 		// Every boundary carry in this request reads the same immutable sources.
 		run.input.knowledgeIndex = &prepareTurnKnowledgeIndexCache{}
 		// Build it beside the lane selection; the first carry waits for it.
-		go prepareTurnKnowledgeIndexFor(run.input)
+		// A panic stays with the index and meets the first carry.
+		go parallel.Catch(func() { prepareTurnKnowledgeIndexFor(run.input) })
 	}
 	run.memories, run.kgTriples, run.evidence, run.chatLogs = run.input.Memories, run.input.Triples, run.input.Evidence, run.input.ChatLogs
 	run.storylines, run.worldRules, run.charStates = run.input.Storylines, run.input.WorldRules, run.input.CharacterStates

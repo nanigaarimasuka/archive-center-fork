@@ -37,18 +37,10 @@ func canonicalLorebookModuleIDs(values []string) []string {
 	return result
 }
 
-func lorebookScopeJSON(scope LorebookReferenceScope) (string, string, error) {
+func lorebookScopeJSON(scope LorebookReferenceScope) (modules, identity string) {
 	scope.ChatSessionID = strings.TrimSpace(scope.ChatSessionID)
 	scope.EnabledModuleIDs = canonicalLorebookModuleIDs(scope.EnabledModuleIDs)
-	modules, err := json.Marshal(scope.EnabledModuleIDs)
-	if err != nil {
-		return "", "", err
-	}
-	identity, err := json.Marshal(scope)
-	if err != nil {
-		return "", "", err
-	}
-	return string(modules), string(identity), nil
+	return canonJSON(scope.EnabledModuleIDs), canonJSON(scope)
 }
 
 func nullableInt64Pointer(value *int64) any {
@@ -153,10 +145,7 @@ func latestLorebookReferenceAuthorityObservation(ctx context.Context, tx *sql.Tx
 }
 
 func findLorebookReferenceScope(ctx context.Context, queryer mariaQueryer, scope LorebookReferenceScope, forUpdate bool) (*lorebookReferenceScopeRow, error) {
-	modulesJSON, identityJSON, err := lorebookScopeJSON(scope)
-	if err != nil {
-		return nil, err
-	}
+	modulesJSON, identityJSON := lorebookScopeJSON(scope)
 	query := `
 		SELECT scope_id, enabled_modules_json, scope_identity_json, created_at, updated_at
 		FROM lorebook_reference_scopes
@@ -179,13 +168,12 @@ func findLorebookReferenceScope(ctx context.Context, queryer mariaQueryer, scope
 		if err := json.Unmarshal([]byte(item.EnabledModulesJSON), &storedModules); err != nil {
 			return nil, err
 		}
-		storedCanonical, _ := json.Marshal(canonicalLorebookModuleIDs(storedModules))
 		var storedScope LorebookReferenceScope
 		if err := json.Unmarshal([]byte(item.ScopeIdentityJSON), &storedScope); err != nil {
 			return nil, err
 		}
-		_, storedIdentityJSON, identityErr := lorebookScopeJSON(storedScope)
-		if string(storedCanonical) == modulesJSON && identityErr == nil && storedIdentityJSON == identityJSON {
+		_, storedIdentityJSON := lorebookScopeJSON(storedScope)
+		if canonJSON(canonicalLorebookModuleIDs(storedModules)) == modulesJSON && storedIdentityJSON == identityJSON {
 			return &item, nil
 		}
 	}

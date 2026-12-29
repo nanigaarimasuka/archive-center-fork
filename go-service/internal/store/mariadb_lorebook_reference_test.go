@@ -62,10 +62,7 @@ func TestApplyLorebookReferenceCompleteSnapshotReplacesOnlyExactScope(t *testing
 		ChatSessionID: "session-a", CharacterIndex: &characterIndex, ChatIndex: &chatIndex,
 		EnabledModuleIDs: []string{"mod-b", "mod-a", "mod-a"}, EnabledModulesObserved: true,
 	}
-	modulesJSON, identityJSON, err := lorebookScopeJSON(scope)
-	if err != nil {
-		t.Fatal(err)
-	}
+	modulesJSON, identityJSON := lorebookScopeJSON(scope)
 	alwaysActive := false
 	insertOrder := 0
 	bookVersion := int64(3)
@@ -121,7 +118,7 @@ func TestApplyLorebookReferencePartialSnapshotKeepsLastConfirmedProjection(t *te
 	maria, mock := newLorebookReferenceMock(t)
 	observedAt := time.Date(2026, 8, 12, 10, 5, 0, 0, time.UTC)
 	scope := LorebookReferenceScope{ChatSessionID: "session-a", EnabledModuleIDs: []string{}, EnabledModulesObserved: false}
-	_, identityJSON, _ := lorebookScopeJSON(scope)
+	_, identityJSON := lorebookScopeJSON(scope)
 	mock.ExpectBegin()
 	expectLorebookReferenceSessionLock(mock, "session-a")
 	mock.ExpectQuery("FROM lorebook_reference_scopes").
@@ -197,7 +194,7 @@ func TestApplyLorebookReferenceUnavailableObservationKeepsLastConfirmedProjectio
 	maria, mock := newLorebookReferenceMock(t)
 	observedAt := time.Date(2026, 8, 12, 10, 10, 0, 0, time.UTC)
 	scope := LorebookReferenceScope{ChatSessionID: "session-a", EnabledModuleIDs: []string{"module-a"}, EnabledModulesObserved: true}
-	_, identityJSON, _ := lorebookScopeJSON(scope)
+	_, identityJSON := lorebookScopeJSON(scope)
 	mock.ExpectBegin()
 	expectLorebookReferenceSessionLock(mock, "session-a")
 	mock.ExpectQuery("FROM lorebook_reference_scopes").
@@ -234,7 +231,7 @@ func TestApplyLorebookReferenceConsentRevocationDisablesOnlyExactScope(t *testin
 	maria, mock := newLorebookReferenceMock(t)
 	observedAt := time.Date(2026, 8, 12, 10, 15, 0, 0, time.UTC)
 	scope := LorebookReferenceScope{ChatSessionID: "session-a", EnabledModuleIDs: []string{}, EnabledModulesObserved: true}
-	_, identityJSON, _ := lorebookScopeJSON(scope)
+	_, identityJSON := lorebookScopeJSON(scope)
 	mock.ExpectBegin()
 	expectLorebookReferenceSessionLock(mock, "session-a")
 	mock.ExpectQuery("FROM lorebook_reference_scopes").
@@ -280,7 +277,7 @@ func TestApplyLorebookReferenceCompleteEmptySnapshotClearsOnlyExactCurrentProjec
 		ChatSessionID: "session-a", CharacterIndex: &characterIndex, ChatIndex: &chatIndex,
 		EnabledModuleIDs: []string{}, EnabledModulesObserved: true,
 	}
-	_, identityJSON, _ := lorebookScopeJSON(scope)
+	_, identityJSON := lorebookScopeJSON(scope)
 	mock.ExpectBegin()
 	expectLorebookReferenceSessionLock(mock, "session-a")
 	mock.ExpectQuery("FROM lorebook_reference_scopes").
@@ -323,7 +320,7 @@ func TestApplyLorebookReferenceOlderCompleteSnapshotCannotReplaceNewerProjection
 		ChatSessionID: "session-a", CharacterIndex: &characterIndex, ChatIndex: &chatIndex,
 		EnabledModuleIDs: []string{}, EnabledModulesObserved: true,
 	}
-	_, identityJSON, _ := lorebookScopeJSON(scope)
+	_, identityJSON := lorebookScopeJSON(scope)
 	mock.ExpectBegin()
 	expectLorebookReferenceSessionLock(mock, "session-a")
 	mock.ExpectQuery("FROM lorebook_reference_scopes").
@@ -368,7 +365,7 @@ func TestApplyLorebookReferenceOlderRevocationCannotDisableNewerProjection(t *te
 	maria, mock := newLorebookReferenceMock(t)
 	observedAt := time.Date(2026, 8, 12, 10, 30, 0, 0, time.UTC)
 	scope := LorebookReferenceScope{ChatSessionID: "session-a", EnabledModuleIDs: []string{}, EnabledModulesObserved: true}
-	_, identityJSON, _ := lorebookScopeJSON(scope)
+	_, identityJSON := lorebookScopeJSON(scope)
 	mock.ExpectBegin()
 	expectLorebookReferenceSessionLock(mock, "session-a")
 	mock.ExpectQuery("FROM lorebook_reference_scopes").
@@ -411,10 +408,7 @@ func TestGetLorebookReferenceCurrentPageReadsOnlyRequestedWindow(t *testing.T) {
 		ChatSessionID: "session-a", CharacterIndex: &characterIndex, ChatIndex: &chatIndex,
 		EnabledModuleIDs: []string{"module-a"}, EnabledModulesObserved: true,
 	}
-	_, identityJSON, err := lorebookScopeJSON(scope)
-	if err != nil {
-		t.Fatal(err)
-	}
+	_, identityJSON := lorebookScopeJSON(scope)
 	mock.ExpectQuery("FROM lorebook_reference_scopes").
 		WithArgs("session-a", int64(2), int64(7)).
 		WillReturnRows(sqlmock.NewRows([]string{"scope_id", "enabled_modules_json", "scope_identity_json", "created_at", "updated_at"}).
@@ -459,10 +453,7 @@ func TestGetLorebookReferenceLatestSessionPageResolvesNewestStoredScope(t *testi
 		ChatSessionID: "session-b", CharacterIndex: &characterIndex, ChatIndex: &chatIndex,
 		EnabledModuleIDs: []string{"module-b"}, EnabledModulesObserved: true,
 	}
-	_, identityJSON, err := lorebookScopeJSON(scope)
-	if err != nil {
-		t.Fatal(err)
-	}
+	_, identityJSON := lorebookScopeJSON(scope)
 	mock.ExpectQuery("(?s)SELECT scope.scope_identity_json.*JOIN lorebook_reference_snapshots.*WHERE scope.chat_session_id").
 		WithArgs("session-b").
 		WillReturnRows(sqlmock.NewRows([]string{"scope_identity_json"}).AddRow(identityJSON))

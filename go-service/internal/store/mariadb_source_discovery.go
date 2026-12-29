@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 )
 
@@ -64,9 +65,19 @@ func readSourceDiscoveryJob(ctx context.Context, db rowQueryer, jobID string) (*
 		return nil, err
 	}
 	item.Contract = contract
-	_ = json.Unmarshal(inputRaw, &item.Input)
-	_ = json.Unmarshal(resultRaw, &item.Result)
-	_ = json.Unmarshal(coverageRaw, &item.CoverageReport)
+	for _, part := range []struct {
+		raw   []byte
+		value *map[string]any
+	}{{inputRaw, &item.Input}, {resultRaw, &item.Result}, {coverageRaw, &item.CoverageReport}} {
+		if len(part.raw) > 0 {
+			if err := json.Unmarshal(part.raw, part.value); err != nil {
+				return nil, fmt.Errorf("source discovery job is damaged: %w", err)
+			}
+		}
+		if *part.value == nil { // The next step of the job writes into it.
+			*part.value = map[string]any{}
+		}
+	}
 	return item, nil
 }
 

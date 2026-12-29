@@ -4,6 +4,8 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"sync"
+
+	"github.com/risulongmemory/archive-center-go/internal/parallel"
 )
 
 // One linked scope record. Its encoding is fixed once indexed, so request-wide
@@ -28,8 +30,9 @@ type prepareTurnKnowledgeIndex struct {
 }
 
 type prepareTurnKnowledgeIndexCache struct {
-	once  sync.Once
-	index *prepareTurnKnowledgeIndex
+	once     sync.Once
+	index    *prepareTurnKnowledgeIndex
+	panicked *parallel.Panic
 }
 
 func prepareTurnCloneKnowledgeValue(value any) any {

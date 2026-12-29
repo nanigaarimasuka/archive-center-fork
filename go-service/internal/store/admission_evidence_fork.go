@@ -89,7 +89,7 @@ func admissionEvidenceRowsTx(ctx context.Context, tx *sql.Tx, admission *MemoryA
 		SELECT id, evidence_text, tombstoned, COALESCE(evidence_kind, ''),
 		       COALESCE(source_message_ids_json, ''), COALESCE(source_hash, ''),
 		       COALESCE(archive_state, ''), COALESCE(capture_verification, ''), COALESCE(committed_gate, ''),
-		       COALESCE(lineage_json, ''), COALESCE(repair_needed, FALSE) OR superseded_by_id IS NOT NULL
+		       COALESCE(lineage_json, ''), COALESCE(repair_needed, FALSE) OR COALESCE(superseded_by_id, 0) <> 0
 		FROM direct_evidence_records
 		WHERE chat_session_id = ?
 		  AND source_turn_start = ? AND source_turn_end = ?

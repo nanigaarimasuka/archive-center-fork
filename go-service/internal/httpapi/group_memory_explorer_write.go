@@ -96,11 +96,7 @@ func (s *Server) handlePatchMemory(w http.ResponseWriter, r *http.Request) {
 
 	changedAt := time.Now().UTC()
 	if err := mutationStore.UpdateMemoryExplorerFields(r.Context(), sid, memoryID, patch); err != nil {
-		if errors.Is(err, store.ErrNotEnabled) {
-			writeShadowGuard(w, "PATCH /explorer/memories/{memory_id}")
-			return
-		}
-		writeInternalError(w, err.Error())
+		writeExplorerEditError(w, "PATCH /explorer/memories/{memory_id}", err)
 		return
 	}
 	updatedMemory := mem
@@ -348,11 +344,7 @@ func (s *Server) handlePatchKGTriple(w http.ResponseWriter, r *http.Request) {
 
 	changedAt := time.Now().UTC()
 	if err := mutationStore.UpdateKGTripleExplorerFields(r.Context(), sid, tripleID, patch); err != nil {
-		if errors.Is(err, store.ErrNotEnabled) {
-			writeShadowGuard(w, "PATCH /explorer/kg_triples/{triple_id}")
-			return
-		}
-		writeInternalError(w, err.Error())
+		writeExplorerEditError(w, "PATCH /explorer/kg_triples/{triple_id}", err)
 		return
 	}
 	s.saveAuditLogBestEffort(r.Context(), &store.AuditLog{

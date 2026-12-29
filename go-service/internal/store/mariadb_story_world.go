@@ -173,9 +173,6 @@ func (m *mariadbStore) SaveWorldRule(ctx context.Context, w *WorldRule) error {
 	scopeName := nullableString(w.ScopeName)
 	category := firstNonEmptyString(w.Category, "custom")
 	updatedAt := nonZeroTime(w.UpdatedAt)
-	if updatedAt.IsZero() {
-		updatedAt = time.Now().UTC()
-	}
 	// Trust settings belong to the rule identity, independently of the
 	// automatic version written for a later source turn.
 	var pinned, suppressed, corrected bool

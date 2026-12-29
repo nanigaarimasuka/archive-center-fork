@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -19,9 +18,7 @@ func (m *mariadbStore) ApplyReversibleStatusTransition(ctx context.Context, tran
 		repair:         strings.TrimSpace(transition.SourceContract) == StateRepairContract,
 	}
 	if a.repair {
-		if err := a.markAsRepair(); err != nil {
-			return result, err
-		}
+		a.markAsRepair()
 	}
 	defer func() {
 		returnErr = reversibleStatusTransitionLockDiagnostic(returnErr, a.sourceRevision, a.sourceUnitID, a.event)
@@ -68,7 +65,7 @@ type reversibleStatusApply struct {
 
 // markAsRepair writes into the evidence that the change is a repair, and the
 // pending thread to restore into the value.
-func (a *reversibleStatusApply) markAsRepair() error {
+func (a *reversibleStatusApply) markAsRepair() {
 	t, event := &a.transition, &a.event
 	event.EvidenceJSON = repairStatusEvidence(event.EvidenceJSON, a.sourceRevision, a.sourceUnitID, t.DeleteCurrent)
 	if t.CurrentValue != nil {
@@ -80,24 +77,9 @@ func (a *reversibleStatusApply) markAsRepair() error {
 		}
 		t.CurrentValue = &current
 	}
-	if !t.DeleteCurrent {
-		return nil
+	if t.DeleteCurrent {
+		event.NewValueJSON = repairPendingSnapshotValue(event.NewValueJSON, t.PendingSnapshot)
 	}
-	value := map[string]any{}
-	_ = json.Unmarshal([]byte(event.NewValueJSON), &value)
-	if value == nil {
-		value = map[string]any{}
-	}
-	if t.PendingSnapshot != nil {
-		value["pending_thread"] = t.PendingSnapshot
-		value["repair_pending_snapshot"] = true
-	}
-	encoded, err := json.Marshal(value)
-	if err != nil {
-		return err
-	}
-	event.NewValueJSON = string(encoded)
-	return nil
 }
 
 // namesItsSource tells whether the event and the value are complete and name
@@ -131,7 +113,7 @@ func (a *reversibleStatusApply) namesItsSource() bool {
 
 func (a *reversibleStatusApply) isEvidenceOfSource(raw string) bool {
 	evidence := map[string]any{}
-	return json.Unmarshal([]byte(raw), &evidence) == nil &&
+	return unmarshalExact(raw, &evidence) == nil &&
 		strings.TrimSpace(fmt.Sprint(evidence["source_revision"])) == a.sourceRevision &&
 		strings.TrimSpace(fmt.Sprint(evidence["source_unit_id"])) == a.sourceUnitID
 }

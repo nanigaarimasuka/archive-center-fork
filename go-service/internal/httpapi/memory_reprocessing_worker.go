@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/risulongmemory/archive-center-go/internal/config"
+	"github.com/risulongmemory/archive-center-go/internal/parallel"
 	"github.com/risulongmemory/archive-center-go/internal/store"
 )
 
@@ -127,7 +128,14 @@ func (s *Server) runMemoryWorkers(ctx context.Context, owner string) {
 			retryWake = nil
 			retryScheduledAt = time.Time{}
 		}
-		scheduleRetryWake(s.processMemoryWorkerWake(ctx, owner, time.Now().UTC()))
+		// After a panic the worker waits for the next wake: what it was working
+		// on stays leased, and is tried again once the lease has run out.
+		if caught := parallel.Catch(func() {
+			scheduleRetryWake(s.processMemoryWorkerWake(ctx, owner, time.Now().UTC()))
+		}); caught != nil {
+			slog.ErrorContext(ctx, "memory worker panicked", "worker", owner, "stack", caught.Stack,
+				"errors", s.completeTurnPersistenceDiagnostics([]string{caught.Error()}))
+		}
 	}
 }
 

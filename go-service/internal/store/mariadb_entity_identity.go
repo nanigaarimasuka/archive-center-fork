@@ -218,7 +218,7 @@ func (m *mariadbStore) resolveReviewedCanonicalEntityIDOneHop(ctx context.Contex
 		return "", err
 	}
 	defer rows.Close()
-	targets := map[string]struct{}{}
+	target, ambiguous := "", false
 	for rows.Next() {
 		var targetEntityID string
 		if err := rows.Scan(&targetEntityID); err != nil {
@@ -226,22 +226,20 @@ func (m *mariadbStore) resolveReviewedCanonicalEntityIDOneHop(ctx context.Contex
 		}
 		targetEntityID = strings.TrimSpace(targetEntityID)
 		if targetEntityID != "" {
-			targets[targetEntityID] = struct{}{}
+			ambiguous = ambiguous || target != "" && target != targetEntityID
+			target = targetEntityID
 		}
 	}
 	if err := rows.Err(); err != nil {
 		return "", err
 	}
-	if len(targets) == 0 {
-		return "", ErrNotFound
-	}
-	if len(targets) != 1 {
+	if ambiguous {
 		return "", ErrReviewedEntityIdentityAmbiguous
 	}
-	for targetEntityID := range targets {
-		return targetEntityID, nil
+	if target == "" {
+		return "", ErrNotFound
 	}
-	return "", ErrNotFound
+	return target, nil
 }
 
 func (m *mariadbStore) ListActiveEntityIdentities(ctx context.Context, chatSessionID string) ([]EntityIdentity, error) {

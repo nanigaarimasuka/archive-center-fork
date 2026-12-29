@@ -221,6 +221,38 @@ func sessionStitchTurnColumn(key string) bool {
 	return false
 }
 
+// sessionStitchJSONTurn tells whether a JSON field holds a turn. These are the
+// names of the columns, and those that only notes inside a JSON column have: a
+// correction, for one, is ordered by the turn it was recorded at. Of a relation
+// also valid_from and valid_to are turns, which elsewhere are story dates.
+func sessionStitchJSONTurn(object map[string]any, key string) bool {
+	switch key {
+	case "recorded_turn", "repair_recorded_turn", "restored_source_turn", "evidence_source_turn", "anchor_source_turn", "previous_source_turn", "source_turns", "source_evidence_turns":
+		return true
+	case "valid_from", "valid_to":
+		_, relation := object["predicate"]
+		return relation
+	}
+	return sessionStitchTurnColumn(key)
+}
+
+// sessionStitchMoveTurns adds offset to a turn, or to each of a list.
+func sessionStitchMoveTurns(value any, offset int) any {
+	switch value := value.(type) {
+	case json.Number:
+		if turn, err := strconv.Atoi(value.String()); err == nil && turn > 0 {
+			return turn + offset
+		}
+	case []any:
+		for i, item := range value {
+			if _, ok := item.(json.Number); ok {
+				value[i] = sessionStitchMoveTurns(item, offset)
+			}
+		}
+	}
+	return value
+}
+
 func sessionStitchJSON(raw string, offset int, replacements map[string]string) string {
 	var value any
 	d := json.NewDecoder(strings.NewReader(raw))
@@ -237,12 +269,8 @@ func sessionStitchJSON(raw string, offset int, replacements map[string]string) s
 			}
 		case map[string]any:
 			for key, item := range v {
-				if sessionStitchTurnColumn(key) {
-					if n, ok := item.(json.Number); ok {
-						if number, err := strconv.Atoi(n.String()); err == nil && number > 0 {
-							v[key] = number + offset
-						}
-					}
+				if sessionStitchJSONTurn(v, key) {
+					v[key] = sessionStitchMoveTurns(item, offset)
 				}
 				if text, ok := item.(string); ok {
 					switch key {
@@ -257,11 +285,7 @@ func sessionStitchJSON(raw string, offset int, replacements map[string]string) s
 		}
 	}
 	visit(value)
-	encoded, err := json.Marshal(value)
-	if err != nil {
-		return raw
-	}
-	return string(encoded)
+	return canonJSON(value)
 }
 
 // Keep the selected order explicit in the durable operation note.

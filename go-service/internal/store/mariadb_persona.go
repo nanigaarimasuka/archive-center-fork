@@ -21,14 +21,8 @@ func (m *mariadbStore) CreatePersonaMemoryCapsule(ctx context.Context, capsule *
 		return nil, ErrInvalidRecord
 	}
 	now := time.Now().UTC()
-	mode := strings.TrimSpace(capsule.Mode)
-	if mode == "" {
-		mode = "manual"
-	}
-	title := strings.TrimSpace(capsule.Title)
-	if title == "" {
-		title = "Persona Memory Capsule"
-	}
+	mode := defaultString(capsule.Mode, "manual")
+	title := defaultString(capsule.Title, "Persona Memory Capsule")
 	tx, err := m.db.BeginTx(ctx, nil)
 	if err != nil {
 		return nil, err
@@ -52,18 +46,9 @@ func (m *mariadbStore) CreatePersonaMemoryCapsule(ctx context.Context, capsule *
 		return nil, err
 	}
 	for _, entry := range entries {
-		portability := strings.TrimSpace(entry.Portability)
-		if portability == "" {
-			portability = "same_chat"
-		}
-		injectionPolicy := strings.TrimSpace(entry.InjectionPolicy)
-		if injectionPolicy == "" {
-			injectionPolicy = "support_only"
-		}
-		tagsJSON := strings.TrimSpace(entry.TagsJSON)
-		if tagsJSON == "" {
-			tagsJSON = "[]"
-		}
+		portability := defaultString(entry.Portability, "same_chat")
+		injectionPolicy := defaultString(entry.InjectionPolicy, "support_only")
+		tagsJSON := defaultString(entry.TagsJSON, "[]")
 		var sourceMemoryID any
 		if entry.SourceMemoryID > 0 {
 			sourceMemoryID = entry.SourceMemoryID
@@ -167,10 +152,7 @@ func (m *mariadbStore) AttachPersonaMemoryCapsule(ctx context.Context, attachmen
 	if attachment == nil {
 		return ErrInvalidRecord
 	}
-	mode := strings.TrimSpace(attachment.InjectionMode)
-	if mode == "" {
-		mode = "subtle_deja_vu"
-	}
+	mode := defaultString(attachment.InjectionMode, "subtle_deja_vu")
 	now := time.Now().UTC()
 	_, err := m.db.ExecContext(ctx, `
 		INSERT INTO persona_capsule_attachments
@@ -295,52 +277,26 @@ func (m *mariadbStore) listPersonaMemoryEntriesByCapsule(ctx context.Context, ca
 	return out, rows.Err()
 }
 
+// protagonistNames fills in what is missing: the owner is the persona unless
+// something else is said, and without a name the key stands for it.
+func protagonistNames(ownerKey, ownerName, personaKey, personaName string) (string, string, string, string) {
+	owner, persona := firstNonEmptyString(ownerKey, personaKey), firstNonEmptyString(personaKey, ownerKey)
+	return owner, firstNonEmptyString(ownerName, personaName, owner), persona, firstNonEmptyString(personaName, ownerName, persona)
+}
+
 func (m *mariadbStore) CreateProtagonistEntityMemory(ctx context.Context, item *ProtagonistEntityMemory) (*ProtagonistEntityMemory, error) {
 	if err := m.ensureDB(); err != nil {
 		return nil, err
 	}
 	if item == nil {
-		return nil, ErrNotEnabled
+		return nil, ErrInvalidRecord
 	}
 	now := time.Now().UTC()
-	portability := strings.TrimSpace(item.Portability)
-	if portability == "" {
-		portability = "portable_persona_recollection"
-	}
-	ownerEntityKey := strings.TrimSpace(item.OwnerEntityKey)
-	if ownerEntityKey == "" {
-		ownerEntityKey = strings.TrimSpace(item.PersonaEntityKey)
-	}
-	personaEntityKey := strings.TrimSpace(item.PersonaEntityKey)
-	if personaEntityKey == "" {
-		personaEntityKey = ownerEntityKey
-	}
-	ownerEntityName := strings.TrimSpace(item.OwnerEntityName)
-	if ownerEntityName == "" {
-		ownerEntityName = strings.TrimSpace(item.PersonaEntityName)
-	}
-	personaEntityName := strings.TrimSpace(item.PersonaEntityName)
-	if personaEntityName == "" {
-		personaEntityName = ownerEntityName
-	}
-	if ownerEntityName == "" {
-		ownerEntityName = ownerEntityKey
-	}
-	if personaEntityName == "" {
-		personaEntityName = personaEntityKey
-	}
-	ownerEntityRole := strings.TrimSpace(item.OwnerEntityRole)
-	if ownerEntityRole == "" {
-		ownerEntityRole = "protagonist"
-	}
-	ownerVisibility := strings.TrimSpace(item.OwnerVisibility)
-	if ownerVisibility == "" {
-		ownerVisibility = "player_known"
-	}
-	targetRevealPolicy := strings.TrimSpace(item.TargetRevealPolicy)
-	if targetRevealPolicy == "" {
-		targetRevealPolicy = "requires_explicit_attachment"
-	}
+	portability := defaultString(item.Portability, "portable_persona_recollection")
+	ownerEntityKey, ownerEntityName, personaEntityKey, personaEntityName := protagonistNames(item.OwnerEntityKey, item.OwnerEntityName, item.PersonaEntityKey, item.PersonaEntityName)
+	ownerEntityRole := defaultString(item.OwnerEntityRole, "protagonist")
+	ownerVisibility := defaultString(item.OwnerVisibility, "player_known")
+	targetRevealPolicy := defaultString(item.TargetRevealPolicy, "requires_explicit_attachment")
 	res, err := m.db.ExecContext(ctx, `
 		INSERT INTO protagonist_entity_memories
 			(persona_entity_key, persona_entity_name, owner_entity_key, owner_entity_name,
@@ -500,28 +456,7 @@ func (m *mariadbStore) UpdateProtagonistEntityMemoryOwner(ctx context.Context, u
 	if update.ID <= 0 {
 		return ErrNotFound
 	}
-	ownerKey := strings.TrimSpace(update.OwnerEntityKey)
-	if ownerKey == "" {
-		ownerKey = strings.TrimSpace(update.PersonaEntityKey)
-	}
-	personaKey := strings.TrimSpace(update.PersonaEntityKey)
-	if personaKey == "" {
-		personaKey = ownerKey
-	}
-	ownerName := strings.TrimSpace(update.OwnerEntityName)
-	if ownerName == "" {
-		ownerName = strings.TrimSpace(update.PersonaEntityName)
-	}
-	personaName := strings.TrimSpace(update.PersonaEntityName)
-	if personaName == "" {
-		personaName = ownerName
-	}
-	if ownerName == "" {
-		ownerName = ownerKey
-	}
-	if personaName == "" {
-		personaName = personaKey
-	}
+	ownerKey, ownerName, personaKey, personaName := protagonistNames(update.OwnerEntityKey, update.OwnerEntityName, update.PersonaEntityKey, update.PersonaEntityName)
 	ownerRole := strings.TrimSpace(update.OwnerEntityRole)
 	ownerVisibility := strings.TrimSpace(update.OwnerVisibility)
 	res, err := m.db.ExecContext(ctx, `
@@ -549,44 +484,11 @@ func (m *mariadbStore) UpdateProtagonistEntityMemory(ctx context.Context, update
 	if update.ID <= 0 {
 		return ErrNotFound
 	}
-	ownerKey := strings.TrimSpace(update.OwnerEntityKey)
-	if ownerKey == "" {
-		ownerKey = strings.TrimSpace(update.PersonaEntityKey)
-	}
-	personaKey := strings.TrimSpace(update.PersonaEntityKey)
-	if personaKey == "" {
-		personaKey = ownerKey
-	}
-	ownerName := strings.TrimSpace(update.OwnerEntityName)
-	if ownerName == "" {
-		ownerName = strings.TrimSpace(update.PersonaEntityName)
-	}
-	personaName := strings.TrimSpace(update.PersonaEntityName)
-	if personaName == "" {
-		personaName = ownerName
-	}
-	if ownerName == "" {
-		ownerName = ownerKey
-	}
-	if personaName == "" {
-		personaName = personaKey
-	}
-	ownerRole := strings.TrimSpace(update.OwnerEntityRole)
-	if ownerRole == "" {
-		ownerRole = "protagonist"
-	}
-	ownerVisibility := strings.TrimSpace(update.OwnerVisibility)
-	if ownerVisibility == "" {
-		ownerVisibility = "player_known"
-	}
-	portability := strings.TrimSpace(update.Portability)
-	if portability == "" {
-		portability = "portable_persona_recollection"
-	}
-	targetRevealPolicy := strings.TrimSpace(update.TargetRevealPolicy)
-	if targetRevealPolicy == "" {
-		targetRevealPolicy = "requires_explicit_attachment"
-	}
+	ownerKey, ownerName, personaKey, personaName := protagonistNames(update.OwnerEntityKey, update.OwnerEntityName, update.PersonaEntityKey, update.PersonaEntityName)
+	ownerRole := defaultString(update.OwnerEntityRole, "protagonist")
+	ownerVisibility := defaultString(update.OwnerVisibility, "player_known")
+	portability := defaultString(update.Portability, "portable_persona_recollection")
+	targetRevealPolicy := defaultString(update.TargetRevealPolicy, "requires_explicit_attachment")
 	res, err := m.db.ExecContext(ctx, `
 		UPDATE protagonist_entity_memories
 		SET persona_entity_key = ?,
@@ -689,30 +591,15 @@ func scanProtagonistEntityMemory(scanner personaMemoryCapsuleScanner) (Protagoni
 	); err != nil {
 		return item, err
 	}
-	item.OwnerEntityKey = stringFromNull(ownerEntityKey)
-	if item.OwnerEntityKey == "" {
-		item.OwnerEntityKey = item.PersonaEntityKey
-	}
-	item.OwnerEntityName = stringFromNull(ownerEntityName)
-	if item.OwnerEntityName == "" {
-		item.OwnerEntityName = item.PersonaEntityName
-	}
-	item.OwnerEntityRole = stringFromNull(ownerEntityRole)
-	if item.OwnerEntityRole == "" {
-		item.OwnerEntityRole = "protagonist"
-	}
-	item.OwnerVisibility = stringFromNull(ownerVisibility)
-	if item.OwnerVisibility == "" {
-		item.OwnerVisibility = "player_known"
-	}
+	item.OwnerEntityKey = defaultString(stringFromNull(ownerEntityKey), item.PersonaEntityKey)
+	item.OwnerEntityName = defaultString(stringFromNull(ownerEntityName), item.PersonaEntityName)
+	item.OwnerEntityRole = defaultString(stringFromNull(ownerEntityRole), "protagonist")
+	item.OwnerVisibility = defaultString(stringFromNull(ownerVisibility), "player_known")
 	item.SourceCharacterName = stringFromNull(sourceCharacterName)
 	item.SourceTurn = intFromNull(sourceTurn)
 	item.EvidenceExcerpt = stringFromNull(evidenceExcerpt)
 	item.TagsJSON = stringFromNull(tagsJSON)
-	item.TargetRevealPolicy = stringFromNull(targetRevealPolicy)
-	if item.TargetRevealPolicy == "" {
-		item.TargetRevealPolicy = "requires_explicit_attachment"
-	}
+	item.TargetRevealPolicy = defaultString(stringFromNull(targetRevealPolicy), "requires_explicit_attachment")
 	item.Importance10 = float64FromNull(importance10)
 	item.EmotionalWeight = float64FromNull(emotionalWeight)
 	return item, nil

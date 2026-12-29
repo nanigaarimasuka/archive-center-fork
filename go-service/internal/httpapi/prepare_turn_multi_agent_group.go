@@ -7,11 +7,11 @@ import (
 	"log/slog"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 
 	"github.com/risulongmemory/archive-center-go/internal/dto"
+	"github.com/risulongmemory/archive-center-go/internal/parallel"
 )
 
 // Grouping belongs to one prepare request and one analysis round. The key is
@@ -56,11 +56,9 @@ func (s *Server) callMultiAgentRound(ctx context.Context, settings multiAgentSet
 		groups[position] = append(groups[position], i)
 	}
 	groupingMS := durationMilliseconds(time.Since(groupingStarted))
-	var wg sync.WaitGroup
+	var wg parallel.Group
 	for _, indexes := range groups {
-		wg.Add(1)
-		go func(indexes []int) {
-			defer wg.Done()
+		wg.Go(func() {
 			if len(indexes) == 1 {
 				i := indexes[0]
 				out[i] = s.callMultiAgent(ctx, roles[i].Role, settings, round, inputs[i], sessionID)
@@ -75,7 +73,7 @@ func (s *Server) callMultiAgentRound(ctx context.Context, settings multiAgentSet
 			for j, i := range indexes {
 				out[i] = calls[j]
 			}
-		}(indexes)
+		})
 	}
 	wg.Wait()
 	// Round setup is serial; physical calls run in parallel. Report setup once.

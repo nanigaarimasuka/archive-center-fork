@@ -604,6 +604,7 @@ func SessionMigrationExecutionPlanFor(table string) (SessionMigrationExecutionPl
 	if plan.Vector != nil {
 		vectorPlan := *plan.Vector
 		vectorPlan.TextColumns = append([]string(nil), plan.Vector.TextColumns...)
+		vectorPlan.ContextTurnColumns = append([]string(nil), plan.Vector.ContextTurnColumns...)
 		plan.Vector = &vectorPlan
 	}
 	return plan, true

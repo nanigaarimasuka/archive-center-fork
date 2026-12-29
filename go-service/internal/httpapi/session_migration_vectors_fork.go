@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/risulongmemory/archive-center-go/internal/parallel"
 	"github.com/risulongmemory/archive-center-go/internal/store"
 	"github.com/risulongmemory/archive-center-go/internal/vector"
 )
@@ -61,12 +62,13 @@ func (s *Server) writeSessionMigrationVectors(
 	// The next group is embedded while the vector store takes the last one.
 	ctx, stop := context.WithCancel(ctx)
 	groups := make(chan embeddedGroup)
+	var embedding parallel.Group
 	defer func() {
 		stop()
 		for range groups { // until the goroutine has ended
 		}
 	}()
-	go func() {
+	embedding.Go(func() {
 		defer close(groups)
 		for part := range slices.Chunk(candidates, sessionMigrationVectorGroup) {
 			group := embeddedGroup{docs: sessionMigrationVectorDocuments(part, known, contextualized)}
@@ -81,7 +83,7 @@ func (s *Server) writeSessionMigrationVectors(
 				return
 			}
 		}
-	}()
+	})
 	for group := range groups {
 		resp.EmbeddingCallAttempted = resp.EmbeddingCallAttempted || group.called
 		if group.reason != "" {
@@ -102,6 +104,7 @@ func (s *Server) writeSessionMigrationVectors(
 		}
 		resp.Upserted += len(group.docs)
 	}
+	embedding.Wait()
 	// A canceled request may end the groups early; the caller's next step then
 	// fails on the same context.
 	return true

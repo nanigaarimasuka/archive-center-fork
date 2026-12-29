@@ -74,6 +74,9 @@ func lorebookProvenance(raw, signature, origins string) (string, error) {
 	if json.Unmarshal([]byte(raw), &provenance) != nil {
 		return "", ErrInvalidLorebookReference
 	}
+	if provenance == nil { // It was null.
+		provenance = map[string]any{}
+	}
 	provenance[lorebookSignatureKey], provenance[lorebookOriginsKey] = signature, origins
 	encoded, err := json.Marshal(provenance)
 	return string(encoded), err

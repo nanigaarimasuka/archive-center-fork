@@ -297,16 +297,22 @@ func (m *mariadbStore) ListMemoriesRange(ctx context.Context, chatSessionID stri
 	return out, rows.Err()
 }
 
+// updateSessionRow writes columns of one row of a session. A row that is gone is
+// ErrNotFound; values that were there already are not.
+func (m *mariadbStore) updateSessionRow(ctx context.Context, table string, set []string, args []any, id int64, chatSessionID string) error {
+	const row = " WHERE id = ? AND chat_session_id = ?"
+	result, err := m.db.ExecContext(ctx, "UPDATE "+table+" SET "+strings.Join(set, ", ")+row, append(args, id, chatSessionID)...)
+	if err != nil {
+		return err
+	}
+	return m.foundWhenUnchanged(ctx, result, "SELECT 1 FROM "+table+row, id, chatSessionID)
+}
+
 func (m *mariadbStore) UpdateMemoryImportance(ctx context.Context, chatSessionID string, memoryID int64, importance float64) error {
 	if err := m.ensureDB(); err != nil {
 		return err
 	}
-	_, err := m.db.ExecContext(ctx, `
-		UPDATE memories
-		SET importance = ?
-		WHERE id = ? AND chat_session_id = ?
-	`, importance, memoryID, chatSessionID)
-	return err
+	return m.updateSessionRow(ctx, "memories", []string{"importance = ?"}, []any{importance}, memoryID, chatSessionID)
 }
 
 func (m *mariadbStore) UpdateMemoryExplorerFields(ctx context.Context, chatSessionID string, memoryID int64, patch MemoryExplorerPatch) error {
@@ -334,13 +340,7 @@ func (m *mariadbStore) UpdateMemoryExplorerFields(ctx context.Context, chatSessi
 	if len(set) == 0 {
 		return ErrNotEnabled
 	}
-	args = append(args, memoryID, chatSessionID)
-	_, err := m.db.ExecContext(ctx, `
-		UPDATE memories
-		SET `+strings.Join(set, ", ")+`
-		WHERE id = ? AND chat_session_id = ?
-	`, args...)
-	return err
+	return m.updateSessionRow(ctx, "memories", set, args, memoryID, chatSessionID)
 }
 
 func (m *mariadbStore) UpdateKGTripleExplorerFields(ctx context.Context, chatSessionID string, tripleID int64, patch KGTripleExplorerPatch) error {
@@ -372,13 +372,7 @@ func (m *mariadbStore) UpdateKGTripleExplorerFields(ctx context.Context, chatSes
 	if len(set) == 0 {
 		return ErrNotEnabled
 	}
-	args = append(args, tripleID, chatSessionID)
-	_, err := m.db.ExecContext(ctx, `
-		UPDATE kg_triples
-		SET `+strings.Join(set, ", ")+`
-		WHERE id = ? AND chat_session_id = ?
-	`, args...)
-	return err
+	return m.updateSessionRow(ctx, "kg_triples", set, args, tripleID, chatSessionID)
 }
 
 func (m *mariadbStore) DeleteMemoryByID(ctx context.Context, chatSessionID string, memoryID int64) error {
@@ -481,13 +475,7 @@ func (m *mariadbStore) UpdateDirectEvidenceExplorerFields(ctx context.Context, c
 	if len(set) == 0 {
 		return ErrNotEnabled
 	}
-	args = append(args, recordID, chatSessionID)
-	_, err := m.db.ExecContext(ctx, `
-		UPDATE direct_evidence_records
-		SET `+strings.Join(set, ", ")+`
-		WHERE id = ? AND chat_session_id = ?
-	`, args...)
-	return err
+	return m.updateSessionRow(ctx, "direct_evidence_records", set, args, recordID, chatSessionID)
 }
 
 func optionalIntArg(value OptionalIntPatch) any {
@@ -830,7 +818,7 @@ func mariaSupersessionResolutionRecordFromAudit(a AuditLog) SupersessionResoluti
 		Source:        a.Source,
 	}
 	var details map[string]any
-	if err := json.Unmarshal([]byte(a.DetailsJSON), &details); err == nil {
+	if unmarshalExact(a.DetailsJSON, &details) == nil {
 		out.ResolutionClass = stringFromAny(details["resolution_class"])
 		out.SourceTurn = intFromAny(details["source_turn"])
 		out.RelationshipKey = stringFromAny(details["relationship_key"])
@@ -860,10 +848,11 @@ func stringFromAny(raw any) string {
 		return strings.TrimSpace(value)
 	case fmt.Stringer:
 		return strings.TrimSpace(value.String())
+	case nil:
+		return ""
+	case float64: // Sprint would write a million as 1e+06.
+		return strconv.FormatFloat(value, 'f', -1, 64)
 	default:
-		if raw == nil {
-			return ""
-		}
 		return strings.TrimSpace(fmt.Sprint(raw))
 	}
 }
@@ -881,8 +870,11 @@ func int64FromAny(raw any) int64 {
 	case float64:
 		return int64(value)
 	case json.Number:
-		out, _ := value.Int64()
-		return out
+		if out, err := value.Int64(); err == nil {
+			return out
+		}
+		out, _ := value.Float64()
+		return int64(out)
 	case string:
 		out, _ := strconv.ParseInt(strings.TrimSpace(value), 10, 64)
 		return out

@@ -2,7 +2,6 @@ package httpapi
 
 import (
 	"encoding/json"
-	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -45,11 +44,7 @@ func (s *Server) handlePatchEvidenceTransition(w http.ResponseWriter, r *http.Re
 	}
 	changedAt := time.Now().UTC()
 	if err := mutationStore.UpdateDirectEvidenceExplorerFields(r.Context(), sid, recordID, edit.patch); err != nil {
-		if errors.Is(err, store.ErrNotEnabled) {
-			writeShadowGuard(w, endpoint)
-			return
-		}
-		writeInternalError(w, err.Error())
+		writeExplorerEditError(w, endpoint, err)
 		return
 	}
 	updated := edit.apply(evidence)

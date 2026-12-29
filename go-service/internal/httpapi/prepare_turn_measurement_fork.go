@@ -3,6 +3,7 @@ package httpapi
 import (
 	"time"
 
+	"github.com/risulongmemory/archive-center-go/internal/parallel"
 	"github.com/risulongmemory/archive-center-go/internal/store"
 )
 
@@ -32,6 +33,8 @@ type prepareTurnPrefetch[T any] struct {
 	rows    T
 	err     error
 	elapsed time.Duration
+
+	panicked *parallel.Panic
 }
 
 func startPrepareTurnPrefetch[T any](read func() (T, error)) *prepareTurnPrefetch[T] {
@@ -39,7 +42,7 @@ func startPrepareTurnPrefetch[T any](read func() (T, error)) *prepareTurnPrefetc
 	go func() {
 		defer close(p.done)
 		started := time.Now()
-		p.rows, p.err = read()
+		p.panicked = parallel.Catch(func() { p.rows, p.err = read() })
 		p.elapsed = time.Since(started)
 	}()
 	return p
@@ -47,6 +50,9 @@ func startPrepareTurnPrefetch[T any](read func() (T, error)) *prepareTurnPrefetc
 
 func (p *prepareTurnPrefetch[T]) wait() (T, error, time.Duration) {
 	<-p.done
+	if p.panicked != nil {
+		panic(p.panicked) // Here it ends this request, there the program.
+	}
 	return p.rows, p.err, p.elapsed
 }
 

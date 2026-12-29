@@ -209,10 +209,7 @@ func TestSessionMigrationLorebookCopyUsesProductionKeyAndFKMappings(t *testing.T
 		ChatSessionID: sourceID, CharacterIndex: &characterIndex, ChatIndex: &chatIndex,
 		EnabledModuleIDs: []string{"module-a"}, EnabledModulesObserved: true,
 	}
-	modulesJSON, sourceScopeIdentityJSON, err := lorebookScopeJSON(sourceScope)
-	if err != nil {
-		t.Fatal(err)
-	}
+	modulesJSON, sourceScopeIdentityJSON := lorebookScopeJSON(sourceScope)
 	sourceRows := map[string][]sessionMigrationRow{
 		"lorebook_reference_session_locks": {sessionMigrationTestRow(map[string]string{
 			"chat_session_id": sourceID, "created_at": "2026-08-30 01:00:00.000", "updated_at": "2026-08-30 01:00:00.000",
@@ -686,7 +683,7 @@ func TestSessionMigrationRemapsCommittedAdmissionHashWithSourceRevision(t *testi
 		"derived_extractor_version": sourceAdmission.ExtractorVersion, "derived_index_version": sourceAdmission.IndexVersion,
 		"derived_result_hash": source.Values["derived_result_hash"].Text, "derived_result_json": resultJSON,
 	})
-	targetHash, _, err := sessionMigrationRemappedAdmissionResult(target)
+	targetHash, err := sessionMigrationRemappedAdmissionResult(target)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -758,8 +755,8 @@ func TestSessionMigrationDeletedAdmissionPreservesRedactedHistory(t *testing.T) 
 	if err := sessionMigrationValidateAdmissionResult(row); err != nil {
 		t.Fatalf("deleted result was intentionally cleared by rollback: %v", err)
 	}
-	if hash, body, err := sessionMigrationRemappedAdmissionResult(row); err != nil || hash != "" || body != "" {
-		t.Fatalf("deleted history must not synthesize a new admission: hash=%q body=%q err=%v", hash, body, err)
+	if hash, err := sessionMigrationRemappedAdmissionResult(row); err != nil || hash != "" {
+		t.Fatalf("deleted history must not synthesize a new admission: hash=%q err=%v", hash, err)
 	}
 	for _, state := range []string{"active", "superseded", "invalidated"} {
 		row.Values["lifecycle_state"] = sessionMigrationCell{Valid: true, Text: state}

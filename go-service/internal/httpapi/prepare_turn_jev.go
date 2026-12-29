@@ -10,10 +10,10 @@ import (
 	"regexp"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/risulongmemory/archive-center-go/internal/dto"
+	"github.com/risulongmemory/archive-center-go/internal/parallel"
 )
 
 // Jev is an optional request-local selector/reviewer. It never writes memories.
@@ -528,16 +528,12 @@ func jevSearchQuery(choice, role string, input map[string]any) string {
 
 func (s *Server) callJevRound(ctx context.Context, cfg multiAgentSettings, round int, roles []multiAgentRoleResult, inputs []map[string]any) []multiAgentCall {
 	out := make([]multiAgentCall, len(roles))
-	var wg sync.WaitGroup
+	var wg parallel.Group
 	for i := range roles {
 		if inputs[i] == nil {
 			continue
 		}
-		wg.Add(1)
-		go func(i int) {
-			defer wg.Done()
-			out[i] = s.callJevPrimary(ctx, cfg.Jev, roles[i].Role, round, inputs[i])
-		}(i)
+		wg.Go(func() { out[i] = s.callJevPrimary(ctx, cfg.Jev, roles[i].Role, round, inputs[i]) })
 	}
 	wg.Wait()
 	return out
@@ -727,11 +723,9 @@ func (s *Server) reviewWithJev(ctx context.Context, cfg multiAgentSettings, sele
 		items []jevReviewItem
 	}
 	results := make([]roleReview, len(selection.Roles))
-	var wg sync.WaitGroup
+	var wg parallel.Group
 	for i, role := range selection.Roles {
-		wg.Add(1)
-		go func(i int, role multiAgentRoleResult) {
-			defer wg.Done()
+		wg.Go(func() {
 			selected := map[string]bool{}
 			for _, id := range append(append([]string{}, role.Selection.SelectedIDs...), role.Selection.SelectedSummaryIDs...) {
 				selected[id] = true
@@ -815,7 +809,7 @@ func (s *Server) reviewWithJev(ctx context.Context, cfg multiAgentSettings, sele
 				review.ID, review.Ref = item.ID, item.Ref
 				results[i].items = append(results[i].items, review)
 			}
-		}(i, role)
+		})
 	}
 	wg.Wait()
 	for _, result := range results {

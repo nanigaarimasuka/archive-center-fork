@@ -137,7 +137,7 @@ func TestReplayRenewsAndRetiresUnitsTogether(t *testing.T) {
 	mock.ExpectQuery("FROM precise_memory_units").WillReturnRows(units)
 	mock.ExpectQuery("FROM memory_derivation_dependencies").WillReturnRows(links)
 	for range 2 { // the kept units are private: their waiting vectors go away
-		mock.ExpectExec("last_error = 'private_precise_memory'").WillReturnResult(sqlmock.NewResult(0, 0))
+		mock.ExpectExec("UPDATE memory_vector_outbox\\s+SET status = 'stale_rejected'").WithArgs("private_precise_memory", now, sqlmock.AnyArg()).WillReturnResult(sqlmock.NewResult(0, 0))
 	}
 	mock.ExpectExec("UPDATE precise_memory_units SET updated_at").WithArgs(now, 1, 2).WillReturnResult(sqlmock.NewResult(0, 2))
 	mock.ExpectExec("UPDATE precise_memory_units\\s+SET lifecycle_state = 'invalidated'").

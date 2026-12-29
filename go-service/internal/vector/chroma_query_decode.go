@@ -5,8 +5,9 @@ import (
 	"encoding/json"
 	"runtime"
 	"strconv"
-	"sync"
 	"unsafe"
+
+	"github.com/risulongmemory/archive-center-go/internal/parallel"
 )
 
 // chromaQueryResponse is the /query result shape.
@@ -410,15 +411,13 @@ func parallelRows(n int, fn func(int)) {
 		}
 		return
 	}
-	var wg sync.WaitGroup
+	var wg parallel.Group
 	for w := 0; w < workers; w++ {
-		wg.Add(1)
-		go func(w int) {
-			defer wg.Done()
+		wg.Go(func() {
 			for i := w; i < n; i += workers {
 				fn(i)
 			}
-		}(w)
+		})
 	}
 	wg.Wait()
 }

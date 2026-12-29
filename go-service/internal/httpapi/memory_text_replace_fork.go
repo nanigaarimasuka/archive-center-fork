@@ -10,9 +10,10 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/risulongmemory/archive-center-go/internal/parallel"
 	"github.com/risulongmemory/archive-center-go/internal/store"
 	"github.com/risulongmemory/archive-center-go/internal/vector"
 )
@@ -235,21 +236,15 @@ func appendMemoryTextGroups(groups []memoryTextGroup, table store.MemoryTextTabl
 // eachMemoryTextGroup runs work for every group, a few at a time, and returns
 // when all are done. Work gets the group's index to store its result under.
 func eachMemoryTextGroup(groups []memoryTextGroup, work func(index int, group memoryTextGroup)) {
-	next := make(chan int)
-	var wg sync.WaitGroup
+	var next atomic.Int64
+	var wg parallel.Group
 	for range min(memoryTextGroupWorkers, len(groups)) {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for index := range next {
+		wg.Go(func() {
+			for index := int(next.Add(1)) - 1; index < len(groups); index = int(next.Add(1)) - 1 {
 				work(index, groups[index])
 			}
-		}()
+		})
 	}
-	for index := range groups {
-		next <- index
-	}
-	close(next)
 	wg.Wait()
 }
 

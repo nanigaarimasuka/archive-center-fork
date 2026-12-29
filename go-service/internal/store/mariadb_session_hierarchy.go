@@ -158,7 +158,7 @@ func (m *mariadbStore) latestChapterSummary(ctx context.Context, chatSessionID s
 		       resume_text, embedding_vector, embedding_model, created_at
 		FROM chapter_summaries
 		WHERE chat_session_id = ?
-		ORDER BY chapter_index DESC, id DESC
+		ORDER BY to_turn DESC, chapter_index DESC, id DESC
 		LIMIT 1
 	`, chatSessionID).Scan(
 		&item.ID, &item.ChatSessionID, &item.FromTurn, &item.ToTurn, &chapterIndex, &chapterTitle, &summaryText,
@@ -198,7 +198,7 @@ func (m *mariadbStore) latestArcSummary(ctx context.Context, chatSessionID strin
 		       relationship_pivots_json, arc_resume_text, embedding_vector, embedding_model, created_at
 		FROM arc_summaries
 		WHERE chat_session_id = ?
-		ORDER BY arc_index DESC, id DESC
+		ORDER BY to_turn DESC, arc_index DESC, id DESC
 		LIMIT 1
 	`, chatSessionID).Scan(
 		&item.ID, &item.ChatSessionID, &item.FromTurn, &item.ToTurn, &arcIndex, &arcName, &arcStatus, &coreConflict,
@@ -307,7 +307,7 @@ func (m *mariadbStore) SearchChapterSummaries(ctx context.Context, chatSessionID
 		       OR callback_candidates_json LIKE ?)
 		  AND (? = 0 OR to_turn >= ?)
 		  AND (? = 0 OR from_turn <= ?)
-		ORDER BY chapter_index DESC, id DESC
+		ORDER BY to_turn DESC, chapter_index DESC, id DESC
 	`
 	args := []any{chatSessionID, q, like, like, like, like, like, like, like, fromTurn, fromTurn, toTurn, toTurn}
 	if limit > 0 {
@@ -385,15 +385,23 @@ func (m *mariadbStore) SaveArcSummary(ctx context.Context, chatSessionID string,
 }
 
 func (m *mariadbStore) ListArcSummaries(ctx context.Context, chatSessionID string, status string, limit int) ([]ArcSummary, error) {
-	items, err := m.SearchArcSummaries(ctx, chatSessionID, "", 0, 0, limit)
-	if err != nil || strings.TrimSpace(status) == "" {
-		return items, err
+	status = strings.TrimSpace(status)
+	if status == "" {
+		return m.SearchArcSummaries(ctx, chatSessionID, "", 0, 0, limit)
+	}
+	// The limit counts the arcs of that status, not the ones looked through.
+	items, err := m.SearchArcSummaries(ctx, chatSessionID, "", 0, 0, 0)
+	if err != nil {
+		return nil, err
 	}
 	filtered := make([]ArcSummary, 0, len(items))
 	for _, item := range items {
 		if item.ArcStatus == status {
 			filtered = append(filtered, item)
 		}
+	}
+	if limit > 0 && len(filtered) > limit {
+		filtered = filtered[:limit]
 	}
 	return filtered, nil
 }
@@ -417,7 +425,7 @@ func (m *mariadbStore) SearchArcSummaries(ctx context.Context, chatSessionID, qu
 		       OR irreversible_turns_json LIKE ? OR callback_debts_json LIKE ? OR relationship_pivots_json LIKE ?)
 		  AND (? = 0 OR to_turn >= ?)
 		  AND (? = 0 OR from_turn <= ?)
-		ORDER BY arc_index DESC, id DESC
+		ORDER BY to_turn DESC, arc_index DESC, id DESC
 	`
 	args := []any{chatSessionID, q, like, like, like, like, like, like, like, like, like, like, like, fromTurn, fromTurn, toTurn, toTurn}
 	if limit > 0 {

@@ -44,14 +44,8 @@ func (m *mariadbStore) UpsertActiveScope(ctx context.Context, item *SessionActiv
 	if item == nil || strings.TrimSpace(item.ChatSessionID) == "" {
 		return ErrInvalidRecord
 	}
-	if item == nil || strings.TrimSpace(item.ChatSessionID) == "" {
-		return ErrNotFound
-	}
-	activeScope := firstNonEmptyString(strings.TrimSpace(item.ActiveScope), "root")
+	activeScope := firstNonEmptyString(item.ActiveScope, "root")
 	updatedAt := nonZeroTime(item.UpdatedAt)
-	if updatedAt.IsZero() {
-		updatedAt = time.Now().UTC()
-	}
 	_, err := m.db.ExecContext(ctx, `
 		INSERT INTO session_active_scopes (chat_session_id, active_scope, scope_name, updated_at)
 		VALUES (?, ?, ?, ?)
@@ -502,14 +496,16 @@ func (m *mariadbStore) patchPendingThreadFields(ctx context.Context, hookID int6
 		case "pinned", "suppressed", "user_corrected":
 			setParts = append(setParts, field+" = ?")
 			args = append(args, val)
-		default:
-			continue
 		}
 		updatedFields = append(updatedFields, field)
 	}
 	if metadataChanged {
+		raw, err := compactPendingThreadMetadata(metadata)
+		if err != nil {
+			return nil, err
+		}
 		setParts = append(setParts, "hook_metadata_json = ?")
-		args = append(args, nullableJSONText(compactPendingThreadMetadata(metadata)))
+		args = append(args, nullableString(raw))
 	}
 	if len(setParts) == 0 {
 		return updatedFields, nil
@@ -521,7 +517,9 @@ func (m *mariadbStore) patchPendingThreadFields(ctx context.Context, hookID int6
 	if err != nil {
 		return nil, err
 	}
-	_, _ = res.RowsAffected()
+	if err := m.foundWhenUnchanged(ctx, res, "SELECT 1 FROM pending_threads WHERE id = ?", hookID); err != nil {
+		return nil, err
+	}
 	return updatedFields, nil
 }
 
@@ -556,22 +554,18 @@ func pendingThreadMetadataMap(raw string) map[string]any {
 	if strings.TrimSpace(raw) == "" {
 		return out
 	}
-	_ = json.Unmarshal([]byte(raw), &out)
-	if out == nil {
+	if unmarshalExact(raw, &out) != nil || out == nil {
 		return map[string]any{}
 	}
 	return out
 }
 
-func compactPendingThreadMetadata(metadata map[string]any) string {
+func compactPendingThreadMetadata(metadata map[string]any) (string, error) {
 	if len(metadata) == 0 {
-		return ""
+		return "", nil
 	}
 	b, err := json.Marshal(metadata)
-	if err != nil {
-		return ""
-	}
-	return string(b)
+	return string(b), err
 }
 
 func hydratePendingThreadDerivedFields(item *PendingThread) {
@@ -610,25 +604,13 @@ func pendingThreadStringMeta(metadata map[string]any, key string) string {
 }
 
 func pendingThreadIntMeta(metadata map[string]any, key string) int {
-	switch typed := metadata[key].(type) {
-	case float64:
-		return int(typed)
-	case int:
-		return typed
-	default:
-		return 0
-	}
+	return int(pendingThreadFloatMeta(metadata, key))
 }
 
 func pendingThreadFloatMeta(metadata map[string]any, key string) float64 {
-	switch typed := metadata[key].(type) {
-	case float64:
-		return typed
-	case int:
-		return float64(typed)
-	default:
-		return 0
-	}
+	number, _ := metadata[key].(json.Number)
+	value, _ := number.Float64()
+	return value
 }
 
 func (m *mariadbStore) SaveActiveState(ctx context.Context, a *ActiveState) error {

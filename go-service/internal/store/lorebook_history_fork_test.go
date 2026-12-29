@@ -38,7 +38,7 @@ func TestApplyLorebookReferenceConfirmsAnUnchangedLorebookWithoutNewRows(t *test
 	observedAt := time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC)
 	character, chat := int64(1), int64(2)
 	scope := LorebookReferenceScope{ChatSessionID: "session-a", CharacterIndex: &character, ChatIndex: &chat, EnabledModuleIDs: []string{}}
-	_, identityJSON, _ := lorebookScopeJSON(scope)
+	_, identityJSON := lorebookScopeJSON(scope)
 	entry := LorebookReferenceEntryObservation{Key: "key", Content: "body"}
 	mock.ExpectBegin()
 	expectLorebookReferenceSessionLock(mock, "session-a")
@@ -109,7 +109,7 @@ func TestApplyLorebookReferenceKeepsTheLorebookBeforeAChange(t *testing.T) {
 	observedAt := time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC)
 	character, chat := int64(1), int64(2)
 	scope := LorebookReferenceScope{ChatSessionID: "session-a", CharacterIndex: &character, ChatIndex: &chat, EnabledModuleIDs: []string{}}
-	_, identityJSON, _ := lorebookScopeJSON(scope)
+	_, identityJSON := lorebookScopeJSON(scope)
 	now, before := LorebookReferenceEntryObservation{Key: "key", Content: "now"}, LorebookReferenceEntryObservation{Key: "key", Content: "before"}
 	mock.ExpectBegin()
 	expectLorebookReferenceSessionLock(mock, "session-a")

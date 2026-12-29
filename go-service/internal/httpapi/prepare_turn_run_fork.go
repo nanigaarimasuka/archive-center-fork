@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/risulongmemory/archive-center-go/internal/dto"
+	"github.com/risulongmemory/archive-center-go/internal/parallel"
 	"github.com/risulongmemory/archive-center-go/internal/store"
 )
 
@@ -760,25 +761,20 @@ func (run *prepareTurnRun) filterRecollections() {
 		canonicalCharacterMemories []store.ProtagonistEntityMemory
 		canonicalKGTriples         []store.KGTriple
 		characterProjection        characterReadProjection
-		recollectionReads          sync.WaitGroup
+		recollectionReads          parallel.Group
 	)
-	recollectionReads.Add(4)
-	go func() {
-		defer recollectionReads.Done()
+	recollectionReads.Go(func() {
 		run.entityIdentityAliases = buildPrepareTurnEntityIdentityAliases(run.r.Context(), run.s.Store, run.sid, run.charStates, run.characterPrivateMemories)
-	}()
-	go func() {
-		defer recollectionReads.Done()
+	})
+	recollectionReads.Go(func() {
 		canonicalCharacterMemories = run.s.canonicalizeSubjectiveEntityMemoriesForRead(run.r.Context(), run.sid, run.characterPrivateMemories)
-	}()
-	go func() {
-		defer recollectionReads.Done()
+	})
+	recollectionReads.Go(func() {
 		canonicalKGTriples = run.s.canonicalizeCharacterKGTriplesForRead(run.r.Context(), run.sid, run.kgTriples)
-	}()
-	go func() {
-		defer recollectionReads.Done()
+	})
+	recollectionReads.Go(func() {
 		characterProjection = run.s.canonicalCharacterReadProjection(run.r.Context(), run.sid, run.charStates, nil)
-	}()
+	})
 	recollectionReads.Wait()
 	run.characterPrivateMemories = canonicalCharacterMemories
 	run.kgTriples = canonicalKGTriples

@@ -433,26 +433,8 @@ func proxyCallClaude(ctx context.Context, req dto.ProxyPluginMainRequest, endpoi
 	budget := maxInt64(0, firstPositiveInt64(int64Value(req.ReasoningBudgetTokens, 0), int64Value(req.BudgetTokens, 0)))
 	configuredMax := maxInt64(0, int64Value(req.MaxCompletionTokens, 0))
 	maxTokens := maxInt64(requestedTokens, firstPositiveInt64(configuredMax, requestedTokens))
-	switch proxyClaudeThinkingMode(model) {
-	case "manual_budget":
-		if budget >= 1024 {
-			if budget >= maxTokens {
-				return nil, http.StatusBadRequest, &proxyLocalRequestError{
-					Stage: "configuration",
-					Cause: fmt.Errorf("Claude thinking budget_tokens must be smaller than max_tokens"),
-				}
-			}
-			body["max_tokens"] = maxTokens
-			body["thinking"] = map[string]any{"type": "enabled", "budget_tokens": budget}
-			delete(body, "temperature")
-		}
-	case "adaptive":
-		if effort := proxyClaudeAdaptiveEffort(stringPtrValue(req.ReasoningEffort, "")); effort != "" {
-			body["max_tokens"] = maxTokens
-			body["thinking"] = map[string]any{"type": "adaptive"}
-			body["output_config"] = map[string]any{"effort": effort}
-			delete(body, "temperature")
-		}
+	if err := proxyApplyClaudeThinking(body, model, budget, maxTokens, stringPtrValue(req.ReasoningEffort, "")); err != nil {
+		return nil, http.StatusBadRequest, err
 	}
 
 	headers := map[string]string{
@@ -2084,39 +2066,6 @@ func proxyGeminiThinkingLevel(model, level string) string {
 	return ""
 }
 
-func proxyClaudeThinkingMode(model string) string {
-	model = strings.NewReplacer(".", "-", "_", "-").Replace(strings.ToLower(strings.TrimSpace(model)))
-	match := keptPattern(`claude(?:-[a-z]+)*-(\d+)(?:-(\d{1,2})(?:-|$))?`).FindStringSubmatch(model)
-	if len(match) == 0 {
-		return "none"
-	}
-	major, _ := strconv.Atoi(match[1])
-	minor := -1
-	if len(match) > 2 && match[2] != "" {
-		minor, _ = strconv.Atoi(match[2])
-	}
-	if major >= 5 || (major == 4 && minor >= 6) {
-		return "adaptive"
-	}
-	if (major == 3 && minor == 7) || (major == 4 && (minor < 0 || minor <= 5)) {
-		return "manual_budget"
-	}
-	return "none"
-}
-
-func proxyClaudeAdaptiveEffort(effort string) string {
-	switch strings.ToLower(strings.TrimSpace(effort)) {
-	case "minimal", "low":
-		return "low"
-	case "medium", "high":
-		return strings.ToLower(strings.TrimSpace(effort))
-	case "xhigh", "max":
-		return "max"
-	default:
-		return ""
-	}
-}
-
 func proxyOpenAIReasoningModel(model string) bool {
 	model = strings.ToLower(strings.TrimSpace(model))
 	return keptPattern(`(^|/)(?:gpt[-_]?5(?:$|[-_.:])|o[134](?:$|[-_:]))`).MatchString(model)
@@ -2313,7 +2262,7 @@ func proxyGatewayReasoningEffort(transport, family, model, effort, glmThinkingTy
 		if effort == "none" {
 			return "none"
 		}
-		return proxyClaudeAdaptiveEffort(effort)
+		return proxyClaudeAdaptiveEffort(model, effort)
 	case "ollama_thinking":
 		switch effort {
 		case "none", "minimal", "low", "medium", "high", "xhigh", "max":

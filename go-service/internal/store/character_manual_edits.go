@@ -96,9 +96,6 @@ func CharacterManualPatch(before, after CharacterState) []CharacterManualFieldEd
 							key = priorKey
 						}
 					}
-					if key == "" {
-						break
-					}
 					edits = append(edits, CharacterManualFieldEdit{Path: path, Principle: key, Value: value})
 				}
 				for i, value := range oldList {

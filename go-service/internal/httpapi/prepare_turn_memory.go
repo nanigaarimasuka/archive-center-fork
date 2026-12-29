@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/risulongmemory/archive-center-go/internal/parallel"
 	"github.com/risulongmemory/archive-center-go/internal/store"
 )
 
@@ -1232,8 +1233,14 @@ func prepareTurnKnowledgeIndexFor(input prepareTurnAssemblyInput) *prepareTurnKn
 	if input.knowledgeIndex == nil {
 		return buildPrepareTurnKnowledgeIndex(input)
 	}
-	input.knowledgeIndex.once.Do(func() { input.knowledgeIndex.index = buildPrepareTurnKnowledgeIndex(input) })
-	return input.knowledgeIndex.index
+	cache := input.knowledgeIndex
+	cache.once.Do(func() {
+		cache.panicked = parallel.Catch(func() { cache.index = buildPrepareTurnKnowledgeIndex(input) })
+	})
+	if cache.panicked != nil {
+		panic(cache.panicked)
+	}
+	return cache.index
 }
 
 func prepareTurnCarryKnowledgeBoundaries(out *prepareTurnInjectionAssembly, input prepareTurnAssemblyInput) {

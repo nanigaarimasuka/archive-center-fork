@@ -336,7 +336,11 @@ func savePreciseMemoryDependenciesTx(ctx context.Context, tx *sql.Tx, item *Prec
 		}{kind: "direct_evidence", id: strconv.FormatInt(item.RootEvidenceID, 10)})
 	}
 	var evidenceIDs []int64
-	_ = json.Unmarshal([]byte(item.DirectEvidenceIDsJSON), &evidenceIDs)
+	if text := strings.TrimSpace(item.DirectEvidenceIDsJSON); text != "" {
+		if err := json.Unmarshal([]byte(text), &evidenceIDs); err != nil {
+			return fmt.Errorf("direct evidence ids of a precise memory: %w", err)
+		}
+	}
 	for _, evidenceID := range evidenceIDs {
 		if evidenceID <= 0 || evidenceID == item.RootEvidenceID {
 			continue
@@ -386,19 +390,9 @@ func savePreciseMemoryDependenciesTx(ctx context.Context, tx *sql.Tx, item *Prec
 }
 
 func preciseMemoryDependencyVersions(item *PreciseMemoryUnit) (derivation, extractor, index string) {
-	derivation = strings.TrimSpace(item.DerivationVersion)
-	if derivation == "" {
-		derivation = PreciseMemoryUnitContract
-	}
-	extractor = strings.TrimSpace(item.ExtractorVersion)
-	if extractor == "" {
-		extractor = "complete_turn.configured_critic_extract"
-	}
-	index = strings.TrimSpace(item.IndexVersion)
-	if index == "" {
-		index = "not_materialized"
-	}
-	return derivation, extractor, index
+	return firstNonEmptyString(item.DerivationVersion, PreciseMemoryUnitContract),
+		firstNonEmptyString(item.ExtractorVersion, "complete_turn.configured_critic_extract"),
+		firstNonEmptyString(item.IndexVersion, "not_materialized")
 }
 
 func enqueuePreciseMemoryVectorTx(ctx context.Context, tx *sql.Tx, item *PreciseMemoryUnit) (bool, error) {
