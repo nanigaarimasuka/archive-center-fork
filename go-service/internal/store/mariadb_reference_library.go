@@ -502,7 +502,7 @@ func (m *mariadbStore) ApplyReferenceTimelineOrder(ctx context.Context, workID, 
 		}
 		allowed[id] = struct{}{}
 	}
-	if err := rows.Close(); err != nil {
+	if err := finishRows(rows); err != nil {
 		return 0, err
 	}
 	if len(allowed) != len(orderedIDs) {
@@ -777,7 +777,7 @@ func (m *mariadbStore) ListReferenceClaims(ctx context.Context, workID, continui
 		rows.Close()
 		return nil, err
 	}
-	if err := rows.Close(); err != nil {
+	if err := finishRows(rows); err != nil {
 		return nil, err
 	}
 	if err := m.fillReferenceClaimKnowers(ctx, items); err != nil {

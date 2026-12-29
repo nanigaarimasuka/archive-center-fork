@@ -69,7 +69,7 @@ func (m *mariadbStore) CountMemoryVectorOperationStates(ctx context.Context, ope
 			}
 			counts[status] += count
 		}
-		if err := rows.Close(); err != nil {
+		if err := finishRows(rows); err != nil {
 			return nil, err
 		}
 	}

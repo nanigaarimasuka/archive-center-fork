@@ -665,7 +665,7 @@ func restoreActiveStatusCurrentValuesTx(ctx context.Context, tx *sql.Tx, chatSes
 		rows.Close()
 		return err
 	}
-	if err := rows.Close(); err != nil {
+	if err := finishRows(rows); err != nil {
 		return err
 	}
 	var stored storedPendingThreads

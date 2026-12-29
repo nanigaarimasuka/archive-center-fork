@@ -69,10 +69,7 @@ func (m *mariadbStore) SearchCanonRegistry(ctx context.Context, query string, li
 			break
 		}
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	if err := rows.Close(); err != nil {
+	if err := finishRows(rows); err != nil {
 		return nil, err
 	}
 	continuitiesByWork := map[string][]string{}
@@ -94,7 +91,7 @@ func (m *mariadbStore) SearchCanonRegistry(ctx context.Context, query string, li
 			}
 			values = append(values, value)
 		}
-		if err := continuityRows.Close(); err != nil {
+		if err := finishRows(continuityRows); err != nil {
 			return nil, err
 		}
 		continuitiesByWork[items[i].WorkID] = values
@@ -149,7 +146,7 @@ func (m *mariadbStore) GetCanonPackDiagnostics(ctx context.Context, installID st
 			"document_sha256": hash, "document_id": documentID,
 		})
 	}
-	if err := rows.Close(); err != nil {
+	if err := finishRows(rows); err != nil {
 		return nil, err
 	}
 

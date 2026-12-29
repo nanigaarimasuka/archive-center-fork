@@ -493,10 +493,7 @@ func sessionMigrationVerifyExpectedVectorLedgerTx(ctx context.Context, tx *sql.T
 		}
 		expectedByTable[table] = append(expectedByTable[table], documentID)
 	}
-	if err := rows.Close(); err != nil {
-		return err
-	}
-	if err := rows.Err(); err != nil {
+	if err := finishRows(rows); err != nil {
 		return err
 	}
 
@@ -2026,12 +2023,11 @@ func sessionMigrationEvaluateArtifactParity(
 	sourceHash, targetHash string,
 	keyMaps *sessionMigrationKeyMaps,
 ) (sessionMigrationArtifactParityEvaluation, error) {
-	evaluation := sessionMigrationArtifactParityEvaluation{
-		FKExpected: sessionMigrationFKValueCount(sourceRows, plan),
-	}
+	evaluation := sessionMigrationArtifactParityEvaluation{}
 	switch entry.Policy {
 	case SessionMigrationPolicyCopy:
 		evaluation.RowMapExpected = len(sourceRows)
+		evaluation.FKExpected = sessionMigrationFKValueCount(sourceRows, plan)
 		evaluation.RowMapVerified = sessionMigrationMappedRowCount(sourceRows, entry.Table, plan, keyMaps)
 		evaluation.FKVerified = sessionMigrationVerifiedFKValueCount(sourceRows, targetRows, entry, plan, keyMaps)
 		if len(targetRows) != len(sourceRows) || sourceHash != targetHash ||
@@ -2863,7 +2859,7 @@ func (m *mariadbStore) UpdateSessionMigrationVectorStatus(ctx context.Context, m
 	if strings.TrimSpace(errorsJSON) == "" {
 		errorsJSON = "[]"
 	}
-	_, err := m.db.ExecContext(ctx, `
+	updated, err := m.db.ExecContext(ctx, `
 		UPDATE session_migrations
 		SET status = ?,
 		    chroma_reindexed_count = ?,
@@ -2871,7 +2867,10 @@ func (m *mariadbStore) UpdateSessionMigrationVectorStatus(ctx context.Context, m
 		    updated_at = CURRENT_TIMESTAMP(3)
 		WHERE id = ?
 	`, status, reindexedCount, errorsJSON, migrationID)
-	return err
+	if err != nil {
+		return err
+	}
+	return m.foundWhenUnchanged(ctx, updated, "SELECT 1 FROM session_migrations WHERE id = ?", migrationID)
 }
 
 func (m *mariadbStore) GetSessionMigrationVectorParityContext(ctx context.Context, migrationID int64) (*SessionMigrationVectorParityContext, error) {
@@ -3027,10 +3026,7 @@ func (m *mariadbStore) VerifySessionMigrationVectorParity(
 			tableActualIDs[table] = append(tableActualIDs[table], id)
 		}
 	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
+	if err := finishRows(rows); err != nil {
 		return nil, err
 	}
 	for table, ids := range tableActualIDs {
@@ -3365,6 +3361,12 @@ func (m *mariadbStore) ReleaseSessionMigrationSourceLockFence(
 	if affected > 1 {
 		return sessionMigrationBlocker("source_lock_fence_not_unique", "source_lock_release", "")
 	}
+	var found int
+	if err := tx.QueryRowContext(ctx, "SELECT 1 FROM session_migrations WHERE id = ?", migrationID).Scan(&found); errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	} else if err != nil {
+		return err
+	}
 	if err := sessionMigrationUpsertSagaStepTx(
 		ctx, tx, migrationID, "source_lock_fence", "failed",
 		sessionMigrationStringHash(strconv.FormatInt(migrationID, 10), reason),
@@ -3673,10 +3675,7 @@ func sessionMigrationRevalidateCurrentRelationalStateTx(
 		}
 		stored[table] = parity
 	}
-	if err := rows.Close(); err != nil {
-		return "", err
-	}
-	if err := rows.Err(); err != nil {
+	if err := finishRows(rows); err != nil {
 		return "", err
 	}
 	manifest := SessionMigrationManifest()
@@ -3924,23 +3923,25 @@ func (m *mariadbStore) RollbackSessionMigration(ctx context.Context, migrationID
 	}
 	sessionMigrationFinalizeCounts(&counts)
 
-	sourceUnlocked := false
-	if status == "source_locked" {
-		res, err := tx.ExecContext(ctx, `
-			UPDATE session_migration_locks
-			SET locked = FALSE,
-			    lock_status = 'rolled_back',
-			    reason = CONCAT(COALESCE(reason, ''), CASE WHEN COALESCE(reason, '') = '' THEN '' ELSE '\n' END, ?),
-			    unlocked_at = CURRENT_TIMESTAMP(3),
-			    updated_at = CURRENT_TIMESTAMP(3)
-			WHERE migration_id = ? AND locked = TRUE AND unlocked_at IS NULL
-		`, strings.TrimSpace(reason), migrationID)
-		if err != nil {
-			return nil, err
-		}
-		affected, _ := res.RowsAffected()
-		sourceUnlocked = affected > 0
+	// Whatever phase it reached: also the fence before the lock, and a prepared
+	// cleanup, keep the source from being written.
+	unlocked, err := tx.ExecContext(ctx, `
+		UPDATE session_migration_locks
+		SET locked = FALSE,
+		    lock_status = 'rolled_back',
+		    reason = CONCAT(COALESCE(reason, ''), CASE WHEN COALESCE(reason, '') = '' THEN '' ELSE '\n' END, ?),
+		    unlocked_at = CURRENT_TIMESTAMP(3),
+		    updated_at = CURRENT_TIMESTAMP(3)
+		WHERE migration_id = ? AND locked = TRUE AND unlocked_at IS NULL
+	`, strings.TrimSpace(reason), migrationID)
+	if err != nil {
+		return nil, err
 	}
+	affected, err := unlocked.RowsAffected()
+	if err != nil {
+		return nil, err
+	}
+	sourceUnlocked := affected > 0
 
 	_, err = tx.ExecContext(ctx, `
 		UPDATE session_migration_row_map
@@ -4628,10 +4629,7 @@ func rollbackSessionMigrationManifestRowsTx(ctx context.Context, tx *sql.Tx, mig
 		}
 		mappedTables[table] = true
 	}
-	if err := rows.Close(); err != nil {
-		return nil, 0, err
-	}
-	if err := rows.Err(); err != nil {
+	if err := finishRows(rows); err != nil {
 		return nil, 0, err
 	}
 	manifest := SessionMigrationManifest()

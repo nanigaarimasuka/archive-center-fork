@@ -22,3 +22,14 @@ func (m *mariadbStore) inTransaction(ctx context.Context, do func(tx *sql.Tx) er
 type rowQueryer interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
+
+// finishRows ends the reading of rows. An error means that the connection was
+// lost and that there may be more rows than were read; Close alone does not say
+// so.
+func finishRows(rows *sql.Rows) error {
+	err := rows.Err()
+	if closed := rows.Close(); err == nil {
+		err = closed
+	}
+	return err
+}

@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"strconv"
 	"strings"
 	"sync"
@@ -36,8 +37,11 @@ func OpenMariaDB(dsn string) (Store, error) {
 	}
 	db.SetMaxOpenConns(10)
 	db.SetMaxIdleConns(10)
-	return &mariadbStore{db: db}, nil
+	return NewMariaDB(db), nil
 }
+
+// NewMariaDB is the store on a database that is open already.
+func NewMariaDB(db *sql.DB) Store { return &mariadbStore{db: db} }
 
 func (m *mariadbStore) Close() error {
 	if m == nil || m.db == nil {
@@ -152,7 +156,10 @@ func (m *mariadbStore) ResetAll(ctx context.Context) (AdminResetResult, error) {
 		return result, err
 	}
 	defer func() {
-		_, _ = conn.ExecContext(context.Background(), "SET FOREIGN_KEY_CHECKS=1")
+		if _, err := conn.ExecContext(context.Background(), "SET FOREIGN_KEY_CHECKS=1"); err != nil {
+			// No later call may get a connection that does not check.
+			_ = conn.Raw(func(any) error { return driver.ErrBadConn })
+		}
 	}()
 	tx, err := conn.BeginTx(ctx, nil)
 	if err != nil {

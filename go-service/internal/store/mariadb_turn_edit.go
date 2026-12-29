@@ -122,7 +122,7 @@ func historicalTurnReviewItemsTx(ctx context.Context, tx *sql.Tx, sid string, t 
 			item.Label, item.OtherTurn, item.TurnIndex = label.String, int(other.Int64), t
 			items = append(items, item)
 		}
-		if err := rows.Close(); err != nil {
+		if err := finishRows(rows); err != nil {
 			return nil, err
 		}
 	}

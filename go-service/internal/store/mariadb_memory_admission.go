@@ -478,7 +478,7 @@ func reconcileAdmissionPreciseMemoryTx(
 		}
 		existing[item.unitID] = item
 	}
-	if err := rows.Close(); err != nil {
+	if err := finishRows(rows); err != nil {
 		return result, err
 	}
 

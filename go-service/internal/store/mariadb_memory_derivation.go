@@ -91,10 +91,7 @@ func (m *mariadbStore) RegisterAcceptedSourceRevision(ctx context.Context, sourc
 		}
 		activeSources = append(activeSources, item)
 	}
-	if err := activeRows.Close(); err != nil {
-		return result, err
-	}
-	if err := activeRows.Err(); err != nil {
+	if err := finishRows(activeRows); err != nil {
 		return result, err
 	}
 	if len(activeSources) > 1 {
@@ -129,10 +126,7 @@ func (m *mariadbStore) RegisterAcceptedSourceRevision(ctx context.Context, sourc
 			canonicalAssistant = content
 		}
 	}
-	if err := canonicalRows.Close(); err != nil {
-		return result, err
-	}
-	if err := canonicalRows.Err(); err != nil {
+	if err := finishRows(canonicalRows); err != nil {
 		return result, err
 	}
 	userInputMissing := strings.TrimSpace(source.UserContent) == ""
@@ -488,7 +482,7 @@ func invalidateMemorySourcesTx(
 		}
 		revisions = append(revisions, revision)
 	}
-	if err := rows.Close(); err != nil {
+	if err := finishRows(rows); err != nil {
 		return err
 	}
 	if err := enqueueKnownVectorDeletesTx(ctx, tx, chatSessionID, revisions, fromTurn, exactTurn, reason, now); err != nil {
@@ -536,7 +530,7 @@ func enqueueKnownVectorDeletesTx(ctx context.Context, tx *sql.Tx, sid string, re
 			}
 			vectors = append(vectors, vectorRow{tier: candidate.tier, id: id})
 		}
-		if err := rows.Close(); err != nil {
+		if err := finishRows(rows); err != nil {
 			return err
 		}
 	}
@@ -1429,7 +1423,7 @@ func (m *mariadbStore) coalesceInactiveMemoryVectorDeleteBatch(
 		_ = rows.Close()
 		return 0, err
 	}
-	if err := rows.Close(); err != nil {
+	if err := finishRows(rows); err != nil {
 		return 0, err
 	}
 	if len(ids) == 0 {
