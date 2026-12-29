@@ -91,8 +91,6 @@ func (run *criticAuxiliarySelection) readContext() {
 }
 
 // referenceIdentity tells which state or thread a reference is about.
-//
-
 func (run *criticAuxiliarySelection) referenceIdentity(ref map[string]any) string {
 	scope := ""
 	claimScope := normalizeNarrativeClaimScope(stringFromMap(ref, "claim_scope"))
@@ -153,8 +151,6 @@ func (run *criticAuxiliarySelection) collectReferences() {
 }
 
 // referenceText is what a reference is compared with the turn by.
-//
-
 func (run *criticAuxiliarySelection) referenceText(ref map[string]any) string {
 	return strings.Join([]string{stringFromMap(ref, "subject"), stringFromMap(ref, "title"), stringFromMap(ref, "value"), stringFromMap(ref, "description")}, " ")
 }
@@ -353,8 +349,6 @@ func (run *criticAuxiliarySelection) sortCandidates() {
 }
 
 // buildLedger writes the chosen items as the critic's ledger.
-//
-
 func (run *criticAuxiliarySelection) buildLedger() map[string]any {
 	selectedMemories := run.memorySelection.values()
 	if len(run.selectedLedgerItems) == 0 && len(selectedMemories) == 0 && len(run.selectedWorldRules) == 0 && len(run.selectedCharacterNames) == 0 && len(mapFromAny(run.ledgerBase["body_tracking"])) == 0 {

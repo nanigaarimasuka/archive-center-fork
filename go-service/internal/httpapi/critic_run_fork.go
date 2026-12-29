@@ -348,8 +348,6 @@ func (run *criticRun) buildPrompt() (failure map[string]any, err error) {
 }
 
 // attachInputBudgetTrace adds what was sent and received to a trace.
-//
-
 func (run *criticRun) attachInputBudgetTrace(trace map[string]any) map[string]any {
 	if trace == nil {
 		trace = map[string]any{}

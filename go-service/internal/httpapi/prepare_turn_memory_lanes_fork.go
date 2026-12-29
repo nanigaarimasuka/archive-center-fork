@@ -161,8 +161,6 @@ func (sel *memoryLaneSelection) noteProtected() {
 }
 
 // acceptProtectedCoverage reports whether a memory still fits, and whether it is a protected one.
-//
-
 func (sel *memoryLaneSelection) acceptProtectedCoverage(item store.Memory) (bool, bool) {
 	if !sel.prepared.guard(item).Active {
 		return true, false
@@ -227,8 +225,6 @@ func (sel *memoryLaneSelection) takeVectorHits() {
 }
 
 // finalizeActualMemoryRefillTrace notes how the memories were filled up.
-//
-
 func (sel *memoryLaneSelection) finalizeActualMemoryRefillTrace() {
 	refillSelected := sel.actualMemoryRelevantRefillSelectedCount + sel.actualMemoryDeepRefillSelectedCount + sel.actualMemoryRecentRefillSelectedCount
 	directCoverageGap := maxInt(len(sel.directlyReferencedEntities)-len(sel.coveredDirectEntities), 0)
@@ -363,8 +359,6 @@ func (sel *memoryLaneSelection) scoreMemories() {
 }
 
 // selectCandidate takes a scored memory into its lane.
-//
-
 func (sel *memoryLaneSelection) selectCandidate(candidate scoredMemory) bool {
 	if prepareTurnMemoryAlreadySelected(sel.out, candidate.item) {
 		return false
@@ -421,8 +415,6 @@ func (sel *memoryLaneSelection) selectCandidate(candidate scoredMemory) bool {
 }
 
 // markDirectCoverage notes which of the named entities a memory covers.
-//
-
 func (sel *memoryLaneSelection) markDirectCoverage(item store.Memory) {
 	for _, entity := range sel.prepared.entityMatches(item, sel.directlyReferencedEntities) {
 		sel.coveredDirectEntities[normalizePrepareTurnEntityNeedle(entity)] = true

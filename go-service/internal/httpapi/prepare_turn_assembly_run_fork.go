@@ -1,9 +1,7 @@
 package httpapi
 
 import (
-	"encoding/json"
 	"fmt"
-	"maps"
 	"reflect"
 	"slices"
 	"strconv"
@@ -134,14 +132,8 @@ type prepareTurnAssembly struct {
 	hierarchyEscalation      prepareTurnHierarchyEscalation
 
 	// From addCurrentStates.
-	beforeCanon                     prepareTurnFactFragment
-	canonLines                      []string
-	canonRelationshipLines          []string
-	canonFiltered                   int
-	canonIrrelevant                 int
-	canonRelationshipIrrelevant     int
-	canonCharacterRosterOnlyDropped int
-	canonTypeCounts                 map[string]int
+	beforeCanon prepareTurnFactFragment
+	canon       prepareTurnCanonProjection
 
 	// From prepareSourceContext.
 	currentStatePlansMu sync.Mutex
@@ -335,8 +327,6 @@ func (run *prepareTurnAssembly) buildQueries() {
 }
 
 // projectMemory adds the memories that match the queries and the protected cards.
-//
-
 func (run *prepareTurnAssembly) projectMemory(out *prepareTurnInjectionAssembly, vectorShadow map[string]any, priorityMemoryQuerySet []string) (prepareTurnMemoryLaneSelection, []string, []string, []string, prepareTurnVectorArtifactHydration) {
 	// Each query remains independently usable for lexical candidate admission.
 	// Copy request-local metadata: supplemental assemblies may share the base map.
@@ -582,8 +572,6 @@ func (run *prepareTurnAssembly) addStorylines() {
 }
 
 // worldRuleValueJSON is a rule's value in a comparable form.
-//
-
 func (run *prepareTurnAssembly) worldRuleValueJSON(raw any) string {
 	switch value := raw.(type) {
 	case nil:
@@ -600,8 +588,6 @@ func (run *prepareTurnAssembly) worldRuleValueJSON(raw any) string {
 }
 
 // worldRuleSignature identifies a world rule.
-//
-
 func (run *prepareTurnAssembly) worldRuleSignature(sessionID, scope, scopeName, category, key, valueJSON string) string {
 	sessionID = strings.TrimSpace(sessionID)
 	key = strings.TrimSpace(key)
@@ -622,8 +608,6 @@ func (run *prepareTurnAssembly) worldRuleSignature(sessionID, scope, scopeName, 
 }
 
 // worldStateRuleSignature identifies the rule a stored world state repeats.
-//
-
 func (run *prepareTurnAssembly) worldStateRuleSignature(sessionID string, raw any) string {
 	rule := mapFromAny(raw)
 	if len(rule) == 0 {
@@ -647,8 +631,6 @@ func (run *prepareTurnAssembly) worldStateRuleSignature(sessionID string, raw an
 }
 
 // projectWorld adds the world rules that apply.
-//
-
 func (run *prepareTurnAssembly) projectWorld(out *prepareTurnInjectionAssembly, artifactHydration prepareTurnVectorArtifactHydration) ([]store.WorldRule, []string, map[string]bool, int, int) {
 	worldRulesForInjection := collapsePrepareTurnWorldRules(mergePrepareTurnWorldRulesForInjection(artifactHydration.WorldRules, run.worldRules))
 	hydratedWorldRuleIDs := make(map[int64]bool, len(artifactHydration.WorldRules))
@@ -749,8 +731,6 @@ func (run *prepareTurnAssembly) addWorldRules() {
 }
 
 // projectPending adds the open threads.
-//
-
 func (run *prepareTurnAssembly) projectPending(out *prepareTurnInjectionAssembly, selectionContext prepareTurnMemorySelectionContext) ([]string, int, int, int) {
 	pendingLines := make([]string, 0, minInt(len(run.pendingThreads), run.recallLimit))
 	pendingIrrelevantDropped := 0
@@ -822,8 +802,6 @@ func (run *prepareTurnAssembly) addPendingThreads() {
 }
 
 // projectHierarchy adds the chapter, arc and saga summaries.
-//
-
 func (run *prepareTurnAssembly) projectHierarchy(out *prepareTurnInjectionAssembly, memorySelection prepareTurnMemoryLaneSelection) prepareTurnHierarchyEscalation {
 	hierarchyEscalation := buildPrepareTurnHierarchyEscalation(run.resumePack, run.chatLogs, memorySelection, run.rawUserInput, run.profile)
 	out.ChapterText = hierarchyEscalation.ChapterText
@@ -952,221 +930,11 @@ func (run *prepareTurnAssembly) addRecollections() {
 	run.out.ScopedVerbatimText = run.out.ScopedVerbatimSupport.Text
 }
 
-// projectCanon adds the current states of characters, relationships and the world.
-//
-
-func (run *prepareTurnAssembly) projectCanon(out *prepareTurnInjectionAssembly, selectedWorldRuleSignatures map[string]bool) ([]string, []string, int, int, int, int, map[string]int) {
-	canonLines := make([]string, 0, minInt(len(run.canonicalLayers), run.recallLimit))
-	canonEventLines := []string{}
-	canonCharacterLines := []string{}
-	canonRelationshipLines := []string{}
-	canonWorldLines := []string{}
-	canonFiltered := 0
-	canonIrrelevant := 0
-	canonRelationshipIrrelevant := 0
-	canonCharacterRosterOnlyDropped := 0
-	canonTypeCounts := map[string]int{}
-	canonicalObservedTurn := func(layer store.CanonicalStateLayer) int {
-		return maxInt(layer.TurnIndex, maxInt(layer.SourceTurn, layer.LastVerifiedTurn))
-	}
-	latestObservedStateTurn := map[string]int{}
-	for _, layer := range run.canonicalLayers {
-		if !canonicalLayerEligibleForCurrentTruth(layer) {
-			continue
-		}
-		layerType := strings.TrimSpace(layer.LayerType)
-		if layerType != "scene_state" && layerType != "world_state" {
-			continue
-		}
-		latestObservedStateTurn[layerType] = maxInt(latestObservedStateTurn[layerType], canonicalObservedTurn(layer))
-	}
-	stateLayerLabel := func(layerType string, layer store.CanonicalStateLayer) string {
-		observedTurn := canonicalObservedTurn(layer)
-		if observedTurn <= 0 {
-			return layerType
-		}
-		status := "historical"
-		if observedTurn == latestObservedStateTurn[layerType] {
-			status = "latest_observed"
-		}
-		return fmt.Sprintf("%s [%s turn=%d]", layerType, status, observedTurn)
-	}
-	for _, cl := range run.canonicalLayers {
-		if len(canonLines) >= run.recallLimit {
-			break
-		}
-		if !canonicalLayerEligibleForCurrentTruth(cl) {
-			canonFiltered++
-			continue
-		}
-		content := run.preparation.surface(cl.Content)
-		if content == "" {
-			continue
-		}
-		layer := strings.TrimSpace(cl.LayerType)
-		if layer == "" {
-			layer = "state"
-		}
-		if layer == "relationship_state" {
-			filtered, dropped := prepareTurnRelevantCanonicalRelationshipSurface(cl.Content, run.rawUserInput, run.entityScope.Scene, run.entityScope.Known)
-			canonRelationshipIrrelevant += dropped
-			if filtered == "" {
-				canonIrrelevant++
-				continue
-			}
-			line := fmt.Sprintf("- %s: %s", layer, filtered)
-			canonLines = append(canonLines, line)
-			canonRelationshipLines = append(canonRelationshipLines, line)
-			appendPrepareTurnPrioritySourceMetadata(out, "subjective_relationship", "canonical_state_layers", "required", line,
-				prepareTurnPriorityStoredOccurrence("canonical_state_layers", cl.ID, "relationship"),
-				prepareTurnPriorityStoredRowID(cl.ID), canonicalObservedTurn(cl), cl.Confidence, cl.Confidence > 0, "source_scoped", "", nil)
-			canonTypeCounts[layer]++
-			continue
-		}
-		selectedLayer := false
-		switch layer {
-		case "entity_state":
-			if cl.TurnIndex > 0 && run.recollectionContext.latestAssistantTurn > 0 && cl.TurnIndex < run.recollectionContext.latestAssistantTurn {
-				canonIrrelevant++
-				continue
-			}
-			entity := run.preparation.sourceMap(cl.Content)
-			if len(entity) == 0 {
-				canonIrrelevant++
-				continue
-			}
-			appendCanonicalSubset := func(target *[]string, lane, rawQuery, fallbackQuery string, subset map[string]any) {
-				if len(subset) == 0 {
-					return
-				}
-				encoded, _ := json.Marshal(subset)
-				text := compactPrepareTurnLine(string(encoded), 0)
-				if text == "" || !prepareTurnRequestFirstRelevant(rawQuery, fallbackQuery, text) {
-					return
-				}
-				line := "- entity_state: " + text
-				*target = append(*target, line)
-				canonLines = append(canonLines, line)
-				appendPrepareTurnPrioritySourceMetadata(out, lane, "canonical_state_layers", "required", line,
-					prepareTurnPriorityStoredOccurrence("canonical_state_layers", cl.ID, "entity"),
-					prepareTurnPriorityStoredRowID(cl.ID), canonicalObservedTurn(cl), cl.Confidence, cl.Confidence > 0, "general", "", nil)
-				selectedLayer = true
-			}
-			if value, ok := entity["events"]; ok {
-				appendCanonicalSubset(&canonEventLines, "event_recent", run.memoryQuery, "", map[string]any{"events": value})
-			}
-			if characters, ok := entity["characters"]; ok {
-				if filtered, ok := prepareTurnCanonicalCharactersForScene(characters, run.objectiveEntityNames); ok {
-					appendCanonicalSubset(&canonCharacterLines, "character_objective", run.objectiveQuery, "", map[string]any{"characters": filtered})
-				} else {
-					canonCharacterRosterOnlyDropped++
-				}
-			}
-			worldSubset := map[string]any{}
-			for _, key := range []string{"background", "items"} {
-				if value, ok := entity[key]; ok {
-					worldSubset[key] = value
-				}
-			}
-			appendCanonicalSubset(&canonWorldLines, "world_state", run.rawSupportQuery, run.worldQuery, worldSubset)
-		case "scene_state":
-			if cl.TurnIndex > 0 && run.recollectionContext.latestAssistantTurn > 0 && cl.TurnIndex < run.recollectionContext.latestAssistantTurn {
-				canonIrrelevant++
-				continue
-			}
-			content = prepareTurnSceneStateWithoutUnresolvedThreads(cl.Content)
-			if content == "" {
-				canonIrrelevant++
-				continue
-			}
-			if prepareTurnRequestFirstRelevant(run.rawSupportQuery, run.worldQuery, content) {
-				line := fmt.Sprintf("- %s: %s", stateLayerLabel(layer, cl), content)
-				canonLines = append(canonLines, line)
-				canonWorldLines = append(canonWorldLines, line)
-				appendPrepareTurnPrioritySourceMetadata(out, "world_state", "canonical_state_layers", "required", line,
-					prepareTurnPriorityStoredOccurrence("canonical_state_layers", cl.ID, layer),
-					prepareTurnPriorityStoredRowID(cl.ID), canonicalObservedTurn(cl), cl.Confidence, cl.Confidence > 0, "general", "", nil)
-				selectedLayer = true
-			}
-		case "unresolved_threads":
-			canonIrrelevant++
-			continue
-		case "world_state":
-			if state := maps.Clone(mapFromAny(run.preparation.payload(cl.Content))); len(state) > 0 {
-				if rawRules, ok := state["rules"]; ok {
-					keptRules := make([]any, 0, len(sliceFromAny(rawRules)))
-					for _, rawRule := range sliceFromAny(rawRules) {
-						signature := run.worldStateRuleSignature(cl.ChatSessionID, rawRule)
-						if signature != "" && selectedWorldRuleSignatures[signature] {
-							continue
-						}
-						keptRules = append(keptRules, rawRule)
-					}
-					if len(keptRules) == 0 {
-						delete(state, "rules")
-					} else {
-						state["rules"] = keptRules
-					}
-				}
-				hasStateContent := false
-				for key, value := range state {
-					switch key {
-					case "version", "confidence", "verification":
-						continue
-					}
-					if hasMeaningfulPayload(value) {
-						hasStateContent = true
-						break
-					}
-				}
-				if hasStateContent {
-					content = prepareTurnSurfaceText(state)
-				} else {
-					content = ""
-				}
-			}
-			if prepareTurnRequestFirstRelevant(run.rawSupportQuery, run.worldQuery, content) {
-				line := fmt.Sprintf("- %s: %s", stateLayerLabel(layer, cl), content)
-				canonLines = append(canonLines, line)
-				canonWorldLines = append(canonWorldLines, line)
-				appendPrepareTurnPrioritySourceMetadata(out, "world_state", "canonical_state_layers", "required", line,
-					prepareTurnPriorityStoredOccurrence("canonical_state_layers", cl.ID, layer),
-					prepareTurnPriorityStoredRowID(cl.ID), canonicalObservedTurn(cl), cl.Confidence, cl.Confidence > 0, "general", "", nil)
-				selectedLayer = true
-			}
-		default:
-			// Canonical current-state layers are already truth-filtered. One exact
-			// request/scene term is sufficient here; the stricter historical-memory
-			// threshold would discard concise location/state facts.
-			if prepareTurnDistinctiveRecallOverlapCount(prepareTurnDistinctiveRecallTerms(strings.TrimSpace(run.rawSupportQuery+"\n"+run.worldQuery)), content) > 0 {
-				line := fmt.Sprintf("- %s: %s", layer, content)
-				canonLines = append(canonLines, line)
-				canonWorldLines = append(canonWorldLines, line)
-				appendPrepareTurnPrioritySourceMetadata(out, "world_state", "canonical_state_layers", "required", line,
-					prepareTurnPriorityStoredOccurrence("canonical_state_layers", cl.ID, layer),
-					prepareTurnPriorityStoredRowID(cl.ID), canonicalObservedTurn(cl), cl.Confidence, cl.Confidence > 0, "general", "", nil)
-				selectedLayer = true
-			}
-		}
-		if !selectedLayer {
-			canonIrrelevant++
-			continue
-		}
-		canonTypeCounts[layer]++
-	}
-	out.CanonText = makePrepareTurnSection("[Canonical State]", canonLines)
-	out.CanonEventText = makePrepareTurnSection("[Canonical Events]", canonEventLines)
-	out.CanonCharacterText = makePrepareTurnSection("[Canonical Character States]", canonCharacterLines)
-	out.CanonRelationshipText = makePrepareTurnSection("[Canonical Relationships]", canonRelationshipLines)
-	out.CanonWorldText = makePrepareTurnSection("[Canonical World States]", canonWorldLines)
-	return canonLines, canonRelationshipLines, canonFiltered, canonIrrelevant, canonRelationshipIrrelevant, canonCharacterRosterOnlyDropped, canonTypeCounts
-}
-
 // addCurrentStates adds the current states and the story clock.
 func (run *prepareTurnAssembly) addCurrentStates() {
 	run.beforeCanon = run.fragmentStart.capture(&run.out)
 
-	run.canonLines, run.canonRelationshipLines, run.canonFiltered, run.canonIrrelevant, run.canonRelationshipIrrelevant, run.canonCharacterRosterOnlyDropped, run.canonTypeCounts = run.projectCanon(&run.out, run.selectedWorldRuleSignatures)
+	run.canon = run.projectCanon(&run.out, run.selectedWorldRuleSignatures)
 	subjectiveRelationshipActive := false
 	for _, text := range []string{
 		run.out.CharacterPrivateText,
@@ -1192,8 +960,6 @@ func (run *prepareTurnAssembly) addCurrentStates() {
 
 // currentStatePlan is the plan for showing current states under one alias map.
 // It depends on the states, the clock and the aliases, and is built once per map.
-//
-
 func (run *prepareTurnAssembly) currentStatePlan(aliases map[string]any) *prepareTurnCurrentStatePlan {
 	run.currentStatePlansMu.Lock()
 	defer run.currentStatePlansMu.Unlock()
@@ -1305,7 +1071,7 @@ func (run *prepareTurnAssembly) deliver() {
 	addPrepareTurnBlock(&run.out, "world_rules", "store.world_rules", run.out.WorldRulesText, len(run.worldRuleLines), run.maxChars)
 	addPrepareTurnBlock(&run.out, "character", "store.character_states", run.out.CharacterText, len(run.charLines), run.maxChars)
 	addPrepareTurnBlock(&run.out, "pending_thread", "store.pending_threads", run.out.PendingThreadText, len(run.pendingLines), run.maxChars)
-	addPrepareTurnBlock(&run.out, "canonical_state_layer", "store.canonical_state_layers", run.out.CanonText, len(run.canonLines), run.maxChars)
+	addPrepareTurnBlock(&run.out, "canonical_state_layer", "store.canonical_state_layers", run.out.CanonText, len(run.canon.lines), run.maxChars)
 	addPrepareTurnBlock(&run.out, "persona_recollection", "store.persona_memory_entries", run.out.PersonaText, len(run.personaEntries), run.maxChars)
 	addPrepareTurnBlock(&run.out, "character_private_recollection", "store.protagonist_entity_memories", run.out.CharacterPrivateText, len(run.characterPrivateMemories), run.maxChars)
 	addPrepareTurnBlock(&run.out, "continuity_correction", "store.status_current_values", run.out.ContinuityCorrectionText, intFromAny(mapFromAny(run.out.Counts["continuity_correction"])["selected_count"], 0), run.maxChars)
@@ -1363,7 +1129,7 @@ func (run *prepareTurnAssembly) countResults() {
 		"relationship": map[string]any{
 			"status":           "ready",
 			"source_row_count": len(run.kgTriples) + len(run.charStates) + len(run.canonicalLayers),
-			"selected_count":   len(run.kgLines) + len(run.charRelationshipLines) + len(run.canonRelationshipLines),
+			"selected_count":   len(run.kgLines) + len(run.charRelationshipLines) + len(run.canon.relationships),
 		},
 		"unresolved_thread": map[string]any{
 			"status":          "ready",
@@ -1418,14 +1184,14 @@ func (run *prepareTurnAssembly) countResults() {
 	run.out.Counts["subjective_recollection_final_boundary"] = "semantic_scope_relevance_privacy_then_subjective_relationship_char_budget"
 	run.out.Counts["scoped_verbatim_support_count"] = run.out.ScopedVerbatimSupport.Count
 	run.out.Counts["verbatim_support_active"] = run.out.ScopedVerbatimSupport.Active
-	run.out.Counts["canonical_state_layers_filtered_count"] = run.canonFiltered
-	run.out.Counts["canonical_state_layers_irrelevant_count"] = run.canonIrrelevant
-	run.out.Counts["canonical_relationship_irrelevant_dropped"] = run.canonRelationshipIrrelevant
-	run.out.Counts["canonical_state_relationship_layers_count"] = run.canonTypeCounts["relationship_state"]
-	run.out.Counts["canonical_state_world_layers_count"] = run.canonTypeCounts["world_state"]
-	run.out.Counts["canonical_state_scene_layers_count"] = run.canonTypeCounts["scene_state"]
-	run.out.Counts["canonical_state_entity_layers_count"] = run.canonTypeCounts["entity_state"]
-	run.out.Counts["canonical_character_roster_only_dropped"] = run.canonCharacterRosterOnlyDropped
+	run.out.Counts["canonical_state_layers_filtered_count"] = run.canon.untrue
+	run.out.Counts["canonical_state_layers_irrelevant_count"] = run.canon.irrelevant
+	run.out.Counts["canonical_relationship_irrelevant_dropped"] = run.canon.irrelevantRelationships
+	run.out.Counts["canonical_state_relationship_layers_count"] = run.canon.typeCounts["relationship_state"]
+	run.out.Counts["canonical_state_world_layers_count"] = run.canon.typeCounts["world_state"]
+	run.out.Counts["canonical_state_scene_layers_count"] = run.canon.typeCounts["scene_state"]
+	run.out.Counts["canonical_state_entity_layers_count"] = run.canon.typeCounts["entity_state"]
+	run.out.Counts["canonical_character_roster_only_dropped"] = run.canon.rosterOnly
 	run.out.Counts["storyline_collapsed_count"] = maxInt(len(run.storylines)-len(run.storylinesForInjection), 0)
 	run.out.Counts["world_rule_collapsed_count"] = maxInt(len(run.worldRules)-len(run.worldRulesForInjection), 0)
 	run.out.Counts["block_count"] = len(run.out.Blocks)

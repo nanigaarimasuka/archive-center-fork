@@ -116,8 +116,6 @@ type prepareTurnDelivery struct {
 }
 
 // budgetLane is the group whose budget the candidate uses.
-//
-
 func (run *prepareTurnDelivery) budgetLane(candidate prepareTurnPriorityMemoryCandidate) string {
 	if run.bodyCap > 0 && strings.HasPrefix(candidate.ProjectionSource, "body_tracking:") {
 		return "body_tracking"
@@ -179,8 +177,6 @@ func (run *prepareTurnDelivery) setBudgets() {
 }
 
 // deliveryParts are the parts a form is delivered with.
-//
-
 func (run *prepareTurnDelivery) deliveryParts(form *prepareTurnMemoryForm) []*prepareTurnMemoryFormPart {
 	parts, ok := run.deliveryPartsByForm[form]
 	if !ok {
@@ -220,8 +216,6 @@ func (run *prepareTurnDelivery) primeDeliveryParts() {
 
 // hasUndeliveredCurrentState tells whether the form holds a current state that no
 // chosen row delivers yet.
-//
-
 func (run *prepareTurnDelivery) hasUndeliveredCurrentState(form *prepareTurnMemoryForm) bool {
 	if form != nil {
 		for _, part := range run.deliveryParts(form) {
@@ -234,8 +228,6 @@ func (run *prepareTurnDelivery) hasUndeliveredCurrentState(form *prepareTurnMemo
 }
 
 // layoutFor is the reading layout of a group.
-//
-
 func (run *prepareTurnDelivery) layoutFor(lane string) *prepareTurnMemoryReadingLayout {
 	if run.layouts[lane] == nil {
 		run.layouts[lane] = &prepareTurnMemoryReadingLayout{currentParts: run.currentParts, currentLookup: run.currentLookup}
@@ -244,8 +236,6 @@ func (run *prepareTurnDelivery) layoutFor(lane string) *prepareTurnMemoryReading
 }
 
 // rememberLineOrder is the place a line keeps in its group.
-//
-
 func (run *prepareTurnDelivery) rememberLineOrder(lane string, line prepareTurnLineKey) int {
 	if run.lineOrder[lane] == nil {
 		run.lineOrder[lane] = map[prepareTurnLineKey]int{}
@@ -259,8 +249,6 @@ func (run *prepareTurnDelivery) rememberLineOrder(lane string, line prepareTurnL
 }
 
 // collapsedText is the text's key for finding equal texts.
-//
-
 func (run *prepareTurnDelivery) collapsedText(text string) string {
 	stored := prepareTurnStorageOf(text)
 	key, ok := run.collapsedTexts[stored]
@@ -296,8 +284,6 @@ func (run *prepareTurnDelivery) appendedChars(lane string, readingDelta int, gui
 }
 
 // budgetReason is what a new group size adds to the total, and why it may not.
-//
-
 func (run *prepareTurnDelivery) budgetReason(lane string, newChars int) (int, string) {
 	delta := newChars - run.usedByLane[lane]
 	mainUsed := run.usedGlobal - run.usedByLane["body_tracking"] - run.usedByLane["protected_secret"]
@@ -396,8 +382,6 @@ func (run *prepareTurnDelivery) startSelection() {
 
 // appendAuthority chooses quotations or protected cards and returns those that did
 // not fit.
-//
-
 func (run *prepareTurnDelivery) appendAuthority(lane string, items []string, preserveDistinctSourceOccurrences bool) []string {
 	relevance := make(map[string]float64, len(items))
 	subjectRelevance := make(map[string]float64, len(items))
@@ -527,8 +511,6 @@ func (run *prepareTurnDelivery) selectAuthority() {
 
 // guidanceForCandidate are the reading instructions the candidate's source needs and
 // that were not given yet.
-//
-
 func (run *prepareTurnDelivery) guidanceForCandidate(candidate *prepareTurnPriorityMemoryCandidate) []string {
 	if candidate == nil || run.guidanceSourceApplied[candidate.SourceTable] {
 		return nil
@@ -552,8 +534,6 @@ func (run *prepareTurnDelivery) guidanceForCandidate(candidate *prepareTurnPrior
 }
 
 // renderLaneItems puts the instructions of a group before its lines.
-//
-
 func (run *prepareTurnDelivery) renderLaneItems(lane string, items []string, extraGuidance []string) []string {
 	combined := append([]string{}, run.guidanceByLane[lane]...)
 	if lane == "protected_secret" && run.protectedHasGuard && len(items) > 0 {
@@ -564,8 +544,6 @@ func (run *prepareTurnDelivery) renderLaneItems(lane string, items []string, ext
 }
 
 // appendSummary adds a turn summary if it fits.
-//
-
 func (run *prepareTurnDelivery) appendSummary(index int) {
 	summary := &run.turnSummaries[index]
 	aiSelected := run.out.Preprocessing.usesAI("event_recent")
@@ -633,8 +611,6 @@ func (run *prepareTurnDelivery) appendSummary(index int) {
 }
 
 // linePrefixes are the reference and the source turn before a line.
-//
-
 func (run *prepareTurnDelivery) linePrefixes(candidate *prepareTurnPriorityMemoryCandidate) (refPrefix, turnPrefix string) {
 	if candidate.SourceTurn > 0 {
 		turnPrefix = "[source turn " + strconv.Itoa(candidate.SourceTurn) + "] "
@@ -649,8 +625,6 @@ func (run *prepareTurnDelivery) linePrefixes(candidate *prepareTurnPriorityMemor
 }
 
 // appendFact adds a fact if it fits.
-//
-
 func (run *prepareTurnDelivery) appendFact(index int) {
 	candidate := &run.resolved[index]
 	lane := run.budgetLane(*candidate)
@@ -805,8 +779,6 @@ func (run *prepareTurnDelivery) appendFact(index int) {
 }
 
 // appendItem adds a summary or a fact, on the second pass only what waited for space.
-//
-
 func (run *prepareTurnDelivery) appendItem(item prepareTurnDeliveryItem) {
 	if run.borrowing {
 		reason := ""
@@ -860,8 +832,6 @@ func (run *prepareTurnDelivery) groupCandidates() {
 }
 
 // overflowBelowFloor defers an item that is not relevant enough to use spare space.
-//
-
 func (run *prepareTurnDelivery) overflowBelowFloor(item prepareTurnDeliveryItem) bool {
 	if item.summary {
 		summary := &run.turnSummaries[item.index]
@@ -880,8 +850,6 @@ func (run *prepareTurnDelivery) overflowBelowFloor(item prepareTurnDeliveryItem)
 }
 
 // selectPriorityItems adds the best items of every group, then the rest by score.
-//
-
 func (run *prepareTurnDelivery) selectPriorityItems() {
 	coreRounds := 0
 	for _, key := range run.keys {

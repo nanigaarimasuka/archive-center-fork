@@ -180,8 +180,6 @@ func (run *adminRescanRun) prepareCounts() {
 }
 
 // runBackfills rebuilds the summaries and world rules that span several turns.
-//
-
 func (run *adminRescanRun) runBackfills(runLogs []store.ChatLog, runMemories []store.Memory, runEvidence []store.DirectEvidence, runTargets map[int]bool) {
 	if run.progress != nil {
 		run.progress(map[string]any{"stage": "episode_backfill", "candidate_count": len(run.turns)})
