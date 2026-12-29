@@ -231,7 +231,7 @@ func (m *mariadbStore) ReadSessionStateSnapshot(ctx context.Context, chatSession
 	if err != nil {
 		return nil, err
 	}
-	recentChatLogs, err := mariaListChatLogs(ctx, tx, chatSessionID, 0, 0)
+	recentChatLogs, err := newestChatLogs(ctx, tx, chatSessionID, sessionStateRecentLogs)
 	if err != nil {
 		return nil, err
 	}
@@ -261,29 +261,6 @@ func (m *mariadbStore) ReadSessionStateSnapshot(ctx context.Context, chatSession
 			"ListChatLogs",
 		},
 	}, nil
-}
-
-func mariaListChatLogs(ctx context.Context, q mariaQueryer, chatSessionID string, fromTurn, toTurn int) ([]ChatLog, error) {
-	rows, err := q.QueryContext(ctx, `
-		SELECT id, chat_session_id, turn_index, role, content, created_at
-		FROM chat_logs
-		WHERE chat_session_id = ? AND (? <= 0 OR turn_index >= ?) AND (? <= 0 OR turn_index <= ?)
-		ORDER BY turn_index ASC, id ASC
-	`, chatSessionID, fromTurn, fromTurn, toTurn, toTurn)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var out []ChatLog
-	for rows.Next() {
-		var item ChatLog
-		if err := rows.Scan(&item.ID, &item.ChatSessionID, &item.TurnIndex, &item.Role, &item.Content, &item.CreatedAt); err != nil {
-			return nil, err
-		}
-		out = append(out, item)
-	}
-	return out, rows.Err()
 }
 
 func mariaListActiveStates(ctx context.Context, q mariaQueryer, chatSessionID, stateType string) ([]ActiveState, error) {
@@ -468,7 +445,11 @@ func mariaListCharacterStateHistory(ctx context.Context, q mariaQueryer, chatSes
 }
 
 func mariaListWorldRules(ctx context.Context, q mariaQueryer, chatSessionID string) ([]WorldRule, error) {
-	rows, err := q.QueryContext(ctx, latestWorldRulesSQL(""), chatSessionID)
+	query := latestWorldRulesSQL("")
+	if rowSelectionFromContext(ctx).outline {
+		query = strings.Replace(query, "current_rule.value_json", "''", 1)
+	}
+	rows, err := q.QueryContext(ctx, query, chatSessionID)
 	if err != nil {
 		return nil, err
 	}

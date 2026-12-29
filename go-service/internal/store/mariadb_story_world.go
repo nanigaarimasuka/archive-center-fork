@@ -156,43 +156,7 @@ func (m *mariadbStore) ListStorylines(ctx context.Context, chatSessionID string)
 	if err := m.ensureDB(); err != nil {
 		return nil, err
 	}
-	rows, err := m.db.QueryContext(ctx, `
-		SELECT id, chat_session_id, name, status, entities_json, current_context, key_points_json,
-			   ongoing_tensions_json, confidence, evidence_count, last_evidence_turn, first_turn, last_turn,
-			   pinned, suppressed, user_corrected, created_at, updated_at
-		FROM storylines
-		WHERE chat_session_id = ?
-		ORDER BY last_turn DESC, id DESC
-	`, chatSessionID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var out []Storyline
-	for rows.Next() {
-		var item Storyline
-		var entitiesJSON, currentContext, keyPointsJSON, ongoingTensionsJSON sql.NullString
-		var confidence sql.NullFloat64
-		var evidenceCount, lastEvidenceTurn, firstTurn, lastTurn sql.NullInt64
-		if err := rows.Scan(&item.ID, &item.ChatSessionID, &item.Name, &item.Status,
-			&entitiesJSON, &currentContext, &keyPointsJSON, &ongoingTensionsJSON,
-			&confidence, &evidenceCount, &lastEvidenceTurn, &firstTurn, &lastTurn,
-			&item.Pinned, &item.Suppressed, &item.UserCorrected, &item.CreatedAt, &item.UpdatedAt); err != nil {
-			return nil, err
-		}
-		item.EntitiesJSON = stringFromNull(entitiesJSON)
-		item.CurrentContext = stringFromNull(currentContext)
-		item.KeyPointsJSON = stringFromNull(keyPointsJSON)
-		item.OngoingTensionsJSON = stringFromNull(ongoingTensionsJSON)
-		item.Confidence = float64FromNull(confidence)
-		item.EvidenceCount = intFromNull(evidenceCount)
-		item.LastEvidenceTurn = intFromNull(lastEvidenceTurn)
-		item.FirstTurn = intFromNull(firstTurn)
-		item.LastTurn = intFromNull(lastTurn)
-		out = append(out, item)
-	}
-	return out, rows.Err()
+	return mariaListStorylines(ctx, m.db, chatSessionID)
 }
 
 func (m *mariadbStore) SaveWorldRule(ctx context.Context, w *WorldRule) error {
@@ -352,30 +316,7 @@ func (m *mariadbStore) ListWorldRules(ctx context.Context, chatSessionID string)
 	if err := m.ensureDB(); err != nil {
 		return nil, err
 	}
-	rows, err := m.db.QueryContext(ctx, latestWorldRulesSQL(""), chatSessionID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var out []WorldRule
-	for rows.Next() {
-		var item WorldRule
-		var scopeName, genre sql.NullString
-		var valueJSON sql.NullString
-		var sourceTurn sql.NullInt64
-		if err := rows.Scan(&item.ID, &item.ChatSessionID, &item.Scope, &scopeName, &item.Category, &item.Key,
-			&valueJSON, &genre, &sourceTurn, &item.Pinned, &item.Suppressed, &item.UserCorrected,
-			&item.CreatedAt, &item.UpdatedAt); err != nil {
-			return nil, err
-		}
-		item.ScopeName = stringFromNull(scopeName)
-		item.ValueJSON = stringFromNull(valueJSON)
-		item.Genre = stringFromNull(genre)
-		item.SourceTurn = intFromNull(sourceTurn)
-		out = append(out, item)
-	}
-	return out, rows.Err()
+	return mariaListWorldRules(ctx, m.db, chatSessionID)
 }
 
 func (m *mariadbStore) ListInheritedWorldRules(ctx context.Context, chatSessionID string, activeScope, scopeName string) ([]WorldRule, error) {

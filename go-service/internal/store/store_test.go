@@ -1083,7 +1083,7 @@ func TestMariaDBStoreReadSessionStateSnapshotUsesSingleReadOnlyTransaction(t *te
 		WithArgs("sess-agg", "", "").
 		WillReturnRows(sqlmock.NewRows([]string{"id", "chat_session_id", "character_name", "turn_index", "event_type", "details_json", "created_at"}))
 	mock.ExpectQuery("FROM chat_logs").
-		WithArgs("sess-agg", 0, 0, 0, 0).
+		WithArgs("sess-agg", 8).
 		WillReturnRows(sqlmock.NewRows([]string{"id", "chat_session_id", "turn_index", "role", "content", "created_at"}).
 			AddRow(4, "sess-agg", 12, "assistant", "She hesitated.", now))
 	mock.ExpectCommit()

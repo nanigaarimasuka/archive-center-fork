@@ -247,7 +247,7 @@ func rollbackVectorDocumentIDs(ctx context.Context, st store.Store, sid string, 
 		}
 	}
 
-	worldRules, err := st.ListWorldRules(ctx, sid)
+	worldRules, err := st.ListWorldRules(store.WithRowOutline(ctx), sid)
 	if err != nil {
 		if !errors.Is(err, store.ErrNotEnabled) {
 			return nil, err

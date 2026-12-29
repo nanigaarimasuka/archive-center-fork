@@ -792,7 +792,7 @@ func captureNarrativeManualTrust(ctx context.Context, st store.Store, sid string
 	if err != nil && !errors.Is(err, store.ErrNotEnabled) {
 		return snapshot, err
 	}
-	snapshot.WorldRules, err = st.ListWorldRules(ctx, sid)
+	snapshot.WorldRules, err = st.ListWorldRules(store.WithRowOutline(ctx), sid)
 	if err != nil && !errors.Is(err, store.ErrNotEnabled) {
 		return snapshot, err
 	}
@@ -827,7 +827,7 @@ func restoreNarrativeManualTrust(ctx context.Context, st store.Store, sid string
 	if patcher, ok := st.(interface {
 		PatchWorldRuleTrust(context.Context, int64, map[string]any) ([]string, error)
 	}); ok {
-		items, err := st.ListWorldRules(ctx, sid)
+		items, err := st.ListWorldRules(store.WithRowOutline(ctx), sid)
 		if err != nil {
 			return err
 		}

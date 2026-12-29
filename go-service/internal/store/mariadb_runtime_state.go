@@ -432,48 +432,7 @@ func (m *mariadbStore) ListPendingThreads(ctx context.Context, chatSessionID, st
 	if err := m.ensureDB(); err != nil {
 		return nil, err
 	}
-	query := `
-		SELECT id, chat_session_id, thread_key, description, status, created_turn, resolved_turn,
-			   source_turn, priority, hook_type, hook_metadata_json, pinned, suppressed, user_corrected,
-			   created_at, updated_at
-		FROM pending_threads
-		WHERE chat_session_id = ?
-	`
-	args := []any{chatSessionID}
-	if strings.TrimSpace(status) != "" && status != "all" {
-		query += ` AND status = ?`
-		args = append(args, status)
-	} else if status == "" {
-		query += ` AND status IN ('open', 'paused')`
-	}
-	query += ` ORDER BY pinned DESC, source_turn DESC, id DESC`
-	rows, err := m.db.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var out []PendingThread
-	for rows.Next() {
-		var item PendingThread
-		var description, hookType, hookMetadataJSON sql.NullString
-		var createdTurn, resolvedTurn, sourceTurn, priority sql.NullInt64
-		if err := rows.Scan(&item.ID, &item.ChatSessionID, &item.ThreadKey, &description, &item.Status,
-			&createdTurn, &resolvedTurn, &sourceTurn, &priority, &hookType, &hookMetadataJSON,
-			&item.Pinned, &item.Suppressed, &item.UserCorrected, &item.CreatedAt, &item.UpdatedAt); err != nil {
-			return nil, err
-		}
-		item.Description = stringFromNull(description)
-		item.CreatedTurn = intFromNull(createdTurn)
-		item.ResolvedTurn = intFromNull(resolvedTurn)
-		item.SourceTurn = intFromNull(sourceTurn)
-		item.Priority = intFromNull(priority)
-		item.HookType = stringFromNull(hookType)
-		item.HookMetadataJSON = stringFromNull(hookMetadataJSON)
-		hydratePendingThreadDerivedFields(&item)
-		out = append(out, item)
-	}
-	return out, rows.Err()
+	return mariaListPendingThreads(ctx, m.db, chatSessionID, status)
 }
 
 func (m *mariadbStore) PatchPendingThread(ctx context.Context, hookID int64, updates map[string]any) ([]string, error) {
@@ -680,27 +639,7 @@ func (m *mariadbStore) ListActiveStates(ctx context.Context, chatSessionID, stat
 	if err := m.ensureDB(); err != nil {
 		return nil, err
 	}
-	query := `
-		SELECT id, chat_session_id, state_type, content, turn_index, created_at
-		FROM active_states
-		WHERE chat_session_id = ? AND (? = '' OR state_type = ?)
-		ORDER BY turn_index DESC, id DESC
-	`
-	rows, err := m.db.QueryContext(ctx, query, chatSessionID, strings.TrimSpace(stateType), stateType)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var out []ActiveState
-	for rows.Next() {
-		var item ActiveState
-		if err := rows.Scan(&item.ID, &item.ChatSessionID, &item.StateType, &item.Content, &item.TurnIndex, &item.CreatedAt); err != nil {
-			return nil, err
-		}
-		out = append(out, item)
-	}
-	return out, rows.Err()
+	return mariaListActiveStates(ctx, m.db, chatSessionID, stateType)
 }
 
 func (m *mariadbStore) ListActiveStatesRange(ctx context.Context, chatSessionID string, fromTurn, toTurn int) ([]ActiveState, error) {
@@ -745,38 +684,7 @@ func (m *mariadbStore) ListCanonicalStateLayers(ctx context.Context, chatSession
 	if err := m.ensureDB(); err != nil {
 		return nil, err
 	}
-	query := `
-		SELECT id, chat_session_id, layer_type, content, source_state_type, turn_index, source_turn,
-			   source_record, last_verified_turn, confidence, created_at
-		FROM canonical_state_layers
-		WHERE chat_session_id = ? AND (? = '' OR layer_type = ?)
-		ORDER BY turn_index DESC, id DESC
-	`
-	rows, err := m.db.QueryContext(ctx, query, chatSessionID, strings.TrimSpace(layerType), layerType)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var out []CanonicalStateLayer
-	for rows.Next() {
-		var item CanonicalStateLayer
-		var sourceStateType sql.NullString
-		var sourceTurn, sourceRecord, lastVerifiedTurn sql.NullInt64
-		var confidence sql.NullFloat64
-		if err := rows.Scan(&item.ID, &item.ChatSessionID, &item.LayerType, &item.Content,
-			&sourceStateType, &item.TurnIndex, &sourceTurn, &sourceRecord, &lastVerifiedTurn,
-			&confidence, &item.CreatedAt); err != nil {
-			return nil, err
-		}
-		item.SourceStateType = stringFromNull(sourceStateType)
-		item.SourceTurn = intFromNull(sourceTurn)
-		item.SourceRecord = int64FromNull(sourceRecord)
-		item.LastVerifiedTurn = intFromNull(lastVerifiedTurn)
-		item.Confidence = float64FromNull(confidence)
-		out = append(out, item)
-	}
-	return out, rows.Err()
+	return mariaListCanonicalStateLayers(ctx, m.db, chatSessionID, layerType)
 }
 
 func (m *mariadbStore) ListCanonicalStateLayersRange(ctx context.Context, chatSessionID string, fromTurn, toTurn int) ([]CanonicalStateLayer, error) {

@@ -101,31 +101,7 @@ func (m *mariadbStore) ListCharacterEvents(ctx context.Context, chatSessionID st
 	if err := m.ensureDB(); err != nil {
 		return nil, err
 	}
-	rows, err := m.db.QueryContext(ctx, `
-		SELECT id, chat_session_id, character_name, turn_index, event_type, details_json, created_at
-		FROM character_events
-		WHERE chat_session_id = ? AND (? = '' OR character_name = ?)
-		ORDER BY turn_index ASC, id ASC
-	`, chatSessionID, strings.TrimSpace(characterName), characterName)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	var out []CharacterEvent
-	for rows.Next() {
-		var item CharacterEvent
-		var turnIndex sql.NullInt64
-		var detailsJSON sql.NullString
-		if err := rows.Scan(&item.ID, &item.ChatSessionID, &item.CharacterName, &turnIndex,
-			&item.EventType, &detailsJSON, &item.CreatedAt); err != nil {
-			return nil, err
-		}
-		item.TurnIndex = intFromNull(turnIndex)
-		item.DetailsJSON = stringFromNull(detailsJSON)
-		out = append(out, item)
-	}
-	return out, rows.Err()
+	return mariaListCharacterEvents(ctx, m.db, chatSessionID, characterName)
 }
 
 func (m *mariadbStore) Stats(ctx context.Context) (StatsResult, error) {

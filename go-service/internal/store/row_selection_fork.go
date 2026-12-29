@@ -65,7 +65,8 @@ func WithEmbeddingMark(ctx context.Context) context.Context {
 }
 
 // WithRowOutline makes the lists of memories, evidence, relations, episodes,
-// chat logs, sent inputs, source revisions and audit logs under ctx leave out their text. A single
+// world rules, chat logs, sent inputs, source revisions and audit logs under
+// ctx leave out their text. A single
 // source revision read under ctx keeps its derived result, which tells whether
 // the turn was admitted, and leaves out the turn's text and the critic input.
 func WithRowOutline(ctx context.Context) context.Context {

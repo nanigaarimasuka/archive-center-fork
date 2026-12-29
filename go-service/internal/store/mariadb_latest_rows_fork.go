@@ -1,5 +1,10 @@
 package store
 
+import (
+	"context"
+	"database/sql"
+)
+
 // The queries here pick the newest row of each group from one scan of a
 // session. Looking up the newest row once per stored row grew with the square
 // of the session: seconds per read after a thousand turns.
@@ -64,3 +69,25 @@ const characterStatesBeforeSQL = `
 		JOIN character_states state ON state.id = ranked.id
 		WHERE ranked.recency = 1
 		ORDER BY state.turn_index DESC, state.id DESC`
+
+// sessionStateRecentLogs is how many messages the session state looks at for
+// the characters mentioned last.
+const sessionStateRecentLogs = 8
+
+// newestChatLogs lists the last messages of a session, the newest first.
+func newestChatLogs(ctx context.Context, tx *sql.Tx, chatSessionID string, limit int) ([]ChatLog, error) {
+	logs := []ChatLog{}
+	err := queryRows(ctx, tx, func(row rowScanner) error {
+		var log ChatLog
+		err := row.Scan(&log.ID, &log.ChatSessionID, &log.TurnIndex, &log.Role, &log.Content, &log.CreatedAt)
+		logs = append(logs, log)
+		return err
+	}, `
+		SELECT id, chat_session_id, turn_index, role, content, created_at
+		FROM chat_logs
+		WHERE chat_session_id = ?
+		ORDER BY turn_index DESC, id DESC
+		LIMIT ?
+	`, chatSessionID, limit)
+	return logs, err
+}
