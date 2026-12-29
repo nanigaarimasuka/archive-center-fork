@@ -785,8 +785,9 @@ func (run *prepareTurnRun) filterRecollections() {
 	run.characterPrivateMemories = canonicalCharacterMemories
 	run.kgTriples = canonicalKGTriples
 	run.charStates = characterProjection.States
-	run.personaEntries, _ = filterPrepareTurnPersonaRecollections(run.rawUserInput, run.memories, run.activeStates, run.canonicalLayers, run.pendingThreads, run.personaEntries, run.chatLogs)
-	filterPrepareTurnEntityRecollectionsWithAliases(run.rawUserInput, run.memories, run.activeStates, run.canonicalLayers, run.pendingThreads, run.personaEntries, &run.characterPrivateMemories, run.entityIdentityAliases, run.chatLogs)
+	scene := buildPrepareTurnRecollectionContext(run.rawUserInput, run.memories, run.activeStates, run.canonicalLayers, run.pendingThreads, run.chatLogs)
+	run.personaEntries = selectPrepareTurnPersonaRecollections(scene, run.personaEntries)
+	run.characterPrivateMemories = selectPrepareTurnEntityRecollections(scene, run.memories, run.characterPrivateMemories, run.entityIdentityAliases).Selected
 	run.timing.addElapsed("recollection_filter", recollectionStartedAt)
 }
 

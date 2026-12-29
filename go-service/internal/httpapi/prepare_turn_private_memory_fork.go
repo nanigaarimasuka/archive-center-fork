@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/risulongmemory/archive-center-go/internal/store"
@@ -36,6 +37,7 @@ func (ctx *prepareTurnPrivateMemoryContext) ownerQuery(ownerTokens []string) *pr
 		}
 		query.text = query.withoutOwner(ctx.terms)
 		query.distinctive = prepareTurnDistinctiveRecallTerms(query.text)
+		query.inflected = prepareTurnInflectableTerms(prepareTurnRecallTerms(query.text))
 		ctx.byOwner[key] = query
 	}
 	return query
@@ -46,6 +48,7 @@ type prepareTurnPrivateOwnerQuery struct {
 	ownerTerms  map[string]bool
 	text        string // a term on each line
 	distinctive []string
+	inflected   []string
 }
 
 func (q *prepareTurnPrivateOwnerQuery) isOwnerTerm(term string) bool {
@@ -76,15 +79,15 @@ func (q *prepareTurnPrivateOwnerQuery) withoutOwner(terms []string) string {
 
 // matches reports whether the memory shares more than the character's name
 // with the scene.
-func (q *prepareTurnPrivateOwnerQuery) matches(item store.ProtagonistEntityMemory) bool {
+func (q *prepareTurnPrivateOwnerQuery) matches(item *store.ProtagonistEntityMemory) bool {
 	if q.text == "" {
 		return false
 	}
-	memoryText := q.withoutOwner(prepareTurnRecallTerms(strings.Join(nonEmptyStrings([]string{
-		item.MemoryText,
-		item.EvidenceExcerpt,
-		item.TagsJSON,
-	}), "\n")))
-	return memoryText != "" && (prepareTurnDistinctiveRecallOverlapCount(q.distinctive, memoryText) > 0 ||
-		prepareTurnPersonaInflectionOverlapCount(q.text, memoryText) > 0)
+	memoryTerms := prepareTurnRecallTerms(q.withoutOwner(prepareTurnRecallTerms(privateMemoryText(item, "\n"))))
+	return slices.ContainsFunc(q.distinctive, func(term string) bool { return slices.Contains(memoryTerms, term) }) ||
+		prepareTurnInflectionOverlap(q.inflected, prepareTurnInflectableTerms(memoryTerms)) > 0
+}
+
+func privateMemoryText(item *store.ProtagonistEntityMemory, separator string) string {
+	return strings.Join(nonEmptyStrings([]string{item.MemoryText, item.EvidenceExcerpt, item.TagsJSON}), separator)
 }

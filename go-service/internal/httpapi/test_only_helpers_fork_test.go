@@ -393,10 +393,6 @@ func prepareTurnDirectEntityMemoryOwners(rawUserInput string, owners []store.Pro
 	return prepareTurnDirectEntityMemoryOwnersWithAliases(rawUserInput, owners, nil)
 }
 
-func filterPrepareTurnEntityRecollections(rawUserInput string, memories []store.Memory, activeStates []store.ActiveState, canonicalLayers []store.CanonicalStateLayer, pendingThreads []store.PendingThread, personaEntries []store.PersonaMemoryEntry, characterPrivateMemories *[]store.ProtagonistEntityMemory, chatLogGroups ...[]store.ChatLog) map[string]any {
-	return filterPrepareTurnEntityRecollectionsWithAliases(rawUserInput, memories, activeStates, canonicalLayers, pendingThreads, personaEntries, characterPrivateMemories, nil, chatLogGroups...)
-}
-
 func (p *prepareTurnRequestPreparation) sourceSeedKey(seed prepareTurnPriorityFactSeed, query string) prepareTurnSourceTemplateKey {
 	return prepareTurnSourceSeedKeyWith(seed, query, p.readingFingerprint(seed.Fact.Reading))
 }
@@ -470,4 +466,11 @@ func memoryAdmissionResultHash(
 
 func (g adminVectorGaps) empty() bool {
 	return g.MissingCount == 0 && len(g.OrphanIDs) == 0
+}
+
+func filterPrepareTurnEntityRecollections(rawUserInput string, memories []store.Memory, activeStates []store.ActiveState, private *[]store.ProtagonistEntityMemory, identityAliases map[string]any, chatLogGroups ...[]store.ChatLog) prepareTurnEntityRecollections {
+	scene := buildPrepareTurnRecollectionContext(rawUserInput, memories, activeStates, nil, nil, chatLogGroups...)
+	result := selectPrepareTurnEntityRecollections(scene, memories, *private, identityAliases)
+	*private = result.Selected
+	return result
 }

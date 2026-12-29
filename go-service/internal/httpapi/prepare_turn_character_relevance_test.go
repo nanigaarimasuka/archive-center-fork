@@ -79,16 +79,13 @@ func TestPrepareTurnPrivateRecollectionAcceptsReviewedIdentityAlias(t *testing.T
 		{ID: 1, OwnerEntityKey: "min_seohyeon", OwnerEntityName: "민서현", OwnerEntityRole: "npc", MemoryText: "민서현의 개인 기억"},
 		{ID: 2, OwnerEntityKey: "yun_seula", OwnerEntityName: "윤슬아", OwnerEntityRole: "npc", MemoryText: "윤슬아는 한얼을 걱정하면서도 가까워지고 싶어 한다."},
 	}
-	trace := filterPrepareTurnEntityRecollectionsWithAliases(
+	trace := filterPrepareTurnEntityRecollections(
 		"윤기는 딸 슬아에게 한얼을 지탱해 달라고 말했다.",
-		nil, nil, nil, nil, nil, &memories,
+		nil, nil, &memories,
 		map[string]any{"슬아": "윤슬아"},
 	)
 	if len(memories) != 1 || memories[0].OwnerEntityName != "윤슬아" {
 		t.Fatalf("reviewed alias owner was not selected: %#v trace=%#v", memories, trace)
-	}
-	if got := intFromAny(trace["character_private_reviewed_identity_aliases"], 0); got < 1 {
-		t.Fatalf("reviewed identity alias trace missing: %#v", trace)
 	}
 }
 
@@ -103,12 +100,12 @@ func TestPrepareTurnPrivateRecollectionUsesLatestAcceptedAssistantOnlyForEntityS
 	}
 	trace := filterPrepareTurnEntityRecollections(
 		"She accepts it carefully.",
-		nil, nil, nil, nil, nil, &private, chatLogs,
+		nil, nil, &private, nil, chatLogs,
 	)
 	if len(private) != 1 || private[0].OwnerEntityName != "Mira" {
 		t.Fatalf("latest accepted scene participant was not scoped precisely: memories=%#v trace=%#v", private, trace)
 	}
-	if intFromAny(trace["accepted_context_owner_count"], 0) != 1 {
+	if len(trace.Scope.Scene) != 1 {
 		t.Fatalf("accepted assistant entity scope was not traced: %#v", trace)
 	}
 }
@@ -174,7 +171,7 @@ func TestPrepareTurnQualifiedOwnerTailMatchesOnlyWhenUnique(t *testing.T) {
 		{ID: 1, OwnerEntityKey: "min_seohyeon", OwnerEntityName: "예조판서 민정호의 딸 민서현", OwnerEntityRole: "npc", MemoryText: "민서현은 강한얼을 마음에 둔 사내로 여긴다."},
 		{ID: 2, OwnerEntityKey: "yun_seula", OwnerEntityName: "윤슬아", OwnerEntityRole: "npc", MemoryText: "윤슬아는 강한얼에게 호감을 품고 있다."},
 	}
-	filterPrepareTurnEntityRecollectionsWithAliases("윤슬아 앞에 민서현이 나타나 강한얼에게 품은 호감과 마음에 둔 감정을 떠올렸다.", nil, nil, nil, nil, nil, &private, identityAliases)
+	filterPrepareTurnEntityRecollections("윤슬아 앞에 민서현이 나타나 강한얼에게 품은 호감과 마음에 둔 감정을 떠올렸다.", nil, nil, &private, identityAliases)
 	if len(private) != 2 {
 		t.Fatalf("qualified owner memory was dropped after indexed read: %#v", private)
 	}
@@ -389,7 +386,7 @@ func TestPrepareTurnPrivateRecollectionDoesNotLetRecencyOverrideDurableEmotion(t
 		{ID: 2, OwnerEntityKey: "owner", OwnerEntityName: "가나다", OwnerEntityRole: "npc", SourceTurn: 90, MemoryText: "최근의 평범한 관찰", Importance10: 5, EmotionalWeight: 0.1},
 		{ID: 1, OwnerEntityKey: "owner", OwnerEntityName: "가나다", OwnerEntityRole: "npc", SourceTurn: 10, MemoryText: "오래된 핵심 관계 기억", Importance10: 8, EmotionalWeight: 0.9},
 	}
-	filterPrepareTurnEntityRecollections("가나다가 찾아와 최근의 평범한 관찰과 오래된 핵심 관계 기억을 함께 떠올렸다.", nil, nil, nil, nil, nil, &items)
+	filterPrepareTurnEntityRecollections("가나다가 찾아와 최근의 평범한 관찰과 오래된 핵심 관계 기억을 함께 떠올렸다.", nil, nil, &items, nil)
 	if len(items) != 2 || items[0].ID != 1 || items[1].ID != 2 {
 		t.Fatalf("selected = %#v, want durable high-emotion memory first and distinct relevant fill second", items)
 	}
@@ -409,7 +406,7 @@ func TestPrepareTurnExplicitRecollectionsDoNotBecomeOffSceneObjectiveState(t *te
 		{ID: 4, OwnerEntityKey: "unrelated", OwnerEntityName: "배상문", OwnerEntityRole: "npc", MemoryText: "배상문은 연삭기 제작을 기억한다.", Importance10: 9},
 	}
 	identityAliases := map[string]any{"소월": "이소월", "슬아": "윤슬아", "서현": "민서현"}
-	trace := filterPrepareTurnEntityRecollectionsWithAliases(rawInput, nil, activeStates, nil, nil, nil, &privateMemories, identityAliases)
+	trace := filterPrepareTurnEntityRecollections(rawInput, nil, activeStates, &privateMemories, identityAliases)
 	if len(privateMemories) != 3 {
 		t.Fatalf("explicit recollection coverage = %d, want 3: memories=%#v trace=%#v", len(privateMemories), privateMemories, trace)
 	}

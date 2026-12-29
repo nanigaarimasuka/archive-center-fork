@@ -22,7 +22,7 @@ func TestPrepareTurnDropsLegacySecretDuplicateOwnedByProtectedLane(t *testing.T)
 	}
 	trace := filterPrepareTurnEntityRecollections(
 		"Mira and Juno meet at the forge.",
-		sourceMemories, nil, nil, nil, nil, &private,
+		sourceMemories, nil, &private, nil,
 	)
 	if len(private) != 1 || private[0].OwnerEntityKey != "juno" {
 		t.Fatalf("protected-lane duplicate survived private lane: %#v trace=%#v", private, trace)
@@ -572,7 +572,7 @@ func TestPrepareTurnStaleSceneCannotActivateRelationshipOrVolatileWorldLanes(t *
 		{ID: 1, OwnerEntityKey: "jang", OwnerEntityName: "Jang", OwnerEntityRole: "npc", MemoryText: "Jang admires Han-eol's old machine.", SourceTurn: 8},
 		{ID: 2, OwnerEntityKey: "bae", OwnerEntityName: "Bae", OwnerEntityRole: "npc", MemoryText: "Bae remembers the old bellows.", SourceTurn: 4},
 	}
-	filterPrepareTurnEntityRecollections(rawInput, nil, activeStates, nil, nil, nil, &private, chatLogs)
+	filterPrepareTurnEntityRecollections(rawInput, nil, activeStates, &private, nil, chatLogs)
 	if len(private) != 0 {
 		t.Fatalf("stale scene activated NPC recollections: %#v", private)
 	}

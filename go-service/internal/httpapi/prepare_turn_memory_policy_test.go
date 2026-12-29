@@ -17,18 +17,15 @@ func TestPersonaRecollectionRequiresCurrentRequestOrAcceptedSceneRelevance(t *te
 	logs := []store.ChatLog{
 		{TurnIndex: 4, Role: "assistant", Content: "Chloe pauses beside the cracked mirror."},
 	}
-	selected, trace := filterPrepareTurnPersonaRecollections(
-		"Look around the room.", nil, nil, nil, nil, entries, logs,
+	selected := selectPrepareTurnPersonaRecollections(
+		buildPrepareTurnRecollectionContext("Look around the room.", nil, nil, nil, nil, logs), entries,
 	)
 	if len(selected) != 1 || selected[0].ID != 1 {
-		t.Fatalf("persona relevance selected %#v, want only the accepted-scene recollection; trace=%#v", selected, trace)
-	}
-	if intFromAny(trace["deferred_count"], 0) != 2 || trace["garbage_fill"] != false {
-		t.Fatalf("persona relevance trace mismatch: %#v", trace)
+		t.Fatalf("persona relevance selected %#v, want only the accepted-scene recollection", selected)
 	}
 
-	koreanSelected, _ := filterPrepareTurnPersonaRecollections(
-		"책상을 이상하게 느꼈다.", nil, nil, nil, nil,
+	koreanSelected := selectPrepareTurnPersonaRecollections(
+		buildPrepareTurnRecollectionContext("책상을 이상하게 느꼈다.", nil, nil, nil, nil),
 		[]store.PersonaMemoryEntry{{ID: 3, MemoryText: "책상 안에 낡은 열쇠가 숨겨져 있었다."}},
 	)
 	if len(koreanSelected) != 1 {

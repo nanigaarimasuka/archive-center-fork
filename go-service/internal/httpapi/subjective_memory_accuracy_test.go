@@ -102,10 +102,8 @@ func TestPrepareTurnCharacterPrivateRecollectionCoversOwnersBeforeDistinctFill(t
 		"Niv and Ingrid discuss the garden promise, Ashley fears being overheard, and Niv recalls the older bridge warning.",
 		nil,
 		nil,
-		nil,
-		nil,
-		nil,
 		&memories,
+		nil,
 	)
 	if len(memories) != 4 {
 		t.Fatalf("selected private recollections = %d, want three-owner coverage before one distinct fill: %#v", len(memories), memories)
@@ -119,13 +117,8 @@ func TestPrepareTurnCharacterPrivateRecollectionCoversOwnersBeforeDistinctFill(t
 		memories[0].ID == memories[3].ID {
 		t.Fatalf("distinct same-owner fill did not follow owner coverage: %#v", memories)
 	}
-	if trace["character_private_total_cap"] != "final_subjective_relationship_char_budget" {
-		t.Fatalf("character_private_total_cap = %#v, want final char budget ownership", trace["character_private_total_cap"])
-	}
-	dropped, ok := trace["dropped"].([]map[string]any)
-	if !ok || len(dropped) != 1 || dropped[0]["id"] != int64(5) ||
-		dropped[0]["reason"] != "subjective_memory_irrelevant_to_current_request" {
-		t.Fatalf("unrelated same-owner fill was not rejected: %#v", trace["dropped"])
+	if dropped := trace.Dropped; len(dropped) != 1 || dropped[0].ID != 5 || dropped[0].Reason != "subjective_memory_irrelevant_to_current_request" {
+		t.Fatalf("unrelated same-owner fill was not rejected: %#v", dropped)
 	}
 }
 
@@ -161,7 +154,7 @@ func TestPrepareTurnCharacterPrivateRecollectionRejectsNonNPCOwner(t *testing.T)
 	}
 	trace := filterPrepareTurnEntityRecollections(
 		"Mira meets Juno in the garden.",
-		nil, nil, nil, nil, nil, &memories,
+		nil, nil, &memories, nil,
 	)
 	if len(memories) != 1 || memories[0].OwnerEntityKey != "juno" {
 		t.Fatalf("NPC-private selection = %#v, want only Juno; trace=%#v", memories, trace)
@@ -309,10 +302,8 @@ func TestRisuPersonaObservationRemovesMisclassifiedStoredPersonaFromNPCLane(t *t
 		"Juno enters the room and recalls the real NPC memory.",
 		nil,
 		nil,
-		nil,
-		nil,
-		nil,
 		&filtered,
+		nil,
 	)
 	if len(filtered) != 1 || filtered[0].ID != 19 {
 		t.Fatalf("prepare-turn NPC delivery candidates = %#v, want only Juno row", filtered)
