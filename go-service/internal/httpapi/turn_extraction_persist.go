@@ -475,27 +475,6 @@ func directEvidenceAlreadyExistsForTurn(existing []store.DirectEvidence, sid str
 	return false
 }
 
-func normalizeArtifactDedupeText(text string) string {
-	text = strings.ToLower(strings.TrimSpace(text))
-	if text == "" {
-		return ""
-	}
-	text = strings.Map(func(r rune) rune {
-		switch r {
-		case '\r', '\n', '\t', '\u00a0':
-			return ' '
-		case '\u201c', '\u201d', '\u2033':
-			return '"'
-		case '\u2018', '\u2019', '\u2032':
-			return '\''
-		default:
-			return r
-		}
-	}, text)
-	text = strings.Join(strings.Fields(text), " ")
-	return strings.Trim(text, " \t\r\n.,;:!?\"'`()[]{}")
-}
-
 func normalizeArtifactComparableText(text string) string {
 	text = strings.ToLower(strings.TrimSpace(text))
 	if text == "" {

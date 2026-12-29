@@ -947,7 +947,7 @@ func dedupeReferenceClaims(items []store.ReferenceClaim) []store.ReferenceClaim 
 }
 
 func normalizeReferenceText(value string) string {
-	return strings.ToLower(strings.Join(strings.Fields(strings.TrimSpace(value)), " "))
+	return lowerWords(value)
 }
 
 func referenceMetadataString(raw, key string) string {

@@ -28,191 +28,6 @@ type publicMemoryProjection struct {
 	Eligible   bool
 }
 
-// buildPublicMemoryProjection is shared by fresh admission, legacy reindex,
-// /search, and prepare-turn general recall. storedEvidence is the canonical
-// Memory.Evidence JSON when rebuilding an existing row; fresh admission may
-// pass an empty string because grounded evidence_excerpts are already present
-// in extraction.
-func buildPublicMemoryProjection(extraction map[string]any, storedEvidence string, content ...string) publicMemoryProjection {
-	projected := map[string]any{}
-	if len(extraction) == 0 {
-		return publicMemoryProjection{Extraction: projected}
-	}
-
-	privateEvidence := memoryPerspectiveEvidenceScopeFromStored(extraction, storedEvidence)
-	if len(content) > 0 {
-		privateEvidence, _ = memoryAdmissionPerspectiveEvidenceScope(extraction, content...)
-	}
-	rawSummaryUnsafe := false
-	for _, key := range []string{
-		"belief_updates",
-		"protected_secrets",
-		"character_identity_accuracy",
-		"subjective_entity_memories",
-		"user_interaction_profile",
-		"body_events",
-	} {
-		if len(sliceFromAny(extraction[key])) > 0 {
-			rawSummaryUnsafe = true
-		}
-	}
-
-	interactionKeys := []string{
-		"interaction_events",
-		"relationship_observations",
-		"interaction_boundaries",
-		"habit_observations",
-		"character_profile_observations",
-		"voice_observations",
-		"rp_character_profile",
-	}
-	objectiveKeys := []string{
-		"character_deltas",
-		"pending_threads",
-		"world_rules",
-		"reversible_states",
-		"physical_conditions",
-		"entity_conditions",
-		"narrative_events",
-		"state_claims",
-	}
-	for _, key := range append(append([]string{}, interactionKeys...), objectiveKeys...) {
-		for _, raw := range sliceFromAny(extraction[key]) {
-			item := mapFromAny(raw)
-			if publicMemoryProjectionHasScopedMaterial(item) {
-				rawSummaryUnsafe = true
-			}
-		}
-	}
-
-	publicInteractionCount := 0
-	for _, key := range interactionKeys {
-		items := []any{}
-		for _, raw := range sliceFromAny(extraction[key]) {
-			item := mapFromAny(raw)
-			item = publicMemoryProjectionCitationItem(item, extraction, privateEvidence)
-			clean, ok := publicMemoryProjectionValue(item, privateEvidence)
-			if !ok {
-				continue
-			}
-			items = append(items, clean)
-			publicInteractionCount++
-		}
-		if len(items) > 0 {
-			projected[key] = items
-		}
-	}
-	// A mixed turn's free-form summary can blend public and private facts. Keep
-	// each public objective item and rebuild only that free-form summary below.
-	objectiveMaterialCount := 0
-	for _, key := range objectiveKeys {
-		items := []any{}
-		for _, raw := range sliceFromAny(extraction[key]) {
-			item := publicMemoryProjectionCitationItem(mapFromAny(raw), extraction, privateEvidence)
-			clean, ok := publicMemoryProjectionValue(item, privateEvidence)
-			if !ok {
-				continue
-			}
-			items = append(items, clean)
-			objectiveMaterialCount++
-		}
-		if len(items) > 0 {
-			projected[key] = items
-		}
-	}
-	skip := map[string]bool{
-		// Retain the import provenance canonically; project its turn_summary
-		// through the same public/private handling as every other memory.
-		"hypamemory_import": true,
-		"turn_summary":      true, "summary": true, "scene_summary": true,
-		"core_meaning": true, "emotional_shift": true,
-		"evidence_excerpts": true,
-		"belief_updates":    true, "protected_secrets": true,
-		"character_identity_accuracy": true, "subjective_entity_memories": true,
-		"user_interaction_profile": true,
-		"body_events":              true,
-	}
-	for _, key := range interactionKeys {
-		skip[key] = true
-	}
-	for _, key := range objectiveKeys {
-		skip[key] = true
-	}
-	for key, value := range extraction {
-		if skip[key] {
-			continue
-		}
-		clean, ok := publicMemoryProjectionValue(value, privateEvidence)
-		if !ok {
-			continue
-		}
-		projected[key] = clean
-		switch key {
-		case "importance_score", "emotional_intensity", "narrative_significance", "language_context", "memory_write_contract", "archive_hint", "temporal_context":
-		default:
-			objectiveMaterialCount++
-		}
-	}
-	if rawSummaryUnsafe {
-		if summary := publicMemoryProjectionNarrativeSummary(projected); summary != "" {
-			projected["turn_summary"] = summary
-			objectiveMaterialCount++
-		}
-	} else if summary := memorySummaryFromParsed(extraction); summary != "" {
-		projected["turn_summary"] = summary
-		objectiveMaterialCount++
-	} else if summary := publicMemoryProjectionNarrativeSummary(projected); summary != "" {
-		projected["turn_summary"] = summary
-		objectiveMaterialCount++
-	}
-
-	for _, key := range []string{
-		"importance_score",
-		"emotional_intensity",
-		"narrative_significance",
-		"language_context",
-		"memory_write_contract",
-	} {
-		if value, ok := extraction[key]; ok {
-			if clean, keep := publicMemoryProjectionValue(value, privateEvidence); keep {
-				projected[key] = clean
-			}
-		}
-	}
-
-	publicEvidence := []string{}
-	appendEvidence := func(values any) {
-		for _, excerpt := range memorySearchStringValues(values) {
-			if memoryAdmissionPerspectiveEvidenceContains(privateEvidence, excerpt) {
-				continue
-			}
-			publicEvidence = appendUniqueMemorySearchText(publicEvidence, excerpt)
-		}
-	}
-	appendEvidence(extraction["evidence_excerpts"])
-	appendEvidence(parseJSONMapShared(storedEvidence)["evidence_excerpts"])
-	if len(publicEvidence) > 0 {
-		projected["evidence_excerpts"] = append([]string(nil), publicEvidence...)
-		// These excerpts already passed the existing item-level public projection.
-		// An absent mixed free-form summary must not hide their aggregate memory.
-		if memorySummaryFromParsed(projected) == "" {
-			projected["turn_summary"] = strings.Join(publicEvidence, " ")
-		}
-	}
-
-	summary := memorySummaryFromParsed(projected)
-	aliases := memorySearchAliasesFromExtraction(projected)
-	languageContext := completeTurnLanguageContextFromExtraction(projected)
-	searchText := buildMemorySearchText(summary, publicEvidence, aliases, languageContext)
-	eligible := strings.TrimSpace(searchText.Text) != "" &&
-		(summary != "" || len(publicEvidence) > 0 || publicInteractionCount > 0 || objectiveMaterialCount > 0)
-	return publicMemoryProjection{
-		Extraction: projected,
-		SearchText: searchText,
-		Eligible:   eligible,
-	}
-}
-
 // Retain the source attribution before the existing projection strips a private
 // citation. Equal stored citation fields identify the source quotation, not the
 // public claim's own knowledge scope or an accepted occurrence in raw text.
@@ -596,7 +411,7 @@ func appendMemorySearchTextPart(parts *[]string, seen map[string]bool, label str
 	if text == "" {
 		return
 	}
-	key := strings.ToLower(strings.Join(strings.Fields(text), " "))
+	key := lowerWords(text)
 	if key == "" || seen[key] {
 		return
 	}
@@ -738,7 +553,7 @@ func appendUniqueMemorySearchText(items []string, value string) []string {
 	if value == "" {
 		return items
 	}
-	key := strings.ToLower(strings.Join(strings.Fields(value), " "))
+	key := lowerWords(value)
 	for _, existing := range items {
 		if memorySearchTextKeyEquals(existing, key) {
 			return items
