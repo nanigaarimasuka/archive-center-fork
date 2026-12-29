@@ -1,19 +1,17 @@
 package httpapi
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"encoding/xml"
 	"errors"
 	"fmt"
-	"io"
-	"mime"
-	"net"
+	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -399,7 +397,7 @@ func (s *Server) resumeSourceDiscoveryJob(ctx context.Context, mutable store.Sou
 	job.Result["section_candidates"] = sections
 	newCandidates, followUps, trace, extractErr := runSourceCandidateExtraction(ctx, s.llmConfigWithBackup(cfg, backupRoleSourceSearch), input, map[string]any{"section_candidates": sections[offset:]})
 	if extractErr != nil {
-		job.Result["extraction"] = sourceCandidateExtractionFailure(extractErr)
+		job.Result["extraction"] = sourceDiscoveryResumeFailure(extractErr, mapFromAny(job.Result["extraction"]), sections, offset)
 		return mutable.UpdateSourceDiscoveryJob(ctx, jobID, "insufficient_source_coverage", job.Result, job.CoverageReport)
 	}
 	allCandidates, _ := reconcileSourceCandidates(sliceMapFromAny(job.Result["discovered_candidates"]), newCandidates)
@@ -407,17 +405,8 @@ func (s *Server) resumeSourceDiscoveryJob(ctx context.Context, mutable store.Sou
 	job.Result["discovered_candidates"] = allCandidates
 	processedNow := int(int64FromMap(trace, "processed_sections", 0))
 	attemptedNow := int(int64FromMap(trace, "attempted_sections", int64(processedNow)))
-	if attemptedNow < processedNow {
-		attemptedNow = processedNow
-	}
-	if attemptedNow > len(sections)-offset {
-		attemptedNow = len(sections) - offset
-	}
 	deferredNow := attemptedNow - processedNow
 	processedTotal := offset + attemptedNow
-	if processedTotal > len(sections) {
-		processedTotal = len(sections)
-	}
 	trace["processed_sections"] = processedTotal
 	trace["exhaustively_processed_sections"] = offset + processedNow
 	trace["attempted_sections"] = processedTotal
@@ -540,6 +529,9 @@ func (s *Server) runSourceDiscoveryCorpusAnalysis(ctx context.Context, mutable s
 		}
 		passes++
 		extraction := mapFromAny(updated.Result["extraction"])
+		if stringFromMap(extraction, "status") == "failed" {
+			return nil, fmt.Errorf("source analysis stopped after %d of %d sections: %s", beforeProcessed, len(sections), stringFromMap(extraction, "reason"))
+		}
 		processed := int(int64FromMap(extraction, "processed_sections", int64(beforeProcessed)))
 		remaining := int(int64FromMap(extraction, "remaining_sections", int64(len(sections)-processed)))
 		candidateCount := len(sliceMapFromAny(updated.Result["discovered_candidates"]))
@@ -595,7 +587,11 @@ func sourceDiscoverySectionsFromStoredDocuments(ctx context.Context, ref store.R
 		if mediaType == "" {
 			mediaType = "text/plain"
 		}
-		for _, section := range discoverySections([]byte(document.RawText), mediaType) {
+		found, err := discoverySections([]byte(document.RawText), mediaType)
+		if err != nil {
+			return nil, fmt.Errorf("stored document %s: %w", document.DocumentID, err)
+		}
+		for _, section := range found {
 			section["source_url"] = firstNonEmpty(source.sourceURL, document.SourceURI)
 			section["source_type"] = defaultReferenceString(source.sourceType, document.SourceType)
 			section["document_sha256"] = document.ContentHash
@@ -623,26 +619,10 @@ func sourceDiscoveryCorpusTermination(job *store.SourceDiscoveryJob) string {
 
 func sourceDiscoveryCorpusResult(job *store.SourceDiscoveryJob, passes, processedStart, processed, candidateCount int, termination string) map[string]any {
 	sections := sliceFromAny(job.Result["section_candidates"])
-	if processed < 0 {
-		processed = 0
-	}
-	if processed > len(sections) {
-		processed = len(sections)
-	}
-	if processedStart < 0 {
-		processedStart = 0
-	}
-	if processedStart > processed {
-		processedStart = processed
-	}
-	remaining := len(sections) - processed
-	if remaining < 0 {
-		remaining = 0
-	}
 	return map[string]any{
 		"status": "completed", "source_job_id": job.JobID, "analysis_passes": passes,
 		"processed_sections": processed - processedStart, "total_processed_sections": processed,
-		"remaining_sections": remaining, "candidate_count": candidateCount, "termination_reason": termination,
+		"remaining_sections": len(sections) - processed, "candidate_count": candidateCount, "termination_reason": termination,
 		"llm_call_count":               int64FromMap(mapFromAny(job.Result["extraction"]), "llm_call_count", 0),
 		"deferred_incomplete_sections": len(sliceMapFromAny(job.Result["deferred_incomplete_sections"])),
 		"remaining_document_count":     discoverySectionDocumentCount(sections[processed:]),
@@ -650,12 +630,6 @@ func sourceDiscoveryCorpusResult(job *store.SourceDiscoveryJob, passes, processe
 }
 
 func markSourceDiscoveryProcessedDocuments(ctx context.Context, ref store.ReferenceLibraryStore, workID, continuityID string, sections []any, processed int) {
-	if processed < 0 {
-		processed = 0
-	}
-	if processed > len(sections) {
-		processed = len(sections)
-	}
 	completed := map[string]bool{}
 	remaining := map[string]bool{}
 	for _, raw := range sections[:processed] {
@@ -670,11 +644,14 @@ func markSourceDiscoveryProcessedDocuments(ctx context.Context, ref store.Refere
 	}
 	documents, err := ref.ListReferenceDocuments(ctx, workID, continuityID, "")
 	if err != nil {
+		slog.Warn("documents of a source analysis were not marked as parsed", "error", err)
 		return
 	}
 	for _, document := range documents {
 		if completed[document.ContentHash] && !remaining[document.ContentHash] {
-			_ = ref.UpdateReferenceDocumentStatus(ctx, document.DocumentID, "parsed")
+			if err := ref.UpdateReferenceDocumentStatus(ctx, document.DocumentID, "parsed"); err != nil {
+				slog.Warn("a document of a source analysis was not marked as parsed", "document_id", document.DocumentID, "error", err)
+			}
 		}
 	}
 }
@@ -720,12 +697,6 @@ func sourceDiscoveryResumeOffset(result map[string]any, totalSections int) int {
 }
 
 func deduplicateSourceDiscoveryResumeSections(sections []any, processed int) ([]any, int) {
-	if processed < 0 {
-		processed = 0
-	}
-	if processed > len(sections) {
-		processed = len(sections)
-	}
 	out := append([]any(nil), sections[:processed]...)
 	seen := map[string]map[string]any{}
 	for _, raw := range out {
@@ -1745,12 +1716,6 @@ func runSourceCandidateExtraction(ctx context.Context, cfg completeTurnLLMConfig
 		allCandidates, _ = reconcileSourceCandidates(allCandidates, candidates)
 		allFollowUps = append(allFollowUps, followUps...)
 		processedInBatch := int(int64FromMap(trace, "processed_sections", int64(len(batch))))
-		if processedInBatch < 0 {
-			processedInBatch = 0
-		}
-		if processedInBatch > len(batch) {
-			processedInBatch = len(batch)
-		}
 		processedSections += processedInBatch
 		rejected += int(int64FromMap(trace, "rejected_unbound_candidates", 0))
 		identityRejected += int(int64FromMap(trace, "rejected_work_identity_mismatch_candidates", 0))
@@ -1838,9 +1803,6 @@ func summarizeSourceDiscoveryExtraction(traces []map[string]any, sections []any)
 		summary["processed_sections"] = processed
 	}
 	remaining := discoveredSections - processed
-	if remaining < 0 {
-		remaining = 0
-	}
 	summary["remaining_sections"] = remaining
 	summary["processing_incomplete"] = remaining > 0 || boolFromAny(summary["processing_incomplete"])
 	summary["aggregate"] = true
@@ -1860,9 +1822,6 @@ func discoverySectionDocumentCount(sections []any) int {
 }
 
 func sourceCandidateExtractionBatches(input store.SourceDiscoveryInput, sections []any, maxPromptRunes int) [][]any {
-	if maxPromptRunes <= 0 {
-		return [][]any{sections}
-	}
 	batches := [][]any{}
 	current := []any{}
 	currentRunes := 0
@@ -2003,11 +1962,7 @@ func callSourceCandidateExtractionLLM(ctx context.Context, cfg completeTurnLLMCo
 		if err != nil {
 			return "", err
 		}
-		content := chatCompletionText(upstream)
-		if strings.TrimSpace(content) == "" {
-			return "", errors.New("candidate extraction provider returned empty content")
-		}
-		return content, nil
+		return chatCompletionText(upstream), nil // an empty answer was an error already
 	}
 	target, err := ollamaNativeChatEndpoint(cfg.Endpoint)
 	if err != nil {
@@ -2232,6 +2187,12 @@ func reconcileSourceCandidates(existing, incoming []map[string]any) ([]map[strin
 		if duplicate {
 			duplicates++
 			current := out[position]
+			// Before the fields of a more exact entity replace those of the
+			// generic one: its evidence stays.
+			set := sliceMapFromAny(current["evidence_set"])
+			if len(set) == 0 {
+				set = append(set, sourceCandidateEvidence(current))
+			}
 			if sourceCandidateIsGenericEntity(current) && !sourceCandidateIsGenericEntity(candidate) {
 				priorProvenance := stringFromMap(current, "provenance")
 				for field, value := range candidate {
@@ -2240,10 +2201,6 @@ func reconcileSourceCandidates(existing, incoming []map[string]any) ([]map[strin
 				if priorProvenance != "" {
 					current["structural_provenance"] = priorProvenance
 				}
-			}
-			set := sliceMapFromAny(current["evidence_set"])
-			if len(set) == 0 {
-				set = append(set, sourceCandidateEvidence(current))
 			}
 			seen := map[string]bool{}
 			for _, item := range set {
@@ -2422,15 +2379,11 @@ func sourceDiscoveryScopeDistinctGroups(candidates []map[string]any) []map[strin
 		groups[key][scope] = true
 	}
 	out := []map[string]any{}
-	for key, scopes := range groups {
-		if len(scopes) < 2 {
+	for _, key := range slices.Sorted(maps.Keys(groups)) {
+		if len(groups[key]) < 2 {
 			continue
 		}
-		values := []string{}
-		for scope := range scopes {
-			values = append(values, scope)
-		}
-		sort.Strings(values)
+		values := slices.Sorted(maps.Keys(groups[key]))
 		out = append(out, map[string]any{"identity_key": key, "classification": "scope_distinct_not_conflict", "scopes": values})
 	}
 	return out
@@ -2448,7 +2401,8 @@ func sourceDiscoveryReconciliation(candidates []map[string]any) ([]map[string]an
 		}
 	}
 	conflicts := []map[string]any{}
-	for subject, items := range bySubject {
+	for _, subject := range slices.Sorted(maps.Keys(bySubject)) {
+		items := bySubject[subject]
 		assertions := map[string]bool{}
 		for _, item := range items {
 			if assertion := normalizeSourceCandidateValue(firstSourceCandidateValue(item, "statement", "claim_text", "value", "object", "target")); assertion != "" {
@@ -2597,95 +2551,6 @@ func validateSourceDiscoveryInput(input store.SourceDiscoveryInput) error {
 	return nil
 }
 
-func fetchDiscoverySource(ctx context.Context, source store.SourceDiscoverySource) (map[string]any, []map[string]any, error) {
-	parsed, err := validateDiscoveryURL(ctx, source.URL)
-	if err != nil {
-		return nil, nil, err
-	}
-	transport := &http.Transport{
-		Proxy:             nil,
-		DialContext:       discoveryDialContext,
-		ForceAttemptHTTP2: false,
-		DisableKeepAlives: true,
-	}
-	client := &http.Client{
-		Transport: transport,
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			if len(via) >= 5 {
-				return errors.New("redirect limit exceeded")
-			}
-			_, err := validateDiscoveryURL(req.Context(), req.URL.String())
-			return err
-		},
-	}
-	defer transport.CloseIdleConnections()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
-	if err != nil {
-		return nil, nil, err
-	}
-	req.Header.Set("User-Agent", SourceDiscoveryUserAgent)
-	req.Header.Set("Accept", "text/html, application/json, text/plain;q=0.8")
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, nil, fmt.Errorf("source returned HTTP %d", resp.StatusCode)
-	}
-	mediaType, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
-	if err != nil {
-		return nil, nil, errors.New("source content type is missing or invalid")
-	}
-	switch mediaType {
-	case "text/html", "text/plain", "application/json", "application/ld+json":
-	default:
-		return nil, nil, fmt.Errorf("source MIME %q is not allowed", mediaType)
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, sourceDiscoveryMaxBytes+1))
-	if err != nil {
-		return nil, nil, err
-	}
-	if len(body) > sourceDiscoveryMaxBytes {
-		return nil, nil, errors.New("source response exceeds size limit")
-	}
-	if discoveryRobotsDenied(resp.Header, body, mediaType) {
-		return nil, nil, errors.New("source access policy forbids automated analysis")
-	}
-	sum := sha256.Sum256(body)
-	sections := discoverySections(body, mediaType)
-	observation := map[string]any{
-		"requested_url": parsed.String(), "final_url": resp.Request.URL.String(),
-		"source_type": source.SourceType, "access_class": source.AccessClass,
-		"policy_basis": "user_confirmed_public_source", "http_status": resp.StatusCode,
-		"media_type": mediaType, "byte_length": len(body),
-		"document_sha256": hex.EncodeToString(sum[:]), "retrieved_at": time.Now().UTC(),
-		"raw_retention": "local_reference_document", "section_count": len(sections),
-		"_raw_body": string(body),
-	}
-	if title := discoveryDocumentTitleFromSections(sections); title != "" {
-		observation["document_title"] = title
-	}
-	profile := sourceDiscoveryProfileForURL(resp.Request.URL.String())
-	observation["source_profile"] = profile
-	if mediaType == "text/html" {
-		observation["internal_source_links"] = discoveryHTMLInternalLinks(resp.Request.URL, body)
-		visuals := []map[string]any{}
-		visualExceptions := []map[string]any{}
-		for _, asset := range discoveryHTMLImageAssets(resp.Request.URL, body) {
-			visual, err := fetchDiscoveryImageObservation(ctx, stringFromMap(asset, "url"), stringFromMap(asset, "alt"))
-			if err != nil {
-				visualExceptions = append(visualExceptions, map[string]any{"url": asset["url"], "code": discoveryFetchErrorCode(err), "message": err.Error()})
-				continue
-			}
-			visuals = append(visuals, visual)
-		}
-		observation["visual_observations"] = visuals
-		observation["visual_exceptions"] = visualExceptions
-	}
-	return observation, sections, nil
-}
-
 func discoveryDocumentTitleFromSections(sections []map[string]any) string {
 	for _, locatorType := range []string{"title", "h1"} {
 		for _, section := range sections {
@@ -2719,218 +2584,25 @@ func sourceDiscoveryProfileForURL(rawURL string) map[string]any {
 	return map[string]any{"contract": "source-profile.v1", "profile_id": "generic_public_document", "profile_version": "1.0.0", "parser_strategy": "html_structural_v1", "review_state": "generic_policy", "raw_retention": "none", "executable_parser": false}
 }
 
-func discoveryHTMLInternalLinks(base *url.URL, body []byte) []string {
-	if base == nil {
-		return nil
-	}
-	decoder := xml.NewDecoder(bytes.NewReader(body))
-	decoder.Strict = false
-	decoder.AutoClose = xml.HTMLAutoClose
-	decoder.Entity = xml.HTMLEntity
-	out := []string{}
-	seen := map[string]bool{}
-	for len(out) < 20 {
-		token, err := decoder.Token()
-		if err != nil {
-			break
-		}
-		start, ok := token.(xml.StartElement)
-		if !ok || !strings.EqualFold(start.Name.Local, "a") {
-			continue
-		}
-		href := ""
-		for _, attr := range start.Attr {
-			if strings.EqualFold(attr.Name.Local, "href") {
-				href = strings.TrimSpace(attr.Value)
-				break
-			}
-		}
-		ref, err := url.Parse(href)
-		if err != nil || href == "" {
-			continue
-		}
-		resolved := base.ResolveReference(ref)
-		if !strings.EqualFold(strings.TrimSuffix(resolved.Hostname(), "."), strings.TrimSuffix(base.Hostname(), ".")) {
-			continue
-		}
-		resolved.Fragment = ""
-		key := canonicalDiscoveryURL(resolved.String())
-		if key == "" || seen[key] {
-			continue
-		}
-		seen[key] = true
-		out = append(out, resolved.String())
-	}
-	return out
-}
-
-func discoveryHTMLImageAssets(base *url.URL, body []byte) []map[string]any {
-	if base == nil {
-		return nil
-	}
-	decoder := xml.NewDecoder(bytes.NewReader(body))
-	decoder.Strict = false
-	decoder.AutoClose = xml.HTMLAutoClose
-	decoder.Entity = xml.HTMLEntity
-	out := []map[string]any{}
-	seen := map[string]bool{}
-	for len(out) < 3 {
-		token, err := decoder.Token()
-		if err != nil {
-			break
-		}
-		start, ok := token.(xml.StartElement)
-		if !ok || !strings.EqualFold(start.Name.Local, "img") {
-			continue
-		}
-		src, alt := "", ""
-		for _, attr := range start.Attr {
-			switch strings.ToLower(attr.Name.Local) {
-			case "src":
-				src = strings.TrimSpace(attr.Value)
-			case "alt":
-				alt = boundedDiscoveryText(attr.Value)
-			}
-		}
-		ref, err := url.Parse(src)
-		if err != nil || src == "" {
-			continue
-		}
-		resolved := base.ResolveReference(ref)
-		if resolved.Scheme != "http" && resolved.Scheme != "https" {
-			continue
-		}
-		key := canonicalDiscoveryURL(resolved.String())
-		if key == "" || seen[key] {
-			continue
-		}
-		seen[key] = true
-		out = append(out, map[string]any{"url": resolved.String(), "alt": alt})
-	}
-	return out
-}
-
-func fetchDiscoveryImageObservation(ctx context.Context, rawURL, alt string) (map[string]any, error) {
-	parsed, err := validateDiscoveryURL(ctx, rawURL)
-	if err != nil {
-		return nil, err
-	}
-	transport := &http.Transport{Proxy: nil, DialContext: discoveryDialContext, ForceAttemptHTTP2: true, DisableKeepAlives: true}
-	defer transport.CloseIdleConnections()
-	client := &http.Client{Transport: transport, CheckRedirect: func(req *http.Request, via []*http.Request) error {
-		if len(via) >= 5 {
-			return errors.New("redirect limit exceeded")
-		}
-		_, err := validateDiscoveryURL(req.Context(), req.URL.String())
-		return err
-	}}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("User-Agent", SourceDiscoveryUserAgent)
-	req.Header.Set("Accept", "image/*")
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("source returned HTTP %d", resp.StatusCode)
-	}
-	mediaType, _, err := mime.ParseMediaType(resp.Header.Get("Content-Type"))
-	if err != nil || !strings.HasPrefix(mediaType, "image/") {
-		return nil, errors.New("source MIME is not an image")
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, sourceDiscoveryMaxBytes+1))
-	if err != nil {
-		return nil, err
-	}
-	if len(body) > sourceDiscoveryMaxBytes {
-		return nil, errors.New("source response exceeds size limit")
-	}
-	sum := sha256.Sum256(body)
-	return map[string]any{"source_url": rawURL, "final_url": resp.Request.URL.String(), "media_type": mediaType, "byte_length": len(body), "image_sha256": hex.EncodeToString(sum[:]), "alt_text": alt, "region_locator": map[string]any{"type": "whole_image"}, "raw_retention": "none", "redistribution": "not_included", "review_state": "pending", "admission_eligible": false}, nil
-}
-
-func validateDiscoveryURL(ctx context.Context, raw string) (*url.URL, error) {
-	parsed, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil || parsed.Hostname() == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
-		return nil, errors.New("only absolute HTTP(S) source URLs are allowed")
-	}
-	if parsed.User != nil {
-		return nil, errors.New("source URL credentials are forbidden")
-	}
-	port := parsed.Port()
-	if port != "" && !((parsed.Scheme == "http" && port == "80") || (parsed.Scheme == "https" && port == "443")) {
-		return nil, errors.New("source URL uses a disallowed port")
-	}
-	for key := range parsed.Query() {
-		normalized := strings.ToLower(strings.ReplaceAll(key, "_", ""))
-		if strings.Contains(normalized, "token") || strings.Contains(normalized, "apikey") || strings.Contains(normalized, "password") || strings.Contains(normalized, "secret") {
-			return nil, errors.New("source URL contains a secret-like query parameter")
-		}
-	}
-	if err := validateDiscoveryHost(ctx, parsed.Hostname()); err != nil {
-		return nil, err
-	}
-	parsed.Fragment = ""
-	return parsed, nil
-}
-
-func validateDiscoveryHost(ctx context.Context, host string) error {
-	host = strings.TrimSuffix(strings.ToLower(strings.TrimSpace(host)), ".")
-	if host == "localhost" || strings.HasSuffix(host, ".localhost") || strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") {
-		return errors.New("private or local source host is forbidden")
-	}
-	addresses, err := net.DefaultResolver.LookupIPAddr(ctx, host)
-	if err != nil || len(addresses) == 0 {
-		return errors.New("source host could not be resolved")
-	}
-	for _, address := range addresses {
-		ip := address.IP
-		if ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() {
-			return errors.New("source host resolves to a forbidden network")
-		}
-	}
-	return nil
-}
-
-func discoveryDialContext(ctx context.Context, network, address string) (net.Conn, error) {
-	host, port, err := net.SplitHostPort(address)
-	if err != nil {
-		return nil, err
-	}
-	if err := validateDiscoveryHost(ctx, host); err != nil {
-		return nil, err
-	}
-	addresses, err := net.DefaultResolver.LookupIPAddr(ctx, host)
-	if err != nil || len(addresses) == 0 {
-		return nil, errors.New("source host could not be resolved for connection")
-	}
-	dialer := &net.Dialer{}
-	return dialer.DialContext(ctx, network, net.JoinHostPort(addresses[0].IP.String(), port))
-}
-
-func discoverySections(body []byte, mediaType string) []map[string]any {
+func discoverySections(body []byte, mediaType string) ([]map[string]any, error) {
 	if mediaType == "text/html" {
 		return discoveryHTMLSections(body)
 	}
 	if mediaType == "application/json" || mediaType == "application/ld+json" {
 		var value any
-		if json.Unmarshal(body, &value) == nil {
-			encoded, _ := json.Marshal(value)
-			sections := []map[string]any{}
-			for index, excerpt := range discoveryTextChunks(string(encoded), 800) {
-				locator := "$"
-				if index > 0 {
-					locator = fmt.Sprintf("$.chunk.%d", index+1)
-				}
-				sections = append(sections, map[string]any{"locator": map[string]any{"type": "json_document", "value": locator}, "excerpt": excerpt})
-			}
-			return sections
+		if json.Unmarshal(body, &value) != nil {
+			return nil, errDiscoveryJSON
 		}
-		return nil
+		encoded, _ := json.Marshal(value)
+		sections := []map[string]any{}
+		for index, excerpt := range discoveryTextChunks(string(encoded), 800) {
+			locator := "$"
+			if index > 0 {
+				locator = fmt.Sprintf("$.chunk.%d", index+1)
+			}
+			sections = append(sections, map[string]any{"locator": map[string]any{"type": "json_document", "value": locator}, "excerpt": excerpt})
+		}
+		return sections, nil
 	}
 	sections := []map[string]any{}
 	for index, paragraph := range strings.Split(strings.ReplaceAll(string(body), "\r\n", "\n"), "\n\n") {
@@ -2942,248 +2614,7 @@ func discoverySections(body []byte, mediaType string) []map[string]any {
 			sections = append(sections, map[string]any{"locator": map[string]any{"type": "paragraph", "value": locator}, "excerpt": excerpt})
 		}
 	}
-	return sections
-}
-
-func discoveryHTMLSections(body []byte) []map[string]any {
-	decoder := xml.NewDecoder(bytes.NewReader(body))
-	decoder.Strict = false
-	decoder.AutoClose = xml.HTMLAutoClose
-	decoder.Entity = xml.HTMLEntity
-	allowed := map[string]bool{"title": true, "h1": true, "h2": true, "h3": true, "h4": true, "h5": true, "h6": true, "p": true, "li": true, "td": true, "th": true, "figcaption": true}
-	ignored := map[string]bool{
-		"script": true, "style": true, "noscript": true, "svg": true, "template": true,
-		"nav": true, "footer": true, "aside": true, "form": true, "button": true,
-		"select": true, "option": true, "dialog": true,
-	}
-	sections := []map[string]any{}
-	stack := []string{}
-	activeTag := ""
-	activeID := ""
-	var text strings.Builder
-	var anchorText strings.Builder
-	anchorHref := ""
-	anchorDepth := 0
-	activeAnchors := []map[string]any{}
-	counts := map[string]int{}
-	ignoreDepth := 0
-	seenSections := map[string]bool{}
-	headings := make([]string, 6)
-	// Some HTML documents keep their body directly in div/main or inline tags.
-	// Preserve that text through the same exclusions as structured sections, so
-	// document extraction never needs to fall back to the unfiltered HTML.
-	var looseText strings.Builder
-	flushLooseText := func() {
-		for _, excerpt := range discoveryTextChunks(looseText.String(), 800) {
-			signature := normalizeDiscoveryAnalysisText(excerpt)
-			if signature == "" || seenSections[signature] {
-				continue
-			}
-			seenSections[signature] = true
-			counts["text"]++
-			section := map[string]any{
-				"locator": map[string]any{"type": "text", "value": fmt.Sprint(counts["text"])},
-				"excerpt": excerpt, "section_kind": "prose",
-			}
-			if headingPath := discoveryHTMLHeadingPath(headings); headingPath != "" {
-				section["heading_path"] = headingPath
-			}
-			sections = append(sections, section)
-		}
-		looseText.Reset()
-	}
-	for {
-		token, err := decoder.Token()
-		if err != nil {
-			break
-		}
-		switch value := token.(type) {
-		case xml.StartElement:
-			tag := strings.ToLower(value.Name.Local)
-			ignoredContainer := ignored[tag] || discoveryHTMLBoilerplateContainer(value)
-			if ignoredContainer || allowed[tag] {
-				flushLooseText()
-			}
-			stackTag := tag
-			if ignoredContainer {
-				stackTag += "\x00ignored"
-			}
-			stack = append(stack, stackTag)
-			if ignoredContainer {
-				ignoreDepth++
-			}
-			if ignoreDepth == 0 && activeTag != "" {
-				if anchorDepth > 0 {
-					anchorDepth++
-				} else if tag == "a" {
-					anchorDepth = 1
-					anchorText.Reset()
-					anchorHref = ""
-					for _, attr := range value.Attr {
-						if strings.EqualFold(attr.Name.Local, "href") {
-							anchorHref = strings.TrimSpace(attr.Value)
-							break
-						}
-					}
-				}
-			}
-			if ignoreDepth == 0 && allowed[tag] && activeTag == "" {
-				activeTag = tag
-				activeID = ""
-				for _, attr := range value.Attr {
-					if strings.EqualFold(attr.Name.Local, "id") {
-						activeID = strings.TrimSpace(attr.Value)
-						break
-					}
-				}
-				text.Reset()
-				activeAnchors = nil
-			}
-		case xml.CharData:
-			if ignoreDepth == 0 && activeTag == "" {
-				looseText.Write(value)
-				looseText.WriteByte(' ')
-			}
-			if ignoreDepth == 0 && activeTag != "" {
-				text.Write(value)
-				text.WriteByte(' ')
-				if anchorDepth > 0 {
-					anchorText.Write(value)
-					anchorText.WriteByte(' ')
-				}
-			}
-		case xml.EndElement:
-			tag := strings.ToLower(value.Name.Local)
-			switch tag {
-			case "div", "main", "article", "section", "body", "html":
-				flushLooseText()
-			}
-			if ignoreDepth == 0 && anchorDepth > 0 {
-				anchorDepth--
-				if anchorDepth == 0 {
-					if anchor := strings.Join(strings.Fields(anchorText.String()), " "); anchor != "" {
-						activeAnchors = append(activeAnchors, map[string]any{"text": anchor, "href": anchorHref})
-					}
-					anchorText.Reset()
-					anchorHref = ""
-				}
-			}
-			if ignoreDepth == 0 && activeTag == tag {
-				counts[tag]++
-				for chunkIndex, excerpt := range discoveryTextChunks(text.String(), 800) {
-					signature := normalizeDiscoveryAnalysisText(excerpt)
-					if signature == "" || seenSections[signature] {
-						continue
-					}
-					seenSections[signature] = true
-					locator := fmt.Sprint(counts[tag])
-					if chunkIndex > 0 {
-						locator = fmt.Sprintf("%d.%d", counts[tag], chunkIndex+1)
-					}
-					if level := discoveryHTMLHeadingLevel(tag); level > 0 {
-						headings[level-1] = excerpt
-						for index := level; index < len(headings); index++ {
-							headings[index] = ""
-						}
-					}
-					locatorValue := map[string]any{"type": tag, "value": locator}
-					if activeID != "" {
-						locatorValue["id"] = activeID
-					}
-					section := map[string]any{
-						"locator": locatorValue, "excerpt": excerpt,
-						"section_kind": discoveryHTMLSectionKind(tag),
-					}
-					if headingPath := discoveryHTMLHeadingPath(headings); headingPath != "" {
-						section["heading_path"] = headingPath
-					}
-					if len(activeAnchors) > 0 {
-						section["anchors"] = mapsToAny(activeAnchors)
-					}
-					sections = append(sections, section)
-				}
-				activeTag = ""
-				activeID = ""
-				text.Reset()
-			}
-			if (ignored[tag] || discoveryHTMLBoilerplateEnd(stack, tag)) && ignoreDepth > 0 {
-				ignoreDepth--
-			}
-			if len(stack) > 0 {
-				stack = stack[:len(stack)-1]
-			}
-		}
-	}
-	flushLooseText()
-	return sections
-}
-
-func discoveryHTMLHeadingLevel(tag string) int {
-	if len(tag) == 2 && tag[0] == 'h' && tag[1] >= '1' && tag[1] <= '6' {
-		return int(tag[1] - '0')
-	}
-	return 0
-}
-
-func discoveryHTMLHeadingPath(headings []string) string {
-	path := make([]string, 0, len(headings))
-	for _, heading := range headings {
-		if value := strings.TrimSpace(heading); value != "" {
-			path = append(path, value)
-		}
-	}
-	return strings.Join(path, " > ")
-}
-
-func discoveryHTMLSectionKind(tag string) string {
-	if discoveryHTMLHeadingLevel(tag) > 0 || tag == "title" {
-		return "heading"
-	}
-	switch tag {
-	case "li":
-		return "list_item"
-	case "td", "th":
-		return "table_cell"
-	case "figcaption":
-		return "caption"
-	default:
-		return "prose"
-	}
-}
-
-func discoveryHTMLBoilerplateContainer(element xml.StartElement) bool {
-	// Theme classes on document roots often contain UI words such as
-	// "search" or "menu" even though the element contains the article body.
-	// Only descendants may be classified as boilerplate from CSS metadata.
-	switch strings.ToLower(element.Name.Local) {
-	case "html", "body", "main", "article", "section":
-		return false
-	}
-	for _, attr := range element.Attr {
-		name := strings.ToLower(attr.Name.Local)
-		if name != "class" && name != "id" && name != "role" {
-			continue
-		}
-		for _, token := range strings.FieldsFunc(strings.ToLower(attr.Value), func(r rune) bool {
-			return !(unicode.IsLetter(r) || unicode.IsNumber(r))
-		}) {
-			switch token {
-			case "navigation", "navbar", "menu", "menubar", "sidebar", "footer", "toolbar", "breadcrumb", "breadcrumbs", "pagination", "search", "login", "signup", "share", "comments", "comment", "advertisement", "ads":
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// The XML token stream does not repeat start-element attributes on close. The
-// stack marker records whether the matching start element opened an ignored
-// container so nested boilerplate is closed at the correct depth.
-func discoveryHTMLBoilerplateEnd(stack []string, tag string) bool {
-	if len(stack) == 0 {
-		return false
-	}
-	return strings.TrimSuffix(stack[len(stack)-1], "\x00ignored") == tag && strings.HasSuffix(stack[len(stack)-1], "\x00ignored")
+	return sections, nil
 }
 
 func boundedDiscoveryText(value string) string {
@@ -3330,18 +2761,4 @@ func normalizedDiscoveryDomains(values []string) []string {
 	}
 	sort.Strings(result)
 	return result
-}
-
-func discoveryFetchErrorCode(err error) string {
-	message := strings.ToLower(err.Error())
-	if strings.Contains(message, "forbidden") || strings.Contains(message, "disallowed") || strings.Contains(message, "credentials") || strings.Contains(message, "secret") {
-		return "blocked_by_access_policy"
-	}
-	if strings.Contains(message, "mime") || strings.Contains(message, "content type") {
-		return "unsupported_content_type"
-	}
-	if strings.Contains(message, "size limit") {
-		return "response_too_large"
-	}
-	return "fetch_failed"
 }

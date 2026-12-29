@@ -252,8 +252,11 @@ func referenceDocumentTitle(item store.ReferenceDocument) string {
 		if len(titleBody) > referenceDocumentTitleScanBytes {
 			titleBody = titleBody[:referenceDocumentTitleScanBytes]
 		}
-		if title := discoveryDocumentTitleFromSections(discoveryHTMLSections(titleBody)); title != "" {
-			return compactReferenceDocumentTitle(title)
+		// A page that cannot be read is named by its address.
+		if sections, err := discoveryHTMLSections(titleBody); err == nil {
+			if title := discoveryDocumentTitleFromSections(sections); title != "" {
+				return compactReferenceDocumentTitle(title)
+			}
 		}
 	}
 	if parsed, err := url.Parse(strings.TrimSpace(item.SourceURI)); err == nil && parsed.Host != "" {
@@ -1012,10 +1015,13 @@ func (s *Server) runReferenceExtractionJob(ctx context.Context, ref store.Refere
 	if strings.TrimSpace(doc.RawText) == "" {
 		return nil, errors.New("reference_document_raw_text_missing")
 	}
+	extractionText, err := referenceDocumentExtractionText(doc.RawText)
+	if err != nil {
+		return nil, err
+	}
 	if err := ref.UpdateReferenceDocumentStatus(ctx, doc.DocumentID, "extracting"); err != nil {
 		return nil, err
 	}
-	extractionText := referenceDocumentExtractionText(doc.RawText)
 	chunks := splitReferenceDocument(extractionText, sourceCandidateExtractionPromptRuneBudget(extractionCfg.Critic))
 	counts := map[string]int{"timeline": 0, "entities": 0, "claims": 0}
 	warnings := []string{}
@@ -1071,13 +1077,16 @@ func (s *Server) runReferenceExtractionJob(ctx context.Context, ref store.Refere
 	return map[string]any{"status": status, "document_id": doc.DocumentID, "counts": counts, "warnings": warnings, "auto_review": autoReviewResult, "vector_index": vectorIndexResult, "pending_review": remainingPending}, nil
 }
 
-func referenceDocumentExtractionText(raw string) string {
+func referenceDocumentExtractionText(raw string) (string, error) {
 	trimmed := strings.TrimSpace(raw)
 	lowerPrefix := strings.ToLower(truncateRunes(trimmed, 1000))
 	if !strings.Contains(lowerPrefix, "<html") && !strings.Contains(lowerPrefix, "<!doctype") {
-		return raw
+		return raw, nil
 	}
-	sections := discoveryHTMLSections([]byte(raw))
+	sections, err := discoveryHTMLSections([]byte(raw))
+	if err != nil {
+		return "", err
+	}
 	// An HTML page containing only excluded website material has no extraction
 	// text. Returning raw here would reintroduce the ads/comments just removed.
 	var normalized strings.Builder
@@ -1097,7 +1106,7 @@ func referenceDocumentExtractionText(raw string) string {
 		normalized.WriteString(stringFromMap(section, "excerpt"))
 		normalized.WriteByte('\n')
 	}
-	return normalized.String()
+	return normalized.String(), nil
 }
 
 type referenceReviewCandidate struct {

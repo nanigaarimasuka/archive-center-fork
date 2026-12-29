@@ -209,7 +209,10 @@ func referencePageNoiseFixture() (string, []any) {
 	<p id="setting-note">각주: 렌의 능력은 밤에만 작동한다.</p>
 	</main></body></html>`
 	sum := sha256.Sum256([]byte(raw))
-	sections := discoveryHTMLSections([]byte(raw))
+	sections, err := discoveryHTMLSections([]byte(raw))
+	if err != nil {
+		panic(err)
+	}
 	for _, section := range sections {
 		section["source_url"] = "https://reference.example/wiki/fixture"
 		section["source_type"] = "community_wiki"
@@ -254,7 +257,7 @@ func TestSourceDiscoveryExtractedNamesAndNotesWithoutPageNoise(t *testing.T) {
 		t.Fatalf("missing source phrase %q", phrase)
 		return ""
 	}
-	lRef, renRef, noteRef, adRef := refFor("L 은"), refFor("렌 은"), refFor("각주:"), refFor("무료 가입")
+	lRef, renRef, noteRef, adRef := refFor("L은"), refFor("렌은"), refFor("각주:"), refFor("무료 가입")
 	content := map[string]any{"records": map[string]any{
 		"entities": []any{
 			map[string]any{"canonical_name": "L", "entity_type": "character", "source_ref": lRef, "canon_scope_status": "in_world"},
@@ -283,7 +286,7 @@ func TestSourceDiscoveryExtractedNamesAndNotesWithoutPageNoise(t *testing.T) {
 				t.Errorf("excluded HTML returned to model: %s", excluded)
 			}
 		}
-		for _, present := range []string{"L 은", "렌 은", "밤에만", "무료 가입"} {
+		for _, present := range []string{"L은", "렌은", "밤에만", "무료 가입"} {
 			if !strings.Contains(joined, present) {
 				t.Errorf("context lost before interpretation: %s", present)
 			}
@@ -680,7 +683,10 @@ func TestOllamaNativeChatEndpointNormalizesSavedCriticEndpoints(t *testing.T) {
 
 func TestSourceDiscoveryHTMLSectionsPreserveStructureAndBoundText(t *testing.T) {
 	body := []byte(`<html><head><title>Fixture Guide</title><style>hidden</style></head><body><h1 id="people">People</h1><p>Mina is the archivist.</p><h2 id="guardians">Guardians</h2><ul><li>Alpha Floor Guardian</li></ul><script>secret()</script><p>Rowan guards the gate.</p></body></html>`)
-	sections := discoverySections(body, "text/html")
+	sections, err := discoverySections(body, "text/html")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if title := discoveryDocumentTitleFromSections(sections); title != "Fixture Guide" {
 		t.Fatalf("document title=%q", title)
 	}
@@ -707,7 +713,7 @@ func TestSourceDiscoveryHTMLSectionsPreserveStructureAndBoundText(t *testing.T) 
 func TestSourceDiscoveryHTMLInternalLinksStayOnSameSourceHost(t *testing.T) {
 	base, _ := url.Parse("https://reference.example/work/neutral")
 	body := []byte(`<a href="/entities/mina">Mina</a><a href="https://external.example/store">External</a><a href="https://second-reference.example/entities/arona#bio">Arona</a><a href="/entities/mina#duplicate">duplicate</a>`)
-	links := discoveryHTMLInternalLinks(base, body)
+	links := discoveryHTMLInternalLinks(base, pageOf(t, string(body)))
 	if !reflect.DeepEqual(links, []string{"https://reference.example/entities/mina"}) {
 		t.Fatalf("links=%#v", links)
 	}
@@ -732,7 +738,7 @@ func TestSourceDiscoveryHonorsExplicitRobotsDenial(t *testing.T) {
 
 func TestSourceDiscoveryImageInventoryIsBoundedAndKeepsNoRawBytes(t *testing.T) {
 	base, _ := url.Parse("https://reference.example/work/neutral")
-	assets := discoveryHTMLImageAssets(base, []byte(`<img src="/images/a.png" alt="Mina portrait"><img src="https://cdn.example/b.jpg"><img src="/images/a.png"><img src="/images/c.webp"><img src="/images/d.png">`))
+	assets := discoveryHTMLImageAssets(base, pageOf(t, `<img src="/images/a.png" alt="Mina portrait"><img src="https://cdn.example/b.jpg"><img src="/images/a.png"><img src="/images/c.webp"><img src="/images/d.png">`))
 	if len(assets) != 3 || assets[0]["url"] != "https://reference.example/images/a.png" || assets[0]["alt"] != "Mina portrait" {
 		t.Fatalf("assets=%#v", assets)
 	}
@@ -1522,7 +1528,7 @@ func TestSourceDiscoverySectionParsingAndExtractionBatchingDoNotDropItems(t *tes
 	for index := 0; index < 220; index++ {
 		fmt.Fprintf(&html, "<p>Section %d has evidence text.</p>", index)
 	}
-	sections := discoveryHTMLSections([]byte(html.String()))
+	sections := pageSections(t, []byte(html.String()))
 	if len(sections) != 220 {
 		t.Fatalf("parsed sections=%d", len(sections))
 	}
@@ -1539,7 +1545,10 @@ func TestSourceDiscoverySectionParsingAndExtractionBatchingDoNotDropItems(t *tes
 		t.Fatalf("batches=%d processed=%d sections=%d", len(batches), processed, len(items))
 	}
 	longText := strings.Repeat("가", 1800)
-	textSections := discoverySections([]byte(longText), "text/plain")
+	textSections, err := discoverySections([]byte(longText), "text/plain")
+	if err != nil {
+		t.Fatal(err)
+	}
 	var reconstructed strings.Builder
 	for _, section := range textSections {
 		reconstructed.WriteString(stringFromMap(section, "excerpt"))
@@ -1556,7 +1565,7 @@ func TestSourceDiscoveryHTMLAnalysisRemovesBoilerplateAndRepeatedSections(t *tes
 		<main><h1>Archive City</h1><p>The archive belongs to Mina.</p><p>The archive belongs to Mina.</p></main>
 		<footer><p>Footer should not be analyzed.</p></footer>
 	</body></html>`)
-	sections := discoveryHTMLSections(body)
+	sections := pageSections(t, body)
 	if len(sections) != 2 {
 		t.Fatalf("sections=%#v", sections)
 	}

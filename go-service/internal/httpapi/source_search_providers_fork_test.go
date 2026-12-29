@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/risulongmemory/archive-center-go/internal/dto"
@@ -23,13 +24,21 @@ type askedOf struct {
 }
 
 // answerWith replaces the providers by a list of answers, "status body" each.
-// "lost" breaks the connection.
-func answerWith(t *testing.T, answers ...string) *[]askedOf {
+// "lost" breaks the connection. Every answer must be fetched, and no more.
+func answerWith(t testing.TB, answers ...string) *[]askedOf {
 	t.Helper()
 	asked := &[]askedOf{}
 	old := proxyHTTPClient
-	t.Cleanup(func() { proxyHTTPClient = old })
+	var lock sync.Mutex
+	t.Cleanup(func() {
+		proxyHTTPClient = old
+		if len(*asked) < len(answers) {
+			t.Errorf("only %d of %d answers were fetched", len(*asked), len(answers))
+		}
+	})
 	proxyHTTPClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		lock.Lock()
+		defer lock.Unlock()
 		raw, _ := io.ReadAll(r.Body)
 		one := askedOf{url: r.URL.String(), head: r.Header, body: map[string]any{}}
 		if err := json.Unmarshal(raw, &one.body); err != nil {
@@ -45,11 +54,64 @@ func answerWith(t *testing.T, answers ...string) *[]askedOf {
 			return nil, errors.New("connection lost")
 		}
 		var status int
-		fmt.Sscanf(answer, "%d", &status)
+		if _, err := fmt.Sscanf(answer, "%d", &status); err != nil {
+			t.Errorf("answer without a status: %s", answer)
+		}
 		_, text, _ := strings.Cut(answer, " ")
 		return &http.Response{StatusCode: status, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(text))}, nil
 	})}
 	return asked
+}
+
+// complainingTB keeps what a test complains of, and cleans up when told to.
+type complainingTB struct {
+	testing.TB
+	said    []string
+	cleanup func()
+}
+
+func (c *complainingTB) Helper()           {}
+func (c *complainingTB) Cleanup(do func()) { c.cleanup = do }
+func (c *complainingTB) Errorf(format string, args ...any) {
+	c.said = append(c.said, fmt.Sprintf(format, args...))
+}
+
+func TestAnswerWith(t *testing.T) {
+	before := proxyHTTPClient
+	run := func(bodies []string, answers ...string) (string, []string, []askedOf) {
+		c := &complainingTB{TB: t}
+		asked := answerWith(c, answers...)
+		got := ""
+		for _, body := range bodies {
+			resp, err := proxyHTTPClient.Post("https://x.test/a", "text", strings.NewReader(body))
+			if err != nil {
+				got += "[" + errors.Unwrap(err).Error() + "]"
+				continue
+			}
+			text, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			got += fmt.Sprintf("[%d %s]", resp.StatusCode, text)
+		}
+		c.cleanup()
+		return got, c.said, *asked
+	}
+	got, said, asked := run([]string{`{"n":1}`, "{}", "{}"}, `200 {"a": "b c"}`, "lost", "503")
+	if got != `[200 {"a": "b c"}][connection lost][503 ]` || len(said) != 0 || len(asked) != 3 || asked[0].url != "https://x.test/a" || asked[0].head.Get("Content-Type") != "text" || asked[0].body["n"] != 1.0 {
+		t.Errorf("%s %q %+v", got, said, asked)
+	}
+	for want, tc := range map[string]struct{ bodies, answers []string }{
+		"request is no JSON":               {[]string{"x"}, []string{"200 {}"}},
+		"request 2 was not expected":       {[]string{"{}", "{}"}, []string{"200 {}"}},
+		"only 1 of 2 answers were fetched": {[]string{"{}"}, []string{"200 {}", "200 {}"}},
+		"answer without a status: {}":      {[]string{"{}"}, []string{"{}"}},
+	} {
+		if _, said, _ := run(tc.bodies, tc.answers...); len(said) != 1 || !strings.Contains(said[0], want) {
+			t.Errorf("want %q, said %q", want, said)
+		}
+	}
+	if proxyHTTPClient != before {
+		t.Error("the client is not put back")
+	}
 }
 
 func foundURLs(results []sourceSearchProviderResult) string {
@@ -233,6 +295,9 @@ func TestCandidateExtractionRequests(t *testing.T) {
 		"ollama refused": {"ollama", "https://o.test", `500 {"error":"SECRETKEY"}`, "", "returned HTTP 500"},
 		"ollama address": {"ollama", "://", "", "", "endpoint is invalid"},
 		"openai":         {"openai", "", `200 {"choices":[{"message":{"content":"[1]"}}]}`, "[1]", ""},
+		"openai empty":   {"openai", "", `200 {"choices":[{"message":{"content":" "}}]}`, "", "returned no text content"},
+		"claude blank":   {"claude", "https://c.test", `200 {"content":[{"type":"text","text":" \n"}]}`, "", "claude returned no text content"},
+		"ollama default": {"ollama", " ", `200 {"message":{"content":"{}"}}`, "{}", ""},
 		"openai refused": {"openai", "", `401 {"error":{"message":"SECRETKEY"}}`, "", "[redacted]"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -241,9 +306,16 @@ func TestCandidateExtractionRequests(t *testing.T) {
 				answers = nil
 			}
 			asked := answerWith(t, answers...)
+			request := request
+			if tc.provider == "claude" {
+				request.Provider, request.Endpoint = &tc.provider, &tc.endpoint
+			}
 			got, err := callSourceCandidateExtractionLLM(context.Background(), completeTurnLLMConfig{Provider: tc.provider, Endpoint: tc.endpoint, APIKey: "SECRETKEY", Model: "m"}, request)
 			if got != tc.text || (err == nil) != (tc.wrong == "") || !strings.Contains(errorString(err), tc.wrong) || strings.Contains(errorString(err), "SECRETKEY") {
 				t.Fatalf("%q %v, want %q %q", got, err, tc.text, tc.wrong)
+			}
+			if name == "ollama default" && (*asked)[0].url != "https://ollama.com/api/chat" {
+				t.Errorf("asked %s", (*asked)[0].url)
 			}
 			if name == "ollama" {
 				if one := (*asked)[0]; one.url != "https://o.test/api/chat" || mapFromAny(one.body["options"])["num_predict"] != 77.0 || mapFromAny(one.body["format"])["type"] != "object" {

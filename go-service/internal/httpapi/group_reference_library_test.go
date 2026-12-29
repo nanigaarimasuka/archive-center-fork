@@ -851,7 +851,10 @@ func TestReferenceClaimStableIDIgnoresChunkAndCandidateOrder(t *testing.T) {
 
 func TestReferenceDocumentExtractionTextPreservesStructuredContent(t *testing.T) {
 	raw := `<!doctype html><html><body><nav>Site navigation</nav><main><h1>Characters</h1><ul><li>Mina - captain</li><li>Rin - scout</li></ul><h2>Locations</h2><table><tr><th>Name</th><th>Type</th></tr><tr><td>Citadel</td><td>Fortress</td></tr></table></main><script>ignoreMe()</script></body></html>`
-	got := referenceDocumentExtractionText(raw)
+	got, err := referenceDocumentExtractionText(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, expected := range []string{"Characters", "Mina", "Rin", "Locations", "Citadel", "Fortress"} {
 		if !strings.Contains(got, expected) {
 			t.Fatalf("structured extraction text omitted %q: %s", expected, got)
@@ -866,7 +869,10 @@ func TestReferenceDocumentExtractionTextPreservesStructuredContent(t *testing.T)
 
 func TestReferenceHTMLUnwrappedBodyPreservesMeaningWithoutNoise(t *testing.T) {
 	raw := `<html><body>Opening source sentence.<div class="advertisement">Subscribe here.</div><main><h2>Rules</h2>Magic needs a <em>spoken name</em>.<div>Footnote: only at night.</div><p>A normal paragraph.</p><div class="comments">Reader comment.</div></main><!-- HTML comment --></body></html>`
-	got := referenceDocumentExtractionText(raw)
+	got, err := referenceDocumentExtractionText(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, present := range []string{"Opening source sentence.", "Magic needs a", "spoken name", "Footnote: only at night.", "A normal paragraph."} {
 		if !strings.Contains(got, present) {
 			t.Fatalf("meaningful unwrapped source lost %q: %s", present, got)
@@ -878,14 +884,14 @@ func TestReferenceHTMLUnwrappedBodyPreservesMeaningWithoutNoise(t *testing.T) {
 		}
 	}
 	plain := "The [keeper] is L. A plain-text note: only at night."
-	if referenceDocumentExtractionText(plain) != plain {
+	if got, err := referenceDocumentExtractionText(plain); err != nil || got != plain {
 		t.Fatal("plain text changed")
 	}
 }
 
 func TestReferenceNoiseOnlyDocumentCompletesWithoutCalls(t *testing.T) {
 	raw := `<html><body><!-- editor scratch text --><div class="advertisement"><p>Subscribe for a discount.</p></div><div class="comments"><p>Unrelated reader comment.</p></div><nav><p>Site menu.</p></nav></body></html>`
-	if got := referenceDocumentExtractionText(raw); got != "" {
+	if got, err := referenceDocumentExtractionText(raw); err != nil || got != "" {
 		t.Fatalf("removed website material returned as extraction input: %q", got)
 	}
 	calls := 0

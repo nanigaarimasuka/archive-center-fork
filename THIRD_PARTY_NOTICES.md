@@ -58,11 +58,11 @@ does not mean that every module is linked into every release executable.
 The standard Windows package executables
 (`archive-center-go`, `archive-center-updater`, and `mariadb-schema`) use the
 following external modules: `filippo.io/edwards25519`,
-`github.com/go-ole/go-ole`, `github.com/go-sql-driver/mysql`,
+`github.com/go-sql-driver/mysql`, `github.com/maypok86/otter/v2`,
 `github.com/phpdave11/gofpdi`, `github.com/pkg/errors`,
-`github.com/shirou/gopsutil/v4`, `github.com/signintech/gopdf`,
-`github.com/yusufpapurcu/wmi`, and `golang.org/x/sys`. Their upstream license
-files are supplied by their upstream projects. The PDF-related license texts
+`github.com/signintech/gopdf`, `golang.org/x/net`, `golang.org/x/sys`,
+`golang.org/x/text`, and `modernc.org/sqlite`, with the modules that these
+need. Their upstream license files are supplied by their upstream projects. The PDF-related license texts
 are also retained under `licenses/` in the Windows package.
 Other entries below are used by tests, transitive source dependencies, or
 optional migration tools and may not be present in a standard release binary.
@@ -72,24 +72,22 @@ optional migration tools and may not be present in a standard release binary.
 | `github.com/DATA-DOG/go-sqlmock` | v1.5.2 | BSD 3-Clause |
 | `github.com/go-sql-driver/mysql` | v1.10.0 | MPL-2.0 |
 | `github.com/ledongthuc/pdf` | 5959a4027728 | BSD 3-Clause (tests only) |
+| `github.com/maypok86/otter/v2` | v2.3.0 | Apache-2.0 |
 | `github.com/phpdave11/gofpdi` | 1f10f9844311 | MIT |
 | `github.com/pkg/errors` | v0.8.1 | BSD 2-Clause |
-| `github.com/shirou/gopsutil/v4` | v4.26.6 | BSD 3-Clause |
 | `github.com/signintech/gopdf` | v0.38.0 | MIT |
 | `modernc.org/sqlite` | v1.54.0 | BSD-style 3-Clause |
 | `filippo.io/edwards25519` | v1.2.0 | BSD 3-Clause |
 | `github.com/dustin/go-humanize` | v1.0.1 | MIT |
-| `github.com/ebitengine/purego` | v0.10.2 | Apache-2.0 |
-| `github.com/go-ole/go-ole` | v1.3.0 | MIT |
 | `github.com/google/pprof` | b9395ee17fa0 | Apache-2.0 |
 | `github.com/google/uuid` | v1.6.0 | BSD 3-Clause |
 | `github.com/mattn/go-isatty` | v0.0.24 | MIT |
 | `github.com/ncruces/go-strftime` | v1.0.0 | MIT |
 | `github.com/pmezard/go-difflib` | 5d4384ee4fb2 | BSD 3-Clause |
-| `github.com/power-devops/perfstat` | 82ca36839d55 | MIT |
 | `github.com/remyoudompheng/bigfft` | 24d4a6f8daec | BSD 3-Clause |
-| `github.com/yusufpapurcu/wmi` | v1.2.4 | MIT |
+| `golang.org/x/net` | v0.57.0 | BSD 3-Clause |
 | `golang.org/x/sys` | v0.47.0 | BSD 3-Clause |
+| `golang.org/x/text` | v0.40.0 | BSD 3-Clause |
 | `golang.org/x/tools` | v0.48.0 | BSD 3-Clause |
 | `modernc.org/gc/v3` | v3.1.5 | BSD-style 3-Clause |
 | `modernc.org/libc` | v1.74.4 | BSD-style 3-Clause |
