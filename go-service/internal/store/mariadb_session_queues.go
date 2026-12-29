@@ -134,31 +134,20 @@ func (m *mariadbStore) MemoryReprocessingStatesForTurns(ctx context.Context, cha
 	return states, rows.Err()
 }
 
-func (d *dualWriteStore) sessionQueueStore() (SessionQueueStore, bool) {
-	if primary, ok := d.primary.(SessionQueueStore); ok {
-		return primary, true
-	}
-	shadow, ok := d.shadow.(SessionQueueStore)
-	return shadow, ok
-}
-
 func (d *dualWriteStore) CountSessionQueues(ctx context.Context, chatSessionID string) (SessionQueueCounts, error) {
-	if queues, ok := d.sessionQueueStore(); ok {
-		return queues.CountSessionQueues(ctx, chatSessionID)
-	}
-	return SessionQueueCounts{}, ErrNotEnabled
+	return dualReadEither(d, func(s SessionQueueStore) (SessionQueueCounts, error) { return s.CountSessionQueues(ctx, chatSessionID) })
 }
 
 func (d *dualWriteStore) WithdrawSessionQueues(ctx context.Context, chatSessionID, reason string) (int, int, error) {
-	if queues, ok := d.sessionQueueStore(); ok {
-		return queues.WithdrawSessionQueues(ctx, chatSessionID, reason)
-	}
-	return 0, 0, ErrNotEnabled
+	counts, err := dualReadEither(d, func(s SessionQueueStore) (counts [2]int, err error) {
+		counts[0], counts[1], err = s.WithdrawSessionQueues(ctx, chatSessionID, reason)
+		return counts, err
+	})
+	return counts[0], counts[1], err
 }
 
 func (d *dualWriteStore) MemoryReprocessingStatesForTurns(ctx context.Context, chatSessionID string, turns []int) (map[int]string, error) {
-	if queues, ok := d.sessionQueueStore(); ok {
-		return queues.MemoryReprocessingStatesForTurns(ctx, chatSessionID, turns)
-	}
-	return nil, ErrNotEnabled
+	return dualReadEither(d, func(s SessionQueueStore) (map[int]string, error) {
+		return s.MemoryReprocessingStatesForTurns(ctx, chatSessionID, turns)
+	})
 }

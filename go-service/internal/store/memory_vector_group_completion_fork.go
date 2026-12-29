@@ -26,13 +26,9 @@ type MemoryVectorGroupCompletionStore interface {
 var _ MemoryVectorGroupCompletionStore = (*mariadbStore)(nil)
 
 func (d *dualWriteStore) CompleteMemoryVectorOperations(ctx context.Context, leaseOwner string, now time.Time, done []MemoryVectorCompletion) ([]error, error) {
-	if primary, ok := d.primary.(MemoryVectorGroupCompletionStore); ok {
-		return primary.CompleteMemoryVectorOperations(ctx, leaseOwner, now, done)
-	}
-	if shadow, ok := d.shadow.(MemoryVectorGroupCompletionStore); ok {
-		return shadow.CompleteMemoryVectorOperations(ctx, leaseOwner, now, done)
-	}
-	return nil, ErrNotEnabled
+	return dualReadEither(d, func(s MemoryVectorGroupCompletionStore) ([]error, error) {
+		return s.CompleteMemoryVectorOperations(ctx, leaseOwner, now, done)
+	})
 }
 
 func (m *mariadbStore) CompleteMemoryVectorOperations(ctx context.Context, leaseOwner string, now time.Time, done []MemoryVectorCompletion) ([]error, error) {

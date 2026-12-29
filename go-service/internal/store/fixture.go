@@ -4,7 +4,9 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -89,19 +91,18 @@ func loadNDJSONTable(path string, load func(map[string]any)) error {
 
 	scanner := bufio.NewScanner(f)
 	scanner.Buffer(make([]byte, 0, 1024*1024), 16*1024*1024)
-	for scanner.Scan() {
+	for number := 1; scanner.Scan(); number++ {
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" {
 			continue
 		}
-		var row map[string]any
-		if err := json.Unmarshal([]byte(line), &row); err != nil {
-			return fmt.Errorf("fixture store parse %s: %w", filepath.Base(path), err)
+		row, err := parseExportRow(line)
+		if err != nil {
+			return fmt.Errorf("fixture store parse %s line %d: %w", filepath.Base(path), number, err)
 		}
 		if _, isMeta := row["_export_meta"]; isMeta {
 			continue
 		}
-		delete(row, "_row_checksum")
 		load(row)
 	}
 	if err := scanner.Err(); err != nil {
@@ -395,10 +396,7 @@ func (f *fixtureStore) SaveCanonicalStateLayer(ctx context.Context, item *Canoni
 }
 
 func (f *fixtureStore) ListInheritedWorldRules(ctx context.Context, sid string, activeScope, scopeName string) ([]WorldRule, error) {
-	items, err := f.ListWorldRules(ctx, sid)
-	if err != nil {
-		return nil, err
-	}
+	items, _ := f.ListWorldRules(ctx, sid) // Reading from memory cannot fail.
 	activeScope = strings.TrimSpace(activeScope)
 	if activeScope == "" {
 		if saved, err := f.GetActiveScope(ctx, sid); err == nil && saved != nil {
@@ -764,18 +762,30 @@ func (f *fixtureStore) loadEpisodeSummary(row map[string]any) {
 	f.episodeSummaries = append(f.episodeSummaries, EpisodeSummary{ID: int64Field(row, "id"), ChatSessionID: stringField(row, "chat_session_id"), FromTurn: intField(row, "from_turn"), ToTurn: intField(row, "to_turn"), SummaryText: stringField(row, "summary_text"), KeyEntities: stringField(row, "key_entities"), KeyEvents: stringField(row, "key_events"), OpenLoopsJSON: stringField(row, "open_loops_json"), RelationshipChangesJSON: stringField(row, "relationship_changes_json"), EmbeddingVector: stringField(row, "embedding_vector"), EmbeddingModel: stringField(row, "embedding_model"), CreatedAt: timeField(row, "created_at")})
 }
 
-func stringField(row map[string]any, key string) string {
-	v, ok := row[key]
-	if !ok || v == nil {
-		return ""
+func parseExportRow(line string) (map[string]any, error) {
+	decoder := json.NewDecoder(strings.NewReader(line))
+	decoder.UseNumber() // A float64 would change the last digits of a large ID.
+	var row map[string]any
+	if err := decoder.Decode(&row); err != nil {
+		return nil, err
 	}
-	switch t := v.(type) {
+	if row == nil || decoder.More() {
+		return nil, errors.New("a line must be one JSON object")
+	}
+	return row, nil
+}
+
+func stringField(row map[string]any, key string) string {
+	switch value := row[key].(type) {
+	case nil:
+		return ""
 	case string:
-		return t
-	case []byte:
-		return string(t)
+		return value
+	case json.Number:
+		return value.String()
 	default:
-		return fmt.Sprint(t)
+		text, _ := json.Marshal(value) // It was JSON a moment ago.
+		return string(text)
 	}
 }
 
@@ -783,71 +793,45 @@ func intField(row map[string]any, key string) int {
 	return int(int64Field(row, key))
 }
 
+// int64Field is 0 for what is not a number or fits no int64. Fractions are cut.
 func int64Field(row map[string]any, key string) int64 {
-	v, ok := row[key]
-	if !ok || v == nil {
-		return 0
+	if number, err := strconv.ParseInt(numberText(row, key), 10, 64); err == nil {
+		return number
 	}
-	switch t := v.(type) {
-	case float64:
-		return int64(t)
-	case int64:
-		return t
-	case int:
-		return int64(t)
-	case json.Number:
-		n, _ := t.Int64()
-		return n
-	case string:
-		n, _ := strconv.ParseInt(t, 10, 64)
-		return n
-	default:
-		return 0
+	if number := floatField(row, key); math.Abs(number) < 1<<63 {
+		return int64(number)
 	}
+	return 0
 }
 
 func floatField(row map[string]any, key string) float64 {
-	v, ok := row[key]
-	if !ok || v == nil {
+	number, err := strconv.ParseFloat(numberText(row, key), 64)
+	if err != nil || math.IsNaN(number) || math.IsInf(number, 0) {
 		return 0
 	}
-	switch t := v.(type) {
-	case float64:
-		return t
-	case int:
-		return float64(t)
-	case int64:
-		return float64(t)
+	return number
+}
+
+func numberText(row map[string]any, key string) string {
+	switch value := row[key].(type) {
 	case json.Number:
-		n, _ := t.Float64()
-		return n
+		return value.String()
 	case string:
-		n, _ := strconv.ParseFloat(t, 64)
-		return n
-	default:
-		return 0
+		return value
 	}
+	return ""
 }
 
 func boolField(row map[string]any, key string) bool {
-	v, ok := row[key]
-	if !ok || v == nil {
-		return false
-	}
-	switch t := v.(type) {
+	switch value := row[key].(type) {
 	case bool:
-		return t
-	case float64:
-		return t != 0
-	case int:
-		return t != 0
-	case int64:
-		return t != 0
+		return value
+	case json.Number:
+		return floatField(row, key) != 0
 	case string:
-		return t == "1" || strings.EqualFold(t, "true")
-	default:
-		return false
+		return value == "1" || strings.EqualFold(value, "true")
 	}
+	return false
 }
 
 func timeField(row map[string]any, key string) time.Time {
@@ -855,24 +839,13 @@ func timeField(row map[string]any, key string) time.Time {
 	if raw == "" {
 		return time.Time{}
 	}
-	layouts := []string{
-		time.RFC3339Nano,
-		time.RFC3339,
+	// Parsing accepts a fraction of a second after either of them.
+	if t, err := time.Parse(time.RFC3339, raw); err == nil {
+		return t
 	}
-	for _, layout := range layouts {
-		if t, err := time.Parse(layout, raw); err == nil {
-			return t
-		}
-	}
-	naiveLayouts := []string{
-		"2006-01-02 15:04:05.999999",
-		"2006-01-02 15:04:05",
-	}
-	kst := time.FixedZone("KST", 9*60*60)
-	for _, layout := range naiveLayouts {
-		if t, err := time.ParseInLocation(layout, raw, kst); err == nil {
-			return t
-		}
+	// Python wrote these in Korean time.
+	if t, err := time.ParseInLocation(time.DateTime, raw, time.FixedZone("KST", 9*60*60)); err == nil {
+		return t
 	}
 	return time.Time{}
 }
