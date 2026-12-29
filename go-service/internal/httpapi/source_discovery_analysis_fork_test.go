@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -313,6 +315,33 @@ func TestDiscoveryRounds(t *testing.T) {
 	}
 	if state != "ready_for_admission" || result["termination_reason"] != "coverage_saturation" || mapFromAny(result["admission_preview"])["eligible_count"] != 0 {
 		t.Errorf("state %s %v", state, result["termination_reason"])
+	}
+
+	// The rounds are counted, and end with one that brings nothing new.
+	rounds := []string{}
+	for _, one := range sliceMapFromAny(result["coverage_delta"]) {
+		rounds = append(rounds, fmt.Sprint(one["round"], ": ", one["new_candidates"], "+", one["duplicate_candidates"]))
+	}
+	if !slices.Equal(rounds, []string{"1: 1+0", "2: 0+0"}) {
+		t.Errorf("rounds %q ", rounds)
+	}
+
+	// Facts without a further question: one more look, then the end. The same
+	// fact twice is one.
+	mina := map[string]any{"kind": "character", "name": "Mina", "evidence_excerpt": "Mina reads."}
+	answered := deps
+	for what, trace := range map[string]map[string]any{
+		"whole": {"processed_sections": 1, "discovered_sections": 1}, "incomplete": {"processing_incomplete": true}, "truncated": {"input_truncated": true}, "sections left": {"processed_sections": 1, "discovered_sections": 2},
+	} {
+		answered.extract = func(context.Context, completeTurnLLMConfig, store.SourceDiscoveryInput, map[string]any) ([]map[string]any, []map[string]any, map[string]any, error) {
+			return []map[string]any{mina, maps.Clone(mina)}, nil, trace, nil
+		}
+		_, result, _, _ := runSourceDiscoveryPipelineWith(context.Background(), completeTurnLLMConfig{}, store.SourceDiscoveryInput{WorkQuery: "Tale", RequestedDomains: []string{"entities"}, Sources: found{source("https://a.example/")}}, answered)
+		deltas := sliceMapFromAny(result["coverage_delta"])
+		cut := strings.Contains(codes(result), "processing_inventory_incomplete")
+		if cut == (what == "whole") || len(deltas) != map[bool]int{true: 1, false: 2}[cut] || deltas[0]["new_candidates"] != 1 || deltas[0]["duplicate_candidates"] != 1 {
+			t.Errorf("%s: %s %v", what, codes(result), deltas)
+		}
 	}
 
 	// The analysis fails: the sections are kept, and it is told.

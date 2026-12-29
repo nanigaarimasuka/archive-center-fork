@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/risulongmemory/archive-center-go/internal/store"
 )
@@ -529,7 +531,7 @@ type characterReadProjection struct {
 }
 
 func canonicalCharacterTypedProjectionForRead(raw, contractVersion, stableID, canonicalLabel string) string {
-	if strings.TrimSpace(raw) == "" || strings.TrimSpace(stableID) == "" || strings.TrimSpace(canonicalLabel) == "" {
+	if strings.TrimSpace(stableID) == "" || strings.TrimSpace(canonicalLabel) == "" {
 		return raw
 	}
 	payload := map[string]any{}
@@ -573,7 +575,7 @@ func (s *Server) canonicalizeCharacterKGTriplesForRead(ctx context.Context, sid 
 func (s *Server) characterCanonicalSurfaceMapForRead(ctx context.Context, sid string, preloaded ...characterIdentityCatalog) map[string]string {
 	out := map[string]string{}
 	sid = strings.TrimSpace(sid)
-	if sid == "" || s.Store == nil {
+	if sid == "" {
 		return out
 	}
 	catalog := characterIdentityCatalog{}
@@ -663,9 +665,8 @@ func (s *Server) characterCanonicalSurfaceMapForRead(ctx context.Context, sid st
 			return
 		}
 		rootID := rootFor(entityID, map[string]bool{})
-		identity, ok := characterIdentities[rootID]
-		label := strings.TrimSpace(identity.CanonicalLabel)
-		if !ok || rootID == "" || label == "" {
+		label := strings.TrimSpace(characterIdentities[rootID].CanonicalLabel)
+		if label == "" {
 			candidate.blocked = true
 			return
 		}
@@ -692,19 +693,13 @@ func (s *Server) characterCanonicalSurfaceMapForRead(ctx context.Context, sid st
 
 func (s *Server) characterReferenceTurn(ctx context.Context, sid string, characters []store.CharacterState) int {
 	ref := 0
-	if s.Store != nil {
-		if logs, err := s.Store.ListChatLogs(store.WithRowOutline(ctx), sid, 0, 0); err == nil {
-			for _, log := range logs {
-				if log.TurnIndex > ref {
-					ref = log.TurnIndex
-				}
-			}
+	if logs, err := s.Store.ListChatLogs(store.WithRowOutline(ctx), sid, 0, 0); err == nil {
+		for _, log := range logs {
+			ref = max(ref, log.TurnIndex)
 		}
 	}
 	for _, ch := range characters {
-		if ch.TurnIndex > ref {
-			ref = ch.TurnIndex
-		}
+		ref = max(ref, ch.TurnIndex)
 	}
 	return ref
 }
@@ -733,17 +728,11 @@ func characterRecentMentionSignalFromLogs(logs []store.ChatLog, referenceTurn in
 		}
 		filtered = append(filtered, log)
 	}
-	sort.SliceStable(filtered, func(i, j int) bool {
-		if filtered[i].TurnIndex != filtered[j].TurnIndex {
-			return filtered[i].TurnIndex > filtered[j].TurnIndex
-		}
-		return filtered[i].ID > filtered[j].ID
+	slices.SortStableFunc(filtered, func(a, b store.ChatLog) int {
+		return cmp.Or(cmp.Compare(b.TurnIndex, a.TurnIndex), cmp.Compare(b.ID, a.ID))
 	})
-	if len(filtered) > 8 {
-		filtered = filtered[:8]
-	}
 	parts := []string{}
-	for _, log := range filtered {
+	for _, log := range filtered[:min(len(filtered), 8)] {
 		if text := strings.TrimSpace(log.Content); text != "" {
 			parts = append(parts, text)
 		}
@@ -797,7 +786,7 @@ func latestCharacterStatesByName(items []store.CharacterState) []store.Character
 	for _, item := range byName {
 		out = append(out, item)
 	}
-	sort.SliceStable(out, func(i, j int) bool { return out[i].CharacterName < out[j].CharacterName })
+	slices.SortFunc(out, func(a, b store.CharacterState) int { return cmp.Compare(a.CharacterName, b.CharacterName) })
 	return out
 }
 
@@ -874,10 +863,15 @@ func characterStaleSnapshotIn(item store.CharacterState, recentEvents []store.Ch
 	staleAfter := 3
 	descriptorLike := looksLikeTransientCharacterName(item.CharacterName)
 	recentlyRementioned := descriptorRecentlyRementioned(item.CharacterName, recentMentionText, recentMentionKeywords)
-	isStale := descriptorLike && referenceTurn > 0 && gapInt >= staleAfter && !hasAnchor && !recentlyRementioned
-	staleReason := any(nil)
+	fading := gapInt >= staleAfter && !hasAnchor
+	isStale := descriptorLike && fading && !recentlyRementioned
+	var staleReason, guardReason any
+	if fading {
+		guardReason = "low_anchor_freshness_gap"
+	}
 	if isStale {
 		staleReason = "transient_descriptor_not_rementioned"
+		guardReason = staleReason
 	}
 	admissionClass := "lightweight_named"
 	if hasAnchor || recentlyRementioned || len(recentEvents) >= 2 {
@@ -887,10 +881,6 @@ func characterStaleSnapshotIn(item store.CharacterState, recentEvents []store.Ch
 	}
 	admissionBasis := make([]string, len(anchors))
 	copy(admissionBasis, anchors)
-	recentEventCount := len(recentEvents)
-	if recentEventCount > 3 {
-		recentEventCount = 3
-	}
 	if recentlyRementioned {
 		admissionBasis = append(admissionBasis, "recent_remention")
 	}
@@ -906,10 +896,10 @@ func characterStaleSnapshotIn(item store.CharacterState, recentEvents []store.Ch
 		"admission_class":         admissionClass,
 		"admission_basis":         admissionBasis,
 		"continuity_anchor_types": anchors,
-		"recent_event_count":      recentEventCount,
+		"recent_event_count":      min(len(recentEvents), 3),
 		"stale_guard": map[string]any{
-			"active":                         isStale || (referenceTurn > 0 && gapInt >= staleAfter && !hasAnchor),
-			"reason":                         staleReasonIfNeeded(staleReason, referenceTurn, gapInt, staleAfter, hasAnchor),
+			"active":                         fading,
+			"reason":                         guardReason,
 			"allow_weak_input_carry_forward": !isStale && (hasAnchor || recentlyRementioned),
 			"admission_class":                admissionClass,
 			"admission_basis":                admissionBasis,
@@ -922,16 +912,6 @@ func nullableJSONString(value string) any {
 		return nil
 	}
 	return value
-}
-
-func staleReasonIfNeeded(staleReason any, referenceTurn, gapInt, staleAfter int, hasAnchor bool) any {
-	if staleReason != nil {
-		return staleReason
-	}
-	if referenceTurn > 0 && gapInt >= staleAfter && !hasAnchor {
-		return "low_anchor_freshness_gap"
-	}
-	return nil
 }
 
 func descriptorRecentlyRementioned(name string, rawRecentText string, recentKeywords map[string]struct{}) bool {
@@ -1015,7 +995,7 @@ func normalizeCharacterDescriptorText(text string) string {
 
 func characterKeywordMinLength(token string) int {
 	for _, r := range token {
-		if (r >= '\uAC00' && r <= '\uD7A3') || (r >= '\u1100' && r <= '\u11FF') {
+		if unicode.Is(unicode.Hangul, r) {
 			return 2
 		}
 	}
@@ -1054,19 +1034,10 @@ func recentCharacterEvents(events []store.CharacterEvent, characterName string, 
 			filtered = append(filtered, ev)
 		}
 	}
-	sort.SliceStable(filtered, func(i, j int) bool {
-		if filtered[i].TurnIndex != filtered[j].TurnIndex {
-			return filtered[i].TurnIndex > filtered[j].TurnIndex
-		}
-		if !filtered[i].CreatedAt.Equal(filtered[j].CreatedAt) {
-			return filtered[i].CreatedAt.After(filtered[j].CreatedAt)
-		}
-		return filtered[i].ID > filtered[j].ID
+	slices.SortStableFunc(filtered, func(a, b store.CharacterEvent) int {
+		return cmp.Or(cmp.Compare(b.TurnIndex, a.TurnIndex), b.CreatedAt.Compare(a.CreatedAt), cmp.Compare(b.ID, a.ID))
 	})
-	if limit > 0 && len(filtered) > limit {
-		return filtered[:limit]
-	}
-	return filtered
+	return filtered[:min(len(filtered), limit)]
 }
 
 func parseSurfacePayload(raw string) any {
@@ -1256,16 +1227,14 @@ func buildCharacterRelationshipLane(item store.CharacterState) map[string]any {
 	}
 	ordered := append([]map[string]any{}, protagonistItems...)
 	ordered = append(ordered, otherItems...)
-	if len(ordered) > 6 {
-		ordered = ordered[:6]
-	}
+	ordered = ordered[:min(len(ordered), 6)]
 	preferred := protagonist
 	if preferred == nil && len(ordered) > 0 {
 		preferred = ordered[0]
 	}
 	secondary := []map[string]any{}
 	for _, entry := range ordered {
-		if preferred != nil && entry["target"] == preferred["target"] && entry["summary_text"] == preferred["summary_text"] {
+		if entry["target"] == preferred["target"] && entry["summary_text"] == preferred["summary_text"] {
 			continue
 		}
 		secondary = append(secondary, entry)
@@ -1394,8 +1363,8 @@ func buildDynamicCharacterDigest(item store.CharacterState, snapshot map[string]
 	var relationshipSurface any
 	if preferredRelation != nil {
 		relationshipSurface = preferredRelation
-	} else if st, ok := relationshipLane["summary_text"].(string); ok && strings.TrimSpace(st) != "" {
-		relationshipSurface = st
+	} else {
+		relationshipSurface = relationshipLane["summary_text"]
 	}
 	milestones := characterMilestoneLedger(recentEvents)
 	axes := map[string]any{"current_status": currentStatus, "relationship_surface": relationshipSurface, "latest_interaction_anchor": latestAnchor}
@@ -1436,7 +1405,7 @@ func buildDynamicCharacterDigest(item store.CharacterState, snapshot map[string]
 
 func firstPresentValue(m map[string]any, keys ...string) any {
 	for _, key := range keys {
-		if v, ok := m[key]; ok && hasSurfaceValue(v) {
+		if v := m[key]; hasSurfaceValue(v) {
 			return v
 		}
 	}
@@ -1465,13 +1434,13 @@ func projectRelationPayload(payload any) any {
 	case map[string]any:
 		out := map[string]any{}
 		for key, value := range v {
-			if key == "target" || key == "name" || key == "character_name" || key == "owner" || key == "subject" || key == "object" || key == "from" || key == "to" {
+			out[key] = projectRelationPayload(value)
+			switch key {
+			case "target", "name", "character_name", "owner", "subject", "object", "from", "to":
 				if display := relationDisplayTarget(value); display != "" {
 					out[key] = display
-					continue
 				}
 			}
-			out[key] = projectRelationPayload(value)
 		}
 		return out
 	case []any:
@@ -1614,18 +1583,17 @@ func characterMilestoneLedger(events []store.CharacterEvent) []any {
 	// The latest one, then the most important ones, the later first.
 	appendCandidate(candidates[0])
 	remaining := slices.Clone(candidates[1:])
-	sort.SliceStable(remaining, func(i, j int) bool {
-		return remaining[i]["_event_priority"].(int) < remaining[j]["_event_priority"].(int)
-	})
+	order := func(key string) func(a, b map[string]any) int {
+		return func(a, b map[string]any) int { return cmp.Compare(a[key].(int), b[key].(int)) }
+	}
+	slices.SortStableFunc(remaining, order("_event_priority"))
 	for _, candidate := range remaining {
 		if len(selected) < 3 {
 			appendCandidate(candidate)
 		}
 	}
 
-	sort.SliceStable(selected, func(i, j int) bool {
-		return selected[i]["_recency_index"].(int) < selected[j]["_recency_index"].(int)
-	})
+	slices.SortFunc(selected, order("_recency_index"))
 
 	out := []any{}
 	for _, candidate := range selected {
@@ -1648,7 +1616,7 @@ func recentChangeSummary(anchor any) any {
 }
 
 func mapStringOrNil(m map[string]any, key string) any {
-	if s, ok := m[key].(string); ok && strings.TrimSpace(s) != "" {
+	if s, _ := m[key].(string); strings.TrimSpace(s) != "" {
 		return s
 	}
 	return nil
@@ -1683,11 +1651,19 @@ func mapAnySlice(value any) []map[string]any {
 	return out
 }
 
-func (s *Server) handleCharacterDetail(w http.ResponseWriter, r *http.Request) {
-	sid := r.PathValue("chat_session_id")
-	cname := r.PathValue("character_name")
-	if sid == "" || cname == "" {
+// characterOfPath is the session and the character a request is about.
+func characterOfPath(w http.ResponseWriter, r *http.Request) (sid, name string, ok bool) {
+	sid, name = strings.TrimSpace(r.PathValue("chat_session_id")), strings.TrimSpace(r.PathValue("character_name"))
+	if sid == "" || name == "" {
 		writeError(w, http.StatusBadRequest, "missing_param", "chat_session_id and character_name are required")
+		return "", "", false
+	}
+	return sid, name, true
+}
+
+func (s *Server) handleCharacterDetail(w http.ResponseWriter, r *http.Request) {
+	sid, cname, ok := characterOfPath(w, r)
+	if !ok {
 		return
 	}
 	item, err := s.Store.GetCharacterState(r.Context(), sid, cname)
@@ -1715,10 +1691,8 @@ func (s *Server) handleCharacterDetail(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleCharacterEvents(w http.ResponseWriter, r *http.Request) {
-	sid := r.PathValue("chat_session_id")
-	cname := r.PathValue("character_name")
-	if sid == "" || cname == "" {
-		writeError(w, http.StatusBadRequest, "missing_param", "chat_session_id and character_name are required")
+	sid, cname, ok := characterOfPath(w, r)
+	if !ok {
 		return
 	}
 	limit := 30
@@ -1729,8 +1703,8 @@ func (s *Server) handleCharacterEvents(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if raw := strings.TrimSpace(r.URL.Query().Get("offset")); raw != "" {
-		if v, err := strconv.Atoi(raw); err == nil && v >= 0 {
-			offset = v
+		if v, err := strconv.Atoi(raw); err == nil {
+			offset = max(v, 0)
 		}
 	}
 	items, err := s.Store.ListCharacterEvents(r.Context(), sid, cname)
@@ -1775,10 +1749,8 @@ func (s *Server) handleCharacterDelete(w http.ResponseWriter, r *http.Request) {
 		writeShadowGuard(w, endpoint)
 		return
 	}
-	sid := strings.TrimSpace(r.PathValue("chat_session_id"))
-	cname := strings.TrimSpace(r.PathValue("character_name"))
-	if sid == "" || cname == "" {
-		writeError(w, http.StatusBadRequest, "missing_param", "chat_session_id and character_name are required")
+	sid, cname, ok := characterOfPath(w, r)
+	if !ok {
 		return
 	}
 	current, err := s.Store.GetCharacterState(r.Context(), sid, cname)
@@ -1849,10 +1821,8 @@ func (s *Server) handleCharacterDelete(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleCharacterStatePatch(w http.ResponseWriter, r *http.Request, speechOnly bool) {
-	sid := strings.TrimSpace(r.PathValue("chat_session_id"))
-	cname := strings.TrimSpace(r.PathValue("character_name"))
-	if sid == "" || cname == "" {
-		writeError(w, http.StatusBadRequest, "missing_param", "chat_session_id and character_name are required")
+	sid, cname, ok := characterOfPath(w, r)
+	if !ok {
 		return
 	}
 	saver, ok := s.Store.(characterStateSaver)
@@ -1935,14 +1905,15 @@ func (s *Server) handleCharacterStatePatch(w http.ResponseWriter, r *http.Reques
 	if speechOnly {
 		eventType = "speech_style_patch"
 	}
-	if err := s.Store.SaveCharacterEvent(r.Context(), &store.CharacterEvent{
+	err = s.Store.SaveCharacterEvent(r.Context(), &store.CharacterEvent{
 		ChatSessionID: sid,
 		CharacterName: cname,
 		TurnIndex:     next.TurnIndex,
 		EventType:     eventType,
 		DetailsJSON:   mustCompactJSON(map[string]any{"updated_fields": changed, "source": "manual_patch"}),
 		CreatedAt:     now,
-	}); err != nil && !errors.Is(err, store.ErrNotEnabled) {
+	})
+	if err != nil {
 		slog.Warn("event of a character edit was not saved", "error", err)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
@@ -1950,6 +1921,7 @@ func (s *Server) handleCharacterStatePatch(w http.ResponseWriter, r *http.Reques
 		"chat_session_id": sid,
 		"character_name":  cname,
 		"updated_fields":  changed,
+		"event_written":   err == nil,
 		"character":       characterResponseItem(next, characterStaleSnapshot(next, nil, next.TurnIndex, "", nil), nil, nil),
 	})
 }

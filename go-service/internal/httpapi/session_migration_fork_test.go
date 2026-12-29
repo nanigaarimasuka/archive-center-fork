@@ -390,7 +390,16 @@ func TestMigrationReindex(t *testing.T) {
 		status string
 		saved  string // the status noted at the migration
 	}{
-		"all well":           {func(*migrationStore, *migrationVectors) {}, "false  | ", "exact_id_parity_verified", ""},
+		"all well": {func(*migrationStore, *migrationVectors) {}, "false  | ", "exact_id_parity_verified", ""},
+		// Only a row of the memories has a text of its own.
+		"another memory": {func(st *migrationStore, _ *migrationVectors) {
+			st.vectorDocs[0].Tier, st.vectorDocs[1].SourceTable = "memory", "memories"
+			st.fail["memories"] = errBroken
+		}, "false  | ", "exact_id_parity_verified", ""},
+		"others beside a memory": {func(st *migrationStore, _ *migrationVectors) {
+			st.vectorDocs[0].Tier, st.vectorDocs[0].SourceTable, st.vectorDocs[0].SourceRowID = "memory", "memories", "11"
+			st.vectorDocs[1].Tier = "memory"
+		}, "true embedding_config_unavailable | ", "embedding_preflight_failed", ""},
 		"no migration":       {func(st *migrationStore, _ *migrationVectors) { st.fail["parity context"] = store.ErrNotFound }, "true migration_not_found | ", "not_run", ""},
 		"no context":         {func(st *migrationStore, _ *migrationVectors) { st.fail["parity context"] = errBroken }, "500 disk full", "<nil>", ""},
 		"no documents":       {func(st *migrationStore, _ *migrationVectors) { st.fail["documents"] = errBroken }, "500 disk full", "<nil>", ""},
@@ -450,7 +459,7 @@ func TestMigrationReindex(t *testing.T) {
 			if saved != tc.saved {
 				t.Errorf("noted %s", saved)
 			}
-			if ready := answer["ready_for_source_lock"] == true; ready != (name == "all well") {
+			if ready := answer["ready_for_source_lock"] == true; ready != (name == "all well" || name == "another memory") {
 				t.Errorf("ready: %v", ready)
 			}
 			switch name {
@@ -526,6 +535,13 @@ func TestMigrationEmbedsWhatHasNoVector(t *testing.T) {
 	if !migrationReindex(st, v, embeddingOf("openai", "m")).writeSessionMigrationVectors() || !slices.Equal(v.upsertDocs[1].Embedding, []float32{9, 9}) || !slices.Equal(v.asked, []string{"episode:old:1", "episode:old:2"}) {
 		t.Errorf("%v %+v", v.asked, v.upsertDocs)
 	}
+	// Only what has a key and no vector is looked for.
+	asking := newMigrationVectors()
+	docs := []vector.VectorDocument{{ID: "a", Tier: "t", MigratedFromSessionID: "old", Embedding: []float32{1}}, {ID: "z", Tier: "t", MigratedFromSessionID: "old"}, {ID: "b", Tier: "t", MigratedFromSessionID: "old"}}
+	(&Server{Vector: asking}).takeSourceSessionVectors(context.Background(), embeddingOf("openai", "m"), docs, st.keys)
+	if !slices.Equal(asking.asked, []string{"t:old:2"}) {
+		t.Errorf("asked %q", asking.asked)
+	}
 	for what, change := range map[string]func(*migrationStore, *migrationVectors){"no keys": func(st *migrationStore, _ *migrationVectors) { st.fail["keys"] = errBroken }, "no source": func(_ *migrationStore, v *migrationVectors) { v.fail["embedded"] = errBroken }} {
 		v.upsertDocs = nil
 		change(st, v)
@@ -548,6 +564,19 @@ func TestMigrationEmbedsWhatHasNoVector(t *testing.T) {
 	reindex.ctx = ctx
 	if reindex.writeSessionMigrationVectors() || reindex.resp.Upserted != 512 || many.vectorStatusCount != 512 {
 		t.Errorf("%d %d", reindex.resp.Upserted, many.vectorStatusCount)
+	}
+	v.limit = 0
+	if again := migrationReindex(many, v, embeddingOf("openai", "m")); !again.writeSessionMigrationVectors() || again.resp.Upserted != 513 {
+		t.Errorf("%d of all", again.resp.Upserted)
+	}
+	// After a failure nothing more is embedded.
+	failing := newMigrationStore()
+	failing.vectorDocs = slices.Clone(many.vectorDocs)
+	failing.vectorDocs[0].EmbeddingJSON, failing.vectorDocs[512].EmbeddingJSON = "", ""
+	failing.vectorDocs[0].DocumentText, failing.vectorDocs[512].DocumentText = "a", "b"
+	answerWith(t, `400 {"error": {"message": "no"}}`)
+	if again := migrationReindex(failing, newMigrationVectors(), embeddingOf("openai", "m")); again.writeSessionMigrationVectors() || again.resp.Upserted != 0 {
+		t.Errorf("%d in spite of the failure", again.resp.Upserted)
 	}
 	stop()
 	many.vectorStatusCalled = false
@@ -700,6 +729,9 @@ func TestMigrationLockOfASession(t *testing.T) {
 	}
 	none("no name", srv, " ")
 	none("another", srv, "x")
+	st.activeLock.SourceSessionID = ""
+	none("a nameless one", srv, " ")
+	st.activeLock.SourceSessionID = "old"
 	none("no store", &Server{}, "old")
 	none("other store", &Server{Store: struct{ store.Store }{st}}, "old")
 	st.fail["lock"] = store.ErrNotEnabled
@@ -752,6 +784,13 @@ func TestMigrationRollback(t *testing.T) {
 	_, call := migrationServer(newMigrationStore(), plainVectors{newMigrationVectors()})
 	if got := outcome(call("migrate-rollback", `{"migration_id": 7}`)); got != "true vector_document_delete_unavailable | " {
 		t.Errorf("%s", got)
+	}
+	// Nothing to delete needs no vector store.
+	st := newMigrationStore()
+	st.vectorDocs = nil
+	_, call = migrationServer(st, nil)
+	if code, answer := call("migrate-rollback", `{"migration_id": 7}`); outcome(code, answer) != "false  | " || answer["rolled_back"] != true || answer["vector_write_attempted"] != false {
+		t.Errorf("%d %v", code, answer)
 	}
 	ids := sessionMigrationUniqueVectorIDs([]store.SessionMigrationVectorDocument{{ID: " a ", Tier: "t", SourceRowID: "1"}, {ID: "t:1"}, {ID: " ", Tier: "t"}, {ID: "b", SourceRowID: "2"}})
 	if !slices.Equal(ids, []string{"a", "t:1", "b"}) {
@@ -868,6 +907,29 @@ func TestMigrationPreviewCounts(t *testing.T) {
 	if counts, err := (&Server{}).sessionMigrationPreviewCounts(context.Background(), "old"); counts != (sessionMigrationPreviewCounts{}) || err != nil {
 		t.Errorf("%v %v", counts, err)
 	}
+	// Only a greeting of the bot may be written over.
+	for name, tc := range map[string]struct {
+		logs     []store.ChatLog
+		memories int
+		want     bool
+	}{
+		"greeting": {[]store.ChatLog{{Role: " Assistant "}}, 0, true}, "of the user": {[]store.ChatLog{{Role: "user"}}, 0, false}, "later": {[]store.ChatLog{{Role: "assistant", TurnIndex: 1}}, 0, false},
+		"two": {[]store.ChatLog{{Role: "assistant"}, {Role: "assistant"}}, 0, false}, "with a memory": {[]store.ChatLog{{Role: "assistant"}}, 1, false}, "a memory": {nil, 1, false}, "nothing": {nil, 0, false},
+	} {
+		st := newMigrationStore()
+		st.memories = make([]store.Memory, tc.memories)
+		for i := range st.memories {
+			st.memories[i].ChatSessionID = "old"
+		}
+		for _, log := range tc.logs {
+			log.ChatSessionID = "old"
+			st.chatLogs = append(st.chatLogs, log)
+		}
+		srv := &Server{Store: st}
+		if counts, err := srv.sessionMigrationPreviewCounts(context.Background(), "old"); counts.ReplaceableStarterOnly != tc.want || err != nil {
+			t.Errorf("%s: %+v %v", name, counts, err)
+		}
+	}
 	st := filled()
 	_, call = migrationServer(st, newMigrationVectors())
 	st.occupancy = &store.SessionMigrationOccupancy{}
@@ -905,9 +967,14 @@ func TestMigrationPreviewReasons(t *testing.T) {
 		t.Errorf("%s", got)
 	}
 	_, answer = call("migrate-preview", `{"source_session_id": "x", "target_session_id": " x ", "mode": "copy_keep_source"}`)
-	if got := jsonText(t, answer["blocked_reasons"]); got != `["source_target_must_differ","source_session_has_no_archive_data"]` {
-		t.Errorf("%s", got)
+	if got := jsonText(t, answer["blocked_reasons"]); got != `["source_target_must_differ","source_session_has_no_archive_data"]` || answer["source_exists"] != false {
+		t.Errorf("%s %v", got, answer["source_exists"])
 	}
+	st.memories = []store.Memory{{ChatSessionID: "old"}}
+	if _, answer = call("migrate-preview", `{"source_session_id": "old", "target_session_id": "new"}`); answer["source_exists"] != true {
+		t.Errorf("%v", answer)
+	}
+	st.memories = nil
 	v.counts = map[string]int{"old": 3, "new": 2}
 	st.occupancy = &store.SessionMigrationOccupancy{DirectTableCounts: map[string]int{"session_reference_bindings": 4}, BlockingTables: map[string]int{"session_reference_bindings": 4, "memory_vector_outbox": 1}, ReplaceableStarterOnly: true}
 	_, answer = call("migrate-preview", `{"source_session_id": "old", "target_session_id": "new"}`)
@@ -953,6 +1020,16 @@ func TestMigrationCompletes(t *testing.T) {
 	st.completeErr = &store.SessionMigrationBlockerError{Code: "row_changed", Table: "memories", Count: 3}
 	if _, answer := call("migrate-complete", body); outcome(200, answer) != "true row_changed | " || jsonText(t, answer["blocked_artifacts"]) != `{"memories":3}` || answer["migration_id"] != 0.0 {
 		t.Errorf("%v", answer)
+	}
+	if got := jsonText(t, func() any { _, answer := call("migrate-complete", body); return answer["warnings"] }()); strings.Contains(got, "resume_current_state_revalidated") {
+		t.Errorf("%s", got)
+	}
+	// A reason that names no rows leaves the found ones as they are.
+	for _, blocker := range []store.SessionMigrationBlockerError{{Code: "x", Table: "memories"}, {Code: "x", Count: 3}} {
+		st.completeErr = &blocker
+		if _, answer := call("migrate-complete", body); outcome(200, answer) != "true x | " || jsonText(t, answer["blocked_artifacts"]) != "{}" {
+			t.Errorf("%+v: %v", blocker, answer["blocked_artifacts"])
+		}
 	}
 	// A copy that was started before goes on, if its target is as it was.
 	for name, tc := range map[string]struct {
@@ -1085,6 +1162,29 @@ func TestMigrationReport(t *testing.T) {
 	st.evidence = st.evidence[:2]
 	if report, _ = srv.buildSessionMigrationReport(ctx, "old", "new"); report["gate_status"] != "ready" || fmt.Sprint(report["gate_reasons"]) != "[source_hash_source_turn_session_origin_gate_ready]" {
 		t.Errorf("%v", report)
+	}
+	// Any of the four is something to move.
+	for kind, only := range map[string]*migrationStore{"logs": newMigrationStore(), "evidence": newMigrationStore(), "memories": newMigrationStore(), "canonical": newMigrationStore(), "triples": newMigrationStore()} {
+		only.memories = nil
+		want := "ready 1"
+		switch kind {
+		case "logs":
+			only.chatLogs = []store.ChatLog{{ChatSessionID: "old"}}
+		case "evidence":
+			only.evidence = []store.DirectEvidence{{ChatSessionID: "old"}}
+		case "memories":
+			only.memories = []store.Memory{{ChatSessionID: "old"}}
+		case "canonical":
+			only.canonical = []store.CanonicalStateLayer{{ChatSessionID: "old"}}
+			want = "ready 0"
+		case "triples":
+			only.triples = []store.KGTriple{{ChatSessionID: "old"}, {ChatSessionID: "old"}}
+			want = "blocked 2"
+		}
+		report, err := (&Server{Store: only}).buildSessionMigrationReport(ctx, "old", "new")
+		if got := fmt.Sprint(report["gate_status"], " ", report["move_candidates"]); got != want || err != nil {
+			t.Errorf("%s: %s %v", kind, got, err)
+		}
 	}
 	report, _ = srv.buildSessionMigrationReport(ctx, "none", "new")
 	if fmt.Sprint(report["gate_reasons"]) != "[source_session_empty]" {

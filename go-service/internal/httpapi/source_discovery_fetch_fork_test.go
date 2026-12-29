@@ -79,6 +79,9 @@ func TestDiscoveryAddressRules(t *testing.T) {
 }
 
 func TestDiscoveryDialsOnlyWhatWasChecked(t *testing.T) {
+	if discoveryDialer.Timeout != 15*time.Second {
+		t.Errorf("an address may take %v", discoveryDialer.Timeout)
+	}
 	dialed := fakeInternet(t, map[string][]string{"two.example": {"9.9.9.9", "1.1.1.1"}, "down.example": {"9.9.9.9"}}, func(http.ResponseWriter, *http.Request) {})
 	connection, err := discoveryDialContext(context.Background(), "tcp", "two.example:80")
 	if err != nil {

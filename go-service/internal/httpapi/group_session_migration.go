@@ -439,10 +439,14 @@ func (reindex *sessionMigrationReindex) checkCandidates() (bool, error) {
 	return true, nil
 }
 
+func isMemoryCandidate(candidate store.SessionMigrationVectorDocument) bool {
+	return candidate.Tier == "memory" && candidate.SourceTable == "memories"
+}
+
 // projectMemories replaces the text of memories by the one that is searched.
 func (reindex *sessionMigrationReindex) projectMemories() (bool, error) {
 	if !slices.ContainsFunc(reindex.candidates, func(candidate store.SessionMigrationVectorDocument) bool {
-		return candidate.Tier == "memory" && candidate.SourceTable == "memories"
+		return isMemoryCandidate(candidate)
 	}) {
 		return true, nil
 	}
@@ -456,7 +460,7 @@ func (reindex *sessionMigrationReindex) projectMemories() (bool, error) {
 	}
 	for index := range reindex.candidates {
 		candidate := &reindex.candidates[index]
-		if candidate.Tier != "memory" || candidate.SourceTable != "memories" {
+		if !isMemoryCandidate(*candidate) {
 			continue
 		}
 		memoryID, err := strconv.ParseInt(strings.TrimSpace(candidate.SourceRowID), 10, 64)
@@ -465,7 +469,7 @@ func (reindex *sessionMigrationReindex) projectMemories() (bool, error) {
 			return reindex.resp.stop("candidate_parity_failed", "vector_candidate_expected_id_mismatch")
 		}
 		projection := buildPublicMemoryProjection(parseJSONMap(memory.SummaryJSON), memory.Evidence)
-		if !projection.Eligible || strings.TrimSpace(projection.SearchText.Text) == "" {
+		if !projection.Eligible {
 			return reindex.resp.stop("candidate_parity_failed", "vector_candidate_expected_id_mismatch")
 		}
 		candidate.DocumentText = projection.SearchText.Text
@@ -937,7 +941,7 @@ type sessionMigrationCleanupPreparer interface {
 
 func (s *Server) sessionMigrationSourceLock(ctx context.Context, sessionID string) (*store.SessionMigrationLock, error) {
 	sessionID = strings.TrimSpace(sessionID)
-	if sessionID == "" || s.Store == nil {
+	if sessionID == "" {
 		return nil, nil
 	}
 	lockStore, ok := s.Store.(store.SessionMigrationSourceLockStore)
@@ -1045,8 +1049,7 @@ func (s *Server) sessionMigrationPreviewCounts(ctx context.Context, sessionID st
 	counts.CanonicalTotal = counts.ChatLogs + counts.EffectiveInputs + counts.Memories + counts.DirectEvidence + counts.KGTriples + counts.Episodes
 	counts.CanonicalAndSubjectiveTotal = counts.CanonicalTotal + counts.SubjectiveEntityMemories
 	if counts.CanonicalAndSubjectiveTotal == 1 && len(chatLogs) == 1 {
-		row := chatLogs[0]
-		counts.ReplaceableStarterOnly = row.TurnIndex == 0 && strings.EqualFold(strings.TrimSpace(row.Role), "assistant")
+		counts.ReplaceableStarterOnly = chatLogs[0].TurnIndex == 0 && strings.EqualFold(strings.TrimSpace(chatLogs[0].Role), "assistant")
 	}
 	return counts, nil
 }
@@ -1060,7 +1063,7 @@ func (s *Server) sessionMigrationValidate(ctx context.Context, sourceID, targetI
 	if targetID == "" {
 		blockedReasons = append(blockedReasons, "target_session_id_required")
 	}
-	if sourceID != "" && targetID != "" && sourceID == targetID {
+	if sourceID != "" && sourceID == targetID {
 		blockedReasons = append(blockedReasons, "source_target_must_differ")
 	}
 	if !sessionMigrationModeSupported(mode) {
@@ -1101,9 +1104,7 @@ func (s *Server) sessionMigrationValidate(ctx context.Context, sourceID, targetI
 		targetOccupancy.BlockingTables = map[string]int{}
 	}
 	targetCounts.ReplaceableStarterOnly = targetOccupancy.ReplaceableStarterOnly
-	if count := targetOccupancy.DirectTableCounts["session_reference_bindings"]; count > targetCounts.ReferenceBindings {
-		targetCounts.ReferenceBindings = count
-	}
+	targetCounts.ReferenceBindings = max(targetCounts.ReferenceBindings, targetOccupancy.DirectTableCounts["session_reference_bindings"])
 
 	if sourceID != "" && sourceCounts.CanonicalAndSubjectiveTotal == 0 {
 		blockedReasons = append(blockedReasons, "source_session_has_no_archive_data")

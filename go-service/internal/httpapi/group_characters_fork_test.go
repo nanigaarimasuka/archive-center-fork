@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -111,7 +112,7 @@ func (b brokenCharacters) ResolveReviewedCanonicalEntityID(ctx context.Context, 
 		if errors.Is(err, errNoRoot) {
 			return " ", nil
 		}
-		return "", err
+		return "half read", err
 	}
 	return b.characterIdentityMergeFakeStore.ResolveReviewedCanonicalEntityID(ctx, sid, id)
 }
@@ -223,6 +224,16 @@ func TestCharacterHandlersNeedNames(t *testing.T) {
 		if handler(w, httptest.NewRequest("POST", "/", strings.NewReader("{}"))); w.Code != 400 || !strings.Contains(w.Body.String(), "missing_param") {
 			t.Errorf("%s: %d %s", name, w.Code, w.Body)
 		}
+		if !slices.Contains([]string{"detail", "events", "patch", "delete"}, name) {
+			continue
+		}
+		for _, only := range []string{"chat_session_id", "character_name"} {
+			w, r := httptest.NewRecorder(), httptest.NewRequest("POST", "/", strings.NewReader("{}"))
+			r.SetPathValue(only, "x")
+			if handler(w, r); w.Code != 400 {
+				t.Errorf("%s with only %s: %d", name, only, w.Code)
+			}
+		}
 	}
 }
 
@@ -292,11 +303,14 @@ func TestTransientCharacterNames(t *testing.T) {
 
 func TestCharacterRecentText(t *testing.T) {
 	srv, _ := charactersServer(charactersOf())
+	silent := charactersOf()
+	silent.broken["turns"], silent.broken["texts"] = errBroken, errBroken
+	silentServer, _ := charactersServer(silent)
 	for _, tc := range []struct {
 		srv  *Server
 		sid  string
 		turn int
-	}{{&Server{}, "s1", 5}, {srv, "", 5}, {srv, "s1", 0}} {
+	}{{&Server{}, "s1", 5}, {srv, "", 5}, {silentServer, "s1", 0}} {
 		if text, words, err := tc.srv.characterRecentMentionSignal(context.Background(), tc.sid, tc.turn); text != "" || words == nil || len(words) > 0 || err != nil {
 			t.Errorf("%q %v %v", text, words, err)
 		}
@@ -321,16 +335,96 @@ func TestCharacterRecentText(t *testing.T) {
 	if turn := srv.characterReferenceTurn(context.Background(), "s1", []store.CharacterState{{TurnIndex: 12}, {TurnIndex: 3}}); turn != 12 {
 		t.Errorf("turn %d", turn)
 	}
+	if turn := srv.characterReferenceTurn(context.Background(), "s1", []store.CharacterState{{TurnIndex: 3}}); turn != 10 {
+		t.Errorf("turn %d", turn)
+	}
+	// Only the last three turns are read.
+	read := &readFrom{Store: st}
+	srv.Store = read
+	for turn, want := range map[int]int{10: 8, 2: 0, 1: 0} {
+		if _, _, err := srv.characterRecentMentionSignal(context.Background(), "s1", turn); err != nil || read.from != want {
+			t.Errorf("turn %d is read from %d, %v", turn, read.from, err)
+		}
+	}
+	srv.Store = st
 	st.broken["turns"] = errBroken
 	if turn := srv.characterReferenceTurn(context.Background(), "s1", []store.CharacterState{{TurnIndex: 3}}); turn != 3 {
 		t.Errorf("turn %d", turn)
 	}
 }
 
+type readFrom struct {
+	store.Store
+	from int
+}
+
+func (r *readFrom) ListChatLogs(ctx context.Context, sid string, from, to int) ([]store.ChatLog, error) {
+	r.from = from
+	return r.Store.ListChatLogs(ctx, sid, from, to)
+}
+
 func TestLatestCharacterStates(t *testing.T) {
+	// Of two that are equally new, the first counts.
+	if got := latestCharacterStatesByName([]store.CharacterState{{ID: 5, CharacterName: "A", StatusJSON: "first"}, {ID: 5, CharacterName: "A", StatusJSON: "second"}, {ID: 4, CharacterName: "A"}}); got[0].StatusJSON != "first" {
+		t.Errorf("%v", got)
+	}
 	got := latestCharacterStatesByName([]store.CharacterState{{ID: 1, CharacterName: "B", TurnIndex: 2}, {ID: 2, CharacterName: " "}, {ID: 5, CharacterName: "A", TurnIndex: 1}, {ID: 4, CharacterName: "A", TurnIndex: 1}, {ID: 9, CharacterName: "B", TurnIndex: 1}, {ID: 6, CharacterName: "A", TurnIndex: 1}, {ID: 3, CharacterName: "B", TurnIndex: 3}})
 	if len(got) != 2 || got[0].ID != 6 || got[1].ID != 3 {
 		t.Errorf("%v", got)
+	}
+}
+
+func TestCharacterFreshness(t *testing.T) {
+	event := func(kinds ...string) (out []store.CharacterEvent) {
+		for _, kind := range kinds {
+			out = append(out, store.CharacterEvent{EventType: kind})
+		}
+		return out
+	}
+	const idle = "transient_descriptor_not_rementioned"
+	for _, tc := range []struct {
+		name       string
+		last, now  int
+		looks      string
+		events     []store.CharacterEvent
+		text, want string
+	}{
+		{"Hooded Man", 5, 8, "", nil, "", "3 true " + idle + " transient_descriptor [] 0 true " + idle + " false"},
+		{"Hooded Man", 5, 7, "", nil, "", "2 false <nil> transient_descriptor [] 0 false <nil> false"},
+		{"Hooded Man", 5, 8, "", nil, "a Hooded  man", "3 false <nil> major_recurring [recent_remention] 0 true low_anchor_freshness_gap true"},
+		{"Hooded Man", 5, 8, "{}", nil, "", "3 false <nil> major_recurring [appearance] 0 false <nil> true"},
+		{"Mina", 5, 8, "", nil, "", "3 false <nil> lightweight_named [] 0 true low_anchor_freshness_gap false"},
+		{"Mina", 5, 7, "", nil, "", "2 false <nil> lightweight_named [] 0 false <nil> false"},
+		{"Mina", 5, 0, "", nil, "", "<nil> false <nil> lightweight_named [] 0 false <nil> false"},
+		{"Mina", 0, 9, "", nil, "", "<nil> false <nil> lightweight_named [] 0 false <nil> false"},
+		{"Mina", 9, 5, "", nil, "", "0 false <nil> lightweight_named [] 0 false <nil> false"},
+		{"Mina", 1, 9, "", event("other"), "", "8 false <nil> lightweight_named [] 1 true low_anchor_freshness_gap false"},
+		{"Mina", 1, 9, "", event("relationship_shift"), "", "8 false <nil> major_recurring [event_anchor] 1 false <nil> true"},
+		{"Mina", 1, 9, "", event("other", " personality_change "), "", "8 false <nil> major_recurring [event_anchor recent_event_history] 2 false <nil> true"},
+		{"Mina", 1, 9, "", event("a", "b", "c", "d"), "", "8 false <nil> major_recurring [recent_event_history] 3 true low_anchor_freshness_gap false"},
+	} {
+		got := characterStaleSnapshot(store.CharacterState{CharacterName: tc.name, TurnIndex: tc.last, AppearanceJSON: tc.looks}, tc.events, tc.now, tc.text, nil)
+		guard := got["stale_guard"].(map[string]any)
+		if text := fmt.Sprint(got["freshness_turn_gap"], " ", got["is_stale"], " ", got["stale_reason"], " ", got["admission_class"], " ", got["admission_basis"], " ", got["recent_event_count"], " ", guard["active"], " ", guard["reason"], " ", guard["allow_weak_input_carry_forward"]); text != tc.want {
+			t.Errorf("%s %d at %d %d events %q\n got %s\nwant %s", tc.name, tc.last, tc.now, len(tc.events), tc.text, text, tc.want)
+		}
+	}
+	// A word counts from three letters, a Korean one from two.
+	if got := extractCharacterRecentKeywords("ab abc 가 가나 힣힣 a가"); !reflect.DeepEqual(got, map[string]struct{}{"abc": {}, "가나": {}, "힣힣": {}, "a가": {}}) {
+		t.Errorf("%v", got)
+	}
+}
+
+func TestCharacterIsFound(t *testing.T) {
+	st := charactersOf("Mina")
+	st.characterState = &store.CharacterState{ID: 7, CharacterName: "Mina"}
+	_, call := charactersServer(st)
+	if code, answer := call("GET", "s1/Mina", ""); code != 200 || answer["found"] != true || answer["character_name"] != "Mina" || answer["character"] == nil {
+		t.Errorf("%d %v", code, answer)
+	}
+	st.broken["state"] = store.ErrNotEnabled
+	if code, answer := call("GET", "s1/Mina", ""); code != 200 || answer["found"] != false || answer["character"] != nil {
+		t.Errorf("%d %v", code, answer)
 	}
 }
 
@@ -384,10 +478,16 @@ func TestCharacterEdits(t *testing.T) {
 		if got.AppearanceJSON != `{"hair":"green"}` || got.PersonalityJSON != `{"kind":true}` || got.StatusJSON != "" || got.RelationshipsJSON != `{"X":"friend"}` || got.SpeechStyleJSON != `{"a":1}` || got.TurnIndex != 9 || !got.CreatedAt.Equal(created) || got.UpdatedAt.IsZero() || got.ID != 7 {
 			t.Fatalf("%+v", got)
 		}
+		if answer["event_written"] != true {
+			t.Fatalf("%v", answer["event_written"])
+		}
 		event := st.savedCharacterEvents[0]
 		if event.EventType != "manual_patch" || event.TurnIndex != 9 || event.CharacterName != "Mina" || !strings.Contains(event.DetailsJSON, `"updated_fields":["appearance_json",`) {
 			t.Fatalf("%+v", event)
 		}
+	}
+	if code, _, st := edit("", `{"turn_index": 0}`); code != 200 || st.savedCharacterStates[0].TurnIndex != 0 {
+		t.Errorf("%d %+v", code, st.savedCharacterStates)
 	}
 	old.CreatedAt = time.Time{}
 	if code, _, st := edit("/speech", `{"speech_style": {"default_tone": "warm"}}`); code != 200 || st.savedCharacterStates[0].SpeechStyleJSON != `{"default_tone":"warm"}` || st.savedCharacterEvents[0].EventType != "speech_style_patch" || st.savedCharacterStates[0].CreatedAt.IsZero() {
@@ -408,8 +508,17 @@ func TestCharacterEdits(t *testing.T) {
 	st.characterState = &old
 	st.broken["save event"] = errBroken
 	_, call := charactersServer(st)
-	if code, _ := call("PATCH", "s1/Mina", `{"status": {}}`); code != 200 || len(st.savedCharacterStates) != 1 {
-		t.Errorf("%d", code)
+	var said strings.Builder
+	logger := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&said, nil)))
+	defer slog.SetDefault(logger)
+	if code, answer := call("PATCH", "s1/Mina", `{"status": {}}`); code != 200 || len(st.savedCharacterStates) != 1 || answer["event_written"] != false || !strings.Contains(said.String(), "disk full") {
+		t.Errorf("%d %v %s", code, answer, said.String())
+	}
+	delete(st.broken, "save event")
+	said.Reset()
+	if call("PATCH", "s1/Mina", `{"status": {}}`); strings.Contains(said.String(), "event of a character edit") {
+		t.Errorf("%s", said.String())
 	}
 }
 
@@ -579,6 +688,24 @@ func TestCharacterCanonicalNames(t *testing.T) {
 	if got := srv.characterCanonicalSurfaceMapForRead(ctx, "s1"); !reflect.DeepEqual(got, want) {
 		t.Errorf("%v", got)
 	}
+	// Links of another session, of another kind or not reviewed name nobody.
+	for name, change := range map[string]func(*store.EntityIdentityLink){"session": func(l *store.EntityIdentityLink) { l.ChatSessionID = "s2" }, "kind": func(l *store.EntityIdentityLink) { l.LinkKind = "x" }, "state": func(l *store.EntityIdentityLink) { l.LinkState = "x" }} {
+		link := linkOf("id-min", "id-mina")
+		change(&link)
+		catalog := characterIdentityCatalog{Identities: map[string]store.EntityIdentity{}, Links: []store.EntityIdentityLink{link}}
+		for _, identity := range st.identities[:2] {
+			catalog.Identities[identity.StableEntityID] = identity
+		}
+		if got := srv.characterCanonicalSurfaceMapForRead(ctx, "s1", catalog); got["min"] != "Min" || got["mina"] != "Mina" {
+			t.Errorf("%s: %v", name, got)
+		}
+	}
+	strangers := characterIdentityCatalog{Identities: map[string]store.EntityIdentity{"x": {ChatSessionID: "s2", EntityKind: "character", CanonicalLabel: "X"}, "y": {ChatSessionID: "s1", EntityKind: "place", CanonicalLabel: "Y"}, "": {EntityKind: "character", CanonicalLabel: "Z"}}}
+	for _, sid := range []string{"s1", ""} {
+		if got := srv.characterCanonicalSurfaceMapForRead(ctx, sid, strangers); len(got) > 0 {
+			t.Errorf("%q: %v", sid, got)
+		}
+	}
 	triples := []store.KGTriple{{Subject: "Min", Object: "GIRL"}, {Subject: "two", Object: "Min", ChatSessionID: "s2"}}
 	if got := srv.canonicalizeCharacterKGTriplesForRead(ctx, "s1", triples); got[0].Subject != "Mina" || got[0].Object != "Mina" || !reflect.DeepEqual(got[1], triples[1]) || triples[0].Subject != "Min" {
 		t.Errorf("%v %v", got, triples)
@@ -698,6 +825,17 @@ func TestCharacterValues(t *testing.T) {
 		}
 		if got := cleanShadowText(value, limit); got != want {
 			t.Errorf("%v: %q", value, got)
+		}
+	}
+	for _, key := range []string{"target", "name", "character_name", "owner", "subject", "object", "from", "to"} {
+		// Only a name is tidied up; the player is hidden everywhere.
+		if got := projectRelationPayload(map[string]any{key: "Mina  Park", "x": "Mina  Park", "y": "Player"}); !reflect.DeepEqual(got, map[string]any{key: "Mina Park", "x": "Mina  Park", "y": "{{user}}"}) {
+			t.Errorf("%s: %v", key, got)
+		}
+	}
+	for _, key := range []string{"last Thought", "emotions", "feeling", "Internal state"} {
+		if seen, hidden := splitObservableAppearancePayload(map[string]any{key: "a", "hair": "b"}); !reflect.DeepEqual(seen, map[string]any{"hair": "b"}) || !reflect.DeepEqual(hidden, map[string]any{key: "a"}) {
+			t.Errorf("%s: %v %v", key, seen, hidden)
 		}
 	}
 	if core, worn := splitAppearancePayload(map[string]any{"coat": "red"}); jsonText(t, []any{core, worn}) != `[{"coat":"red"},{"coat":"red"}]` {

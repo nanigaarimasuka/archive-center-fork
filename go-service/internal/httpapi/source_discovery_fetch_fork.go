@@ -26,7 +26,8 @@ var sourceDiscoveryFetchTimeout = time.Minute
 // The network, which tests replace.
 var (
 	discoveryLookup = net.DefaultResolver.LookupIPAddr
-	discoveryDial   = (&net.Dialer{Timeout: 15 * time.Second}).DialContext
+	discoveryDialer = &net.Dialer{Timeout: 15 * time.Second}
+	discoveryDial   = discoveryDialer.DialContext
 )
 
 // discoveryRefusal is a source that is not taken, with the reason as a code.

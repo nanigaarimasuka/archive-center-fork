@@ -180,3 +180,29 @@ func TestExtractionGoesOnWithoutAnAlias(t *testing.T) {
 		t.Errorf("%v %q %v", counts, warnings, err)
 	}
 }
+
+// A record found again keeps its evidence, until there is a new one.
+func TestExtractionReplacesEvidenceOnlyByEvidence(t *testing.T) {
+	const old = `{"old": 1}`
+	for excerpt, want := range map[string]string{"": old, "Mina": "Mina", "never said": old} {
+		st := newBrokenLibrary(nil)
+		st.entities = []store.ReferenceEntity{{WorkID: "w1", ContinuityID: "c1", EntityID: "e1", CanonicalName: "Mina", MetadataJSON: old}}
+		st.timeline = []store.ReferenceTimelineNode{{WorkID: "w1", ContinuityID: "c1", NodeID: "n1", NodeKey: "gate", BranchKey: "main", MetadataJSON: old}}
+		st.claims = []store.ReferenceClaim{{WorkID: "w1", ContinuityID: "c1", ClaimID: "k1", ClaimType: "event", ClaimText: "She came.", EvidenceExcerpt: "old words", MetadataJSON: old}}
+		if _, _, err := saved(t, st, "Mina came.", strings.ReplaceAll(`{"timeline": [{"node_key": "gate", "label": "G", "evidence_excerpt": "?"}], "entities": [{"canonical_name": "Mina", "evidence_excerpt": "?"}], "claims": [{"claim_text": "She came.", "evidence_excerpt": "?"}]}`, "?", excerpt)); err != nil {
+			t.Fatal(err)
+		}
+		node, entity, claim := st.timeline[len(st.timeline)-1], st.entities[len(st.entities)-1], st.claims[len(st.claims)-1]
+		if node.NodeID != "n1" || entity.EntityID != "e1" || claim.ClaimID != "k1" {
+			t.Errorf("%q: %+v %+v %+v", excerpt, node, entity, claim)
+		}
+		for _, metadata := range []string{node.MetadataJSON, entity.MetadataJSON} {
+			if metadata != old && stringFromMap(parseJSONMap(metadata), "evidence_excerpt") != want || metadata == old && want != old {
+				t.Errorf("%q: %s", excerpt, metadata)
+			}
+		}
+		if kept := claim.EvidenceExcerpt == "old words" && claim.MetadataJSON == old; kept != (want == old) || !kept && claim.EvidenceExcerpt != want {
+			t.Errorf("%q: %+v", excerpt, claim)
+		}
+	}
+}
