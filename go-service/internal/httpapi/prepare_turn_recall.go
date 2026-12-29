@@ -1131,35 +1131,6 @@ func prepareTurnDirectEntityMentionRank(rawUserInput, characterName string, alia
 	return 0
 }
 
-// A knowledge-graph edge is not current merely because one endpoint appears in
-// the scene. It needs both endpoints, or an endpoint plus corroborating relation
-// or event terms. This prevents every historical edge of a current character
-// from consuming the relationship budget.
-func prepareTurnKGRecallEligible(query string, triple store.KGTriple) (bool, string) {
-	subjectMatched := prepareTurnRecallContainsAnchor(query, triple.Subject)
-	objectMatched := prepareTurnRecallContainsAnchor(query, triple.Object)
-	if subjectMatched && objectMatched {
-		return true, "both_endpoints_matched"
-	}
-	if subjectMatched || objectMatched {
-		complementaryEvidence := strings.TrimSpace(triple.Predicate)
-		if subjectMatched {
-			complementaryEvidence = strings.TrimSpace(complementaryEvidence + " " + triple.Object)
-		} else {
-			complementaryEvidence = strings.TrimSpace(triple.Subject + " " + complementaryEvidence)
-		}
-		if prepareTurnSupportRecallEligible(query, complementaryEvidence) {
-			return true, "endpoint_plus_relation_evidence"
-		}
-		return false, "single_endpoint_only"
-	}
-	line := strings.TrimSpace(triple.Subject + " " + triple.Predicate + " " + triple.Object)
-	if prepareTurnSupportRecallEligible(query, line) {
-		return true, "relation_event_evidence"
-	}
-	return false, "unrelated"
-}
-
 // Keep exact spellings and add Korean particle-free forms. This only expands
 // lexical candidates; it does not alter canonical text or entity identity.
 var prepareTurnRecallTermSuffixes = []string{"에게서는", "으로부터", "에서는", "에게서", "으로는", "까지는", "처럼", "부터", "까지", "보다", "에게", "에서", "으로", "은", "는", "이", "가", "을", "를", "와", "과", "도", "만", "로"}
@@ -2507,4 +2478,47 @@ type scoredMemory struct {
 	evidence   prepareTurnRecallEvidence
 	importance float64
 	recency    float64
+}
+
+// kgRelevance tells whether a relation matters to the query, and why.
+type kgRelevance struct {
+	eligible bool
+	reason   string
+}
+
+func prepareTurnKGRelevance(query string, relations []memoryRelationRecord) []kgRelevance {
+	names := normalizePrepareTurnEntityNeedle(query)
+	results := make([]kgRelevance, len(relations))
+	prepareTurnParallelFor(len(relations), func(i int) {
+		eligible, reason := prepareTurnKGRecallEligible(query, names, relations[i].SourceRow.(store.KGTriple))
+		results[i] = kgRelevance{eligible, reason}
+	})
+	return results
+}
+
+// prepareTurnKGRecallEligible checks one relation. names is the query as names
+// are compared.
+func prepareTurnKGRecallEligible(query, names string, triple store.KGTriple) (bool, string) {
+	named := func(entity string) bool {
+		entity = strings.TrimSpace(entity)
+		return entity != "" && strings.Contains(names, normalizePrepareTurnEntityNeedle(entity))
+	}
+	subject, object := named(triple.Subject), named(triple.Object)
+	evidence := triple.Subject + " " + triple.Predicate + " " + triple.Object
+	matched, missed := "relation_event_evidence", "unrelated"
+	switch {
+	case subject && object:
+		return true, "both_endpoints_matched"
+	case subject:
+		evidence = strings.TrimSpace(triple.Predicate) + " " + triple.Object
+	case object:
+		evidence = triple.Subject + " " + strings.TrimSpace(triple.Predicate)
+	}
+	if subject || object {
+		matched, missed = "endpoint_plus_relation_evidence", "single_endpoint_only"
+	}
+	if prepareTurnSupportRecallEligible(query, evidence) {
+		return true, matched
+	}
+	return false, missed
 }

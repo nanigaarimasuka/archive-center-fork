@@ -70,18 +70,3 @@ func startPrepareTurnRecallMemories(memories *prepareTurnPrefetch[[]store.Memory
 		return prepareTurnRecallMemories(general, nil), nil
 	})
 }
-
-// startPrepareTurnRetrievalDocuments builds the unified retrieval documents
-// beside the assembly, which needs them only at its end. The returned function
-// waits for them. The rows are only read, here and by the assembly.
-func startPrepareTurnRetrievalDocuments(sid string, memories []store.Memory, evidence []store.DirectEvidence, triples []store.KGTriple, episodes []store.EpisodeSummary, pack *store.ResumePack) func() []map[string]any {
-	documents := startPrepareTurnPrefetch(func() ([]map[string]any, error) {
-		safeMemories, _ := projectPrepareTurnGeneralMemories(memories)
-		safeEvidence, _ := filterPrepareTurnPerspectiveScopedEvidence(evidence, memories)
-		return buildUnifiedRetrievalDocuments(sid, safeMemories, safeEvidence, triples, episodes, pack, nil), nil
-	})
-	return func() []map[string]any {
-		rows, _, _ := documents.wait()
-		return rows
-	}
-}

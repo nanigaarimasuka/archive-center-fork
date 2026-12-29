@@ -462,7 +462,8 @@ func (run *prepareTurnAssembly) addKnowledge() {
 	run.fragmentStart = prepareTurnFactFragmentStart(&run.out)
 	run.kgLines = make([]string, 0, minInt(len(run.kgTriples), run.recallLimit))
 	kgReferenceTurn := prepareTurnMaxObservedTurn(run.chatLogs, nil)
-	for _, record := range run.common.KGRelations {
+	relevance := prepareTurnKGRelevance(run.relationshipQuery, run.common.KGRelations)
+	for i, record := range run.common.KGRelations {
 		t := record.SourceRow.(store.KGTriple)
 		if len(run.kgLines) >= run.recallLimit {
 			break
@@ -476,10 +477,9 @@ func (run *prepareTurnAssembly) addKnowledge() {
 		if relation == "-->" {
 			continue
 		}
-		eligible, reason := prepareTurnKGRecallEligible(run.relationshipQuery, t)
-		if !eligible {
+		if !relevance[i].eligible {
 			run.kgIrrelevantDropped++
-			if reason == "single_endpoint_only" {
+			if relevance[i].reason == "single_endpoint_only" {
 				run.kgSingleEndpointDropped++
 			}
 			continue
@@ -512,8 +512,8 @@ func (run *prepareTurnAssembly) addKnowledge() {
 		if t.ValidTo > 0 {
 			periodEnd = fmt.Sprintf("turn %d", t.ValidTo)
 		}
-		for i := seedStart; i < len(run.out.PriorityFactSeeds); i++ {
-			fact := &run.out.PriorityFactSeeds[i].Fact
+		for j := seedStart; j < len(run.out.PriorityFactSeeds); j++ {
+			fact := &run.out.PriorityFactSeeds[j].Fact
 			fact.attachReadingParts(&prepareTurnMemoryPart{
 				Key: "@relation_validity", Label: "relation validity",
 				Value: periodStart + " to " + periodEnd + "; historical support, not current-state authority; an unrecorded end does not establish ongoing validity",
@@ -1641,40 +1641,6 @@ func (run *prepareTurnAssembly) countResults() {
 	run.out.Counts["world_rule_collapsed_count"] = maxInt(len(run.worldRules)-len(run.worldRulesForInjection), 0)
 	run.out.Counts["block_count"] = len(run.out.Blocks)
 	run.out.Counts["total_chars"] = len([]rune(run.out.Text))
-	fallbackReason := "raw_chat_fallback_removed_use_input_context"
-	if len(run.actualMemoryLines)+len(run.protectedMemoryLines) > 0 {
-		fallbackReason = "memory_sufficient"
-	}
-	run.out.BudgetDecisions = map[string]any{
-		"policy_version":                              "rmg07.prepare_turn.bundle.v1",
-		"max_injection_chars":                         run.maxChars,
-		"final_budget_owner":                          extractionFirstNonEmpty(extractionStringFromAny(run.out.MemoryDeliveryPlan["final_budget_owner"]), "go_memory_delivery_plan"),
-		"memory_delivery_plan":                        run.out.MemoryDeliveryPlan,
-		"fallback_chat_log_included":                  strings.TrimSpace(run.out.FallbackText) != "",
-		"fallback_reason":                             fallbackReason,
-		"verbatim_support_active":                     run.out.ScopedVerbatimSupport.Active,
-		"verbatim_support_policy_version":             run.out.ScopedVerbatimSupport.PolicyVersion,
-		"section_count":                               len(run.out.Blocks),
-		"trimmed_count":                               len(run.out.Trimmed),
-		"status_vocabulary":                           []string{"off", "skeleton", "partial", "ready", "degraded"},
-		"canonical_state_hard_floor_enabled":          true,
-		"persona_recollection_support_only":           len(run.personaEntries) > 0,
-		"persona_recollection_priority":               "below_current_user_input_direct_evidence_and_canonical_state",
-		"character_private_recollection_private_lane": len(run.characterPrivateMemories) > 0,
-		"character_private_recollection_visibility":   "owner_private_not_player_visible_by_default",
-		"hierarchy_escalation":                        run.hierarchyEscalation.Trace,
-		"hierarchy_priority":                          "support_only_below_current_user_direct_evidence_and_canonical_state",
-		"t1a_enforced_ready":                          true,
-		"t1a_transition":                              "policy_only_to_enforced_shadow",
-	}
-	var documents []map[string]any
-	if run.input.Documents != nil {
-		documents = run.input.Documents()
-	}
-	bd := buildBudgetDecisions(documents, run.maxChars, run.recallLimit)
-	for k, v := range bd {
-		run.out.BudgetDecisions[k] = v
-	}
 	run.out.Counts["relationship_first_budget"] = map[string]any{
 		"version":          "p80a.v1",
 		"status":           "shadow_only",

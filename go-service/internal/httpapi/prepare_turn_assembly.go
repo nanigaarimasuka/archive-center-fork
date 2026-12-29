@@ -69,7 +69,6 @@ type prepareTurnAssemblyInput struct {
 	CharacterPrivateMemories     []store.ProtagonistEntityMemory
 	TopK, MaxChars               int
 	UserInput, Profile           string
-	Documents                    func() []map[string]any // built while the assembly runs; nil: none
 	VectorTrace, LanguageContext map[string]any
 	ProtectedSecretBudgetChars   int
 	knowledgeIndex               *prepareTurnKnowledgeIndexCache
@@ -201,110 +200,6 @@ func buildPrepareTurnAssembly(input prepareTurnAssemblyInput, assembleDelivery b
 	run.deliver()
 	run.countResults()
 	return run.finish()
-}
-
-func buildBudgetDecisions(docs []map[string]any, maxChars, recallLimit int) map[string]any {
-	status := "ready"
-	if len(docs) == 0 {
-		status = "off"
-	}
-	recallLimit = prepareTurnRecallLimit(recallLimit)
-
-	globalCap := prepareTurnTextBudget(maxChars)
-
-	canonHardFloor := 120
-	policy := q3PacketBudgetPolicy()
-	if caps, ok := policy["budget_caps"].(map[string]any); ok {
-		if v, ok := caps["canon_hard_floor"].(int); ok && v > 0 {
-			canonHardFloor = v
-		}
-	}
-
-	intentDefs := []struct {
-		name  string
-		tiers []string
-	}{
-		{"scene", []string{"memory", "episode", "chapter"}},
-		{"callback", []string{"arc", "saga", "memory"}},
-		{"resume", []string{"chapter", "arc", "saga"}},
-		{"canon", []string{"memory", "episode", "arc"}},
-	}
-
-	intentCapRatios := map[string]float64{
-		"scene":    0.40,
-		"callback": 0.25,
-		"resume":   0.20,
-		"canon":    0.15,
-	}
-
-	decisions := []map[string]any{}
-	globalSelectedChars := 0
-	canonSelectedChars := 0
-	reasonCounts := map[string]int{"tier_cap": 0}
-	for _, def := range intentDefs {
-		capChars := int(float64(globalCap) * intentCapRatios[def.name])
-
-		candidates := []map[string]any{}
-		for _, doc := range docs {
-			tier, _ := doc["tier"].(string)
-			for _, allowed := range def.tiers {
-				if tier == allowed {
-					candidates = append(candidates, doc)
-					break
-				}
-			}
-		}
-
-		runningTotal := 0
-		for i, cand := range candidates {
-			id, _ := cand["document_id"].(string)
-			text, _ := cand["text"].(string)
-			tier, _ := cand["tier"].(string)
-			charCost := len([]rune(text))
-
-			decision := "selected"
-			reason := "tier_match_selected"
-			if i >= recallLimit {
-				decision = "dropped"
-				reason = "tier_cap_exceeded"
-				reasonCounts["tier_cap"]++
-			} else {
-				runningTotal += charCost
-				globalSelectedChars += charCost
-				if def.name == "canon" {
-					canonSelectedChars += charCost
-				}
-			}
-
-			decisions = append(decisions, map[string]any{
-				"intent":              def.name,
-				"tier":                tier,
-				"document_id":         id,
-				"decision":            decision,
-				"reason":              reason,
-				"cap_scope":           def.name,
-				"char_cost":           charCost,
-				"running_total_chars": runningTotal,
-				"cap_chars":           capChars,
-			})
-		}
-	}
-
-	return map[string]any{
-		"version":                    "t1c.v1",
-		"mode":                       "read_only_surface",
-		"status":                     status,
-		"decision_count":             len(decisions),
-		"decisions":                  decisions,
-		"global_cap_chars":           globalCap,
-		"global_selected_chars":      globalSelectedChars,
-		"canon_floor_reserved_chars": canonHardFloor,
-		"canon_selected_chars":       canonSelectedChars,
-		"reason_counts":              reasonCounts,
-		"source_mapping":             "recall_result.intent_execution_shadow.budget_enforcement",
-		"source_event":               "budget_enforcement",
-		"source_counters":            []string{"decision_count", "global_cap_chars", "global_selected_chars", "canon_floor_reserved_chars", "canon_selected_chars", "reason_counts"},
-	}
 }
 
 func buildHierarchyEscapeHatch(support archivebridge.ScopedVerbatimSupport) map[string]any {

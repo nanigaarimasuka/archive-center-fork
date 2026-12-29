@@ -588,9 +588,6 @@ func TestPrepareTurnStoreBackedAssembly(t *testing.T) {
 			t.Fatalf("priority group retained the retired count ceiling: %#v", group)
 		}
 	}
-	if _, ok := injectionPack["budget_decisions"].(map[string]any); !ok {
-		t.Fatalf("injection_pack.budget_decisions is not an object")
-	}
 	if memoryText, _ := injectionPack["memory_text"].(string); !strings.Contains(memoryText, "Alice and Bob open the old manor door") {
 		t.Errorf("memory_text missing readable memory summary: %q", memoryText)
 	}

@@ -70,13 +70,6 @@ func TestPrepareTurnRelationshipAndWorldStateTraceSurface(t *testing.T) {
 	if counts["canonical_state_layers_filtered_count"] != float64(1) {
 		t.Fatalf("canonical_state_layers_filtered_count = %v, want 1", counts["canonical_state_layers_filtered_count"])
 	}
-	bd, ok := injectionPack["budget_decisions"].(map[string]any)
-	if !ok {
-		t.Fatalf("budget_decisions is not an object")
-	}
-	if bd["canonical_state_hard_floor_enabled"] != true {
-		t.Fatalf("canonical_state_hard_floor_enabled = %v, want true", bd["canonical_state_hard_floor_enabled"])
-	}
 }
 
 func TestPrepareTurnTM1aCanonicalConsistencyRecallDocumentsSurface(t *testing.T) {

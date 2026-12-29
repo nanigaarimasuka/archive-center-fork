@@ -53,13 +53,6 @@ func TestPrepareTurnCanonicalStateHardFloorFiltersStaleLayers(t *testing.T) {
 	if strings.Contains(canonText, "Stale rumor") || strings.Contains(canonText, "Low confidence") {
 		t.Fatalf("canon_text included stale/low-confidence layer: %q", canonText)
 	}
-	budget, ok := injectionPack["budget_decisions"].(map[string]any)
-	if !ok {
-		t.Fatalf("budget_decisions is not an object")
-	}
-	if budget["canonical_state_hard_floor_enabled"] != true {
-		t.Fatalf("canonical hard floor flag = %v, want true", budget["canonical_state_hard_floor_enabled"])
-	}
 	counts, ok := resp["counts"].(map[string]any)
 	if ok && counts["canonical_state_layers_filtered_count"] != float64(2) {
 		t.Fatalf("canonical_state_layers_filtered_count = %v, want 2", counts["canonical_state_layers_filtered_count"])

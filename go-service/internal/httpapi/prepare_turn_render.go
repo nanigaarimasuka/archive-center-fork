@@ -851,7 +851,6 @@ type prepareTurnInjectionAssembly struct {
 	Truncated                  bool
 	Blocks                     []prepareTurnInjectionBlock
 	Trimmed                    []map[string]any
-	BudgetDecisions            map[string]any
 	Counts                     map[string]any
 	LanguageContext            map[string]any
 	LanguageInjectionTrace     map[string]any
@@ -876,25 +875,6 @@ func buildInjectionPack(rawUserInput, inputContextText string, injectionEnabled,
 			"budget":  block.Budget,
 			"trimmed": block.Trimmed,
 		})
-	}
-
-	budgetDecisions := assembly.BudgetDecisions
-	if budgetDecisions == nil {
-		budgetDecisions = map[string]any{
-			"version":                    "t1c.v1",
-			"mode":                       "read_only_surface",
-			"status":                     "off",
-			"decision_count":             0,
-			"decisions":                  []map[string]any{},
-			"global_cap_chars":           6000,
-			"global_selected_chars":      0,
-			"canon_floor_reserved_chars": 120,
-			"canon_selected_chars":       0,
-			"reason_counts":              map[string]int{"tier_cap": 0},
-			"source_mapping":             "recall_result.intent_execution_shadow.budget_enforcement",
-			"source_event":               "budget_enforcement",
-			"source_counters":            []string{"decision_count", "global_cap_chars", "global_selected_chars", "canon_floor_reserved_chars", "canon_selected_chars", "reason_counts"},
-		}
 	}
 
 	var temporalPacket any
@@ -959,7 +939,6 @@ func buildInjectionPack(rawUserInput, inputContextText string, injectionEnabled,
 		"input_context_enabled":         inputContextEnabled,
 		"injection_truncated":           assembly.Truncated,
 		"input_context_truncated":       inputContextTruncated,
-		"budget_decisions":              budgetDecisions,
 		"section_blocks":                blockTrace,
 		"trimmed":                       assembly.Trimmed,
 		"counts":                        assembly.Counts,

@@ -925,18 +925,6 @@ func TestPrepareTurnGeneralProjectionKeepsMixedPublicEvidenceAndCanonicalProtect
 		t.Fatalf("general projection mutated the canonical typed/protected source: %#v", mixed)
 	}
 
-	documents := buildUnifiedRetrievalDocuments("session-public-projection", general, nil, nil, nil, nil, nil)
-	if len(documents) != 1 {
-		t.Fatalf("safe retrieval document count=%d, want 1", len(documents))
-	}
-	documentJSON := mustCompactJSON(documents[0])
-	if !strings.Contains(documentJSON, "bell") ||
-		strings.Contains(documentJSON, privateExcerpt) ||
-		strings.Contains(documentJSON, "Silver Fox") ||
-		strings.Contains(documentJSON, "Mira") {
-		t.Fatalf("safe retrieval document used canonical private text: %s", documentJSON)
-	}
-
 	privateChatText := "Mira privately named herself the Silver Fox."
 	assembly := buildPrepareTurnInjectionAssemblyWithBudget(prepareTurnAssemblyInput{
 		Memories:   []store.Memory{mixed, privateOnly},
@@ -945,7 +933,6 @@ func TestPrepareTurnGeneralProjectionKeepsMixedPublicEvidenceAndCanonicalProtect
 		MaxChars:   9000,
 		UserInput:  "bell ringing",
 		Profile:    "default",
-		Documents:  func() []map[string]any { return documents },
 		BudgetMode: "auto",
 		Perspective: testPrepareTurnAssemblyPerspective(map[string]any{
 			"_character_perspective_text":            "[Character Perspective]\n- Mira hesitates without revealing the reason.",

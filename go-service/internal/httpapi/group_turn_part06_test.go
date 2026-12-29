@@ -461,16 +461,6 @@ func TestPrepareTurnBundleKeepsEligibleMemoryWithoutChatLogFallback(t *testing.T
 	if fallbackText != "" {
 		t.Fatalf("fallback_text filled unused capacity despite an eligible memory: %q", fallbackText)
 	}
-	budget, ok := injectionPack["budget_decisions"].(map[string]any)
-	if !ok {
-		t.Fatalf("budget_decisions is not an object")
-	}
-	if budget["fallback_chat_log_included"] != false {
-		t.Errorf("fallback_chat_log_included = %v, want false", budget["fallback_chat_log_included"])
-	}
-	if budget["fallback_reason"] != "memory_sufficient" {
-		t.Errorf("fallback_reason = %v, want memory_sufficient", budget["fallback_reason"])
-	}
 	packCounts, ok := injectionPack["counts"].(map[string]any)
 	if !ok {
 		t.Fatalf("injection_pack.counts is not an object")
@@ -593,13 +583,13 @@ func TestRecentPrepareTurnRawTurnKeepsOnlyPreviousLogicalTurn(t *testing.T) {
 
 func TestPrepareTurnRelationshipRecallRejectsSingleEndpointHistory(t *testing.T) {
 	query := "Alice and Eve inspect the sealed gate."
-	if ok, reason := prepareTurnKGRecallEligible(query, store.KGTriple{Subject: "Alice", Predicate: "met", Object: "Rowan"}); ok || reason != "single_endpoint_only" {
+	if ok, reason := prepareTurnKGRecallEligible(query, normalizePrepareTurnEntityNeedle(query), store.KGTriple{Subject: "Alice", Predicate: "met", Object: "Rowan"}); ok || reason != "single_endpoint_only" {
 		t.Fatalf("single-endpoint historical edge accepted: ok=%v reason=%q", ok, reason)
 	}
-	if ok, reason := prepareTurnKGRecallEligible(query, store.KGTriple{Subject: "Alice", Predicate: "trusts", Object: "Eve"}); !ok || reason != "both_endpoints_matched" {
+	if ok, reason := prepareTurnKGRecallEligible(query, normalizePrepareTurnEntityNeedle(query), store.KGTriple{Subject: "Alice", Predicate: "trusts", Object: "Eve"}); !ok || reason != "both_endpoints_matched" {
 		t.Fatalf("current two-endpoint edge rejected: ok=%v reason=%q", ok, reason)
 	}
-	if ok, reason := prepareTurnKGRecallEligible(query, store.KGTriple{Subject: "Alice", Predicate: "carries", Object: "sealed key"}); !ok || reason != "endpoint_plus_relation_evidence" {
+	if ok, reason := prepareTurnKGRecallEligible(query, normalizePrepareTurnEntityNeedle(query), store.KGTriple{Subject: "Alice", Predicate: "carries", Object: "sealed key"}); !ok || reason != "endpoint_plus_relation_evidence" {
 		t.Fatalf("endpoint plus event evidence rejected: ok=%v reason=%q", ok, reason)
 	}
 

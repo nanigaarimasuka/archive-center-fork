@@ -155,7 +155,6 @@ type prepareTurnRun struct {
 
 	// From assembleMemory.
 	injectionAssembly            prepareTurnInjectionAssembly
-	retrievalDocuments           func() []map[string]any
 	memoryDeliveryText           string
 	activeInteractionPublicText  string
 	activeInteractionGuardedText string
@@ -931,7 +930,6 @@ func (run *prepareTurnRun) assemblyInput(perspective *prepareTurnAssemblyPerspec
 		MaxChars:                   run.memoryInjectionBudget,
 		UserInput:                  run.rawUserInput,
 		Profile:                    run.profile,
-		Documents:                  run.retrievalDocuments,
 		VectorTrace:                run.vectorShadow,
 		LanguageContext:            run.languageContext,
 		BudgetMode:                 stringPtrValue(run.req.Settings.MemoryDeliveryBudgetMode, "auto"),
@@ -1147,14 +1145,10 @@ func (run *prepareTurnRun) reportRetrievalMethods() {
 // assembleMemory writes the memory text within its budget.
 func (run *prepareTurnRun) assembleMemory() {
 	run.injectionAssembly = prepareTurnInjectionAssembly{}
-	run.retrievalDocuments = func() []map[string]any { return []map[string]any{} }
 	injectionStartedAt := time.Now()
 	assemblyTiming := newBackendTimingTrace("prepare_turn.memory_assembly_timing.v1")
-	if !run.degraded {
-		run.retrievalDocuments = startPrepareTurnRetrievalDocuments(run.sid, run.memories, run.evidence, run.kgTriples, run.episodeSums, run.resumePack)
-		if run.injectionEnabled && run.memoryInjectionBudget > 0 {
-			run.assembleInjectedMemory(injectionStartedAt, assemblyTiming)
-		}
+	if !run.degraded && run.injectionEnabled && run.memoryInjectionBudget > 0 {
+		run.assembleInjectedMemory(injectionStartedAt, assemblyTiming)
 	}
 	run.reportRetrievalMethods()
 	run.memoryDeliveryText = extractionStringFromAny(run.injectionAssembly.MemoryDeliveryPlan["final_text"])
