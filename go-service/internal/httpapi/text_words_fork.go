@@ -11,7 +11,7 @@ func lowerWords(text string) string {
 	if collapsedText(text) {
 		return text
 	}
-	return foldWords(text, unicode.ToLower)
+	return foldWords(text, lowerRune)
 }
 
 // normalizeArtifactDedupeText is lowerWords with plain quotation marks and
@@ -25,7 +25,7 @@ func normalizeArtifactDedupeText(text string) string {
 			case '\u2018', '\u2019', '\u2032':
 				return '\''
 			}
-			return unicode.ToLower(r)
+			return lowerRune(r)
 		})
 	}
 	return strings.Trim(text, " \t\r\n.,;:!?\"'`()[]{}")

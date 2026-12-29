@@ -1149,12 +1149,22 @@ func prepareTurnRecallTermForms(term string) []string {
 	return []string{term}
 }
 
+// recallSuffixesByEnd are prepareTurnRecallTermSuffixes by their last syllable.
+var recallSuffixesByEnd = func() map[string][]string {
+	byEnd := map[string][]string{}
+	for _, suffix := range prepareTurnRecallTermSuffixes {
+		end := suffix[len(suffix)-3:]
+		byEnd[end] = append(byEnd[end], suffix)
+	}
+	return byEnd
+}()
+
 // prepareTurnRecallTermStem returns a Korean word without its particle.
 func prepareTurnRecallTermStem(term string) (string, bool) {
 	if len(term) < 3 || !hangulSyllableAt(term, len(term)-3) {
 		return "", false // every suffix ends in Hangul
 	}
-	for _, suffix := range prepareTurnRecallTermSuffixes {
+	for _, suffix := range recallSuffixesByEnd[term[len(term)-3:]] {
 		if stem, ok := strings.CutSuffix(term, suffix); ok && len(stem) >= len("가가") && allHangulSyllables(stem) {
 			return stem, true
 		}
@@ -1171,8 +1181,13 @@ func allHangulSyllables(text string) bool {
 	return true
 }
 
-// recallTermSets are the sets of terms that prepareTurnRecallTerms fills.
-var recallTermSets = sync.Pool{New: func() any { return map[string]bool{} }}
+// recallTermBuffers are what recallTermsOf works with.
+var recallTermBuffers = sync.Pool{New: func() any { return &recallTermBuffer{seen: map[string]bool{}} }}
+
+type recallTermBuffer struct {
+	seen  map[string]bool // true: as a word, false: only as a form
+	terms []string
+}
 
 func prepareTurnRecallTerms(text string) []string {
 	return recallTermsOf(strings.FieldsFuncSeq(lowerText(text), prepareTurnRecallTermBreak))
@@ -1182,12 +1197,8 @@ func prepareTurnRecallTerms(text string) []string {
 func recallTermsOf(words iter.Seq[string]) []string {
 	// Every distinct word adds its forms, also when an earlier word's form
 	// already equals it: the terms must not depend on the order of the words.
-	seen := recallTermSets.Get().(map[string]bool) // true: as a word, false: only as a form
-	defer func() {
-		clear(seen)
-		recallTermSets.Put(seen)
-	}()
-	out := []string{}
+	buffer := recallTermBuffers.Get().(*recallTermBuffer)
+	seen, terms := buffer.seen, buffer.terms[:0]
 	for term := range words {
 		isWord, isForm := seen[term]
 		if isWord {
@@ -1195,15 +1206,21 @@ func recallTermsOf(words iter.Seq[string]) []string {
 		}
 		seen[term] = true
 		if !isForm {
-			out = append(out, term)
+			terms = append(terms, term)
 		}
 		if stem, ok := prepareTurnRecallTermStem(term); ok {
 			if _, known := seen[stem]; !known {
 				seen[stem] = false
-				out = append(out, stem)
+				terms = append(terms, stem)
 			}
 		}
 	}
+	out := make([]string, len(terms))
+	copy(out, terms)
+	clear(seen)
+	clear(terms) // keeps no text alive
+	buffer.terms = terms
+	recallTermBuffers.Put(buffer)
 	return out
 }
 

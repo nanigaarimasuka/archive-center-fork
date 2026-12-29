@@ -23,22 +23,52 @@ func hangulSyllableAt(text string, i int) bool {
 	return false
 }
 
-// lowerText is strings.ToLower. Prepared texts are mostly Hangul and already
-// lower case; those are returned as they are, without looking up the case of
-// every character.
+// lowerText is strings.ToLower for texts that are mostly Hangul, which has no
+// case: only other characters are looked up, and a text that is lower case
+// already is returned as it is.
 func lowerText(text string) string {
+	var out strings.Builder
+	written := 0 // text[:written] is in out
 	for i := 0; i < len(text); {
 		c := text[i]
-		switch {
-		case c < utf8.RuneSelf && (c < 'A' || c > 'Z'):
+		if c < utf8.RuneSelf {
+			if c >= 'A' && c <= 'Z' {
+				if out.Cap() == 0 {
+					out.Grow(len(text))
+				}
+				out.WriteString(text[written:i])
+				out.WriteByte(c + 'a' - 'A')
+				written = i + 1
+			}
 			i++
-		case hangulSyllableAt(text, i):
-			i += 3
-		default:
-			return strings.ToLower(text)
+			continue
 		}
+		if hangulSyllableAt(text, i) {
+			i += 3
+			continue
+		}
+		r, size := utf8.DecodeRuneInString(text[i:])
+		if lower := lowerRune(r); lower != r || r == utf8.RuneError && size == 1 {
+			out.WriteString(text[written:i])
+			out.WriteRune(lower)
+			written = i + size
+		}
+		i += size
 	}
-	return text
+	if written == 0 {
+		return text
+	}
+	out.WriteString(text[written:])
+	return out.String()
+}
+
+// lowerRune is unicode.ToLower, without a lookup for punctuation and for East
+// Asian characters.
+func lowerRune(r rune) rune {
+	if r >= 0x2000 && r < 0x2070 || r >= 0x3000 && r < 0xA000 {
+		return r
+	}
+	return unicode.ToLower(r)
 }
 
 // collapsedText reports whether text is lower case with single spaces between
