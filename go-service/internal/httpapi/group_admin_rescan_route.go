@@ -63,7 +63,7 @@ func (s *Server) handleAdminRescan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now().UTC()
-	s.saveAuditLogBestEffort(r.Context(), &store.AuditLog{
+	auditWritten := s.saveAuditLogBestEffort(r.Context(), &store.AuditLog{
 		ChatSessionID: sid,
 		EventType:     "admin_rescan",
 		TargetType:    "session",
@@ -80,7 +80,7 @@ func (s *Server) handleAdminRescan(w http.ResponseWriter, r *http.Request) {
 		Source:    s.storeWriteSource(),
 		CreatedAt: now,
 	})
-	result["audit_written"] = true
+	result["audit_written"] = auditWritten
 	result["changed_at"] = now
 	writeJSON(w, http.StatusOK, result)
 }

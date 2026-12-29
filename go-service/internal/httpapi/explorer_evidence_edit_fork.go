@@ -56,7 +56,7 @@ func (s *Server) handlePatchEvidenceTransition(w http.ResponseWriter, r *http.Re
 	if updated.EvidenceText != evidence.EvidenceText || adminEvidenceVectorEligible(updated) != adminEvidenceVectorEligible(evidence) {
 		vectorSync = s.enqueueEditedDirectEvidenceVector(r.Context(), sid, updated, changedAt)
 	}
-	s.saveAuditLogBestEffort(r.Context(), &store.AuditLog{
+	auditWritten := s.saveAuditLogBestEffort(r.Context(), &store.AuditLog{
 		ChatSessionID: sid,
 		EventType:     "manual_edit",
 		TargetType:    "direct_evidence",
@@ -96,7 +96,7 @@ func (s *Server) handlePatchEvidenceTransition(w http.ResponseWriter, r *http.Re
 		"action":           action,
 		"updated_fields":   edit.updatedFields,
 		"changed_at":       changedAt,
-		"audit_written":    true,
+		"audit_written":    auditWritten,
 		"vector_sync":      vectorSync,
 	})
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"net/http"
 	"strconv"
@@ -72,14 +73,20 @@ func (s *Server) handleAuditGet(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Server) saveAuditLogBestEffort(ctx context.Context, audit *store.AuditLog) {
+// saveAuditLogBestEffort tells whether the entry was written. What it is about
+// has been done already, so a failure is only logged.
+func (s *Server) saveAuditLogBestEffort(ctx context.Context, audit *store.AuditLog) bool {
 	if s == nil || s.Store == nil || audit == nil {
-		return
+		return false
 	}
 	if audit.CreatedAt.IsZero() {
 		audit.CreatedAt = time.Now().UTC()
 	}
-	_ = s.Store.SaveAuditLog(ctx, audit)
+	err := s.Store.SaveAuditLog(ctx, audit)
+	if err != nil && !errors.Is(err, store.ErrNotEnabled) {
+		slog.Warn("audit entry was not written", "event_type", audit.EventType, "error", err)
+	}
+	return err == nil
 }
 
 func (s *Server) handleFeedbackPost(w http.ResponseWriter, r *http.Request) {

@@ -272,7 +272,7 @@ func (s *Server) handleAdminVectorOrphanAudit(w http.ResponseWriter, r *http.Req
 	}
 	report := s.adminVectorOrphanAudit(r.Context(), sid, deleteOrphans)
 	now := time.Now().UTC()
-	s.saveAuditLogBestEffort(r.Context(), &store.AuditLog{
+	auditWritten := s.saveAuditLogBestEffort(r.Context(), &store.AuditLog{
 		ChatSessionID: sid,
 		EventType:     "admin_vector_orphan_audit",
 		TargetType:    adminAuditTargetType(sid),
@@ -285,7 +285,7 @@ func (s *Server) handleAdminVectorOrphanAudit(w http.ResponseWriter, r *http.Req
 		Source:    s.storeWriteSource(),
 		CreatedAt: now,
 	})
-	report["audit_written"] = true
+	report["audit_written"] = auditWritten
 	report["changed_at"] = now
 	writeJSON(w, http.StatusOK, report)
 }
@@ -459,7 +459,7 @@ func (s *Server) handleAdminDedupeCleanup(w http.ResponseWriter, r *http.Request
 	}
 	report := s.adminDedupeCleanup(r.Context(), sid, apply)
 	now := time.Now().UTC()
-	s.saveAuditLogBestEffort(r.Context(), &store.AuditLog{
+	auditWritten := s.saveAuditLogBestEffort(r.Context(), &store.AuditLog{
 		ChatSessionID: sid,
 		EventType:     "admin_dedupe_cleanup",
 		TargetType:    adminAuditTargetType(sid),
@@ -472,7 +472,7 @@ func (s *Server) handleAdminDedupeCleanup(w http.ResponseWriter, r *http.Request
 		Source:    s.storeWriteSource(),
 		CreatedAt: now,
 	})
-	report["audit_written"] = true
+	report["audit_written"] = auditWritten
 	report["changed_at"] = now
 	writeJSON(w, http.StatusOK, report)
 }

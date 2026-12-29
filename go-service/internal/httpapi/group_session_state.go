@@ -168,7 +168,10 @@ func (s *Server) handleSessionState(w http.ResponseWriter, r *http.Request) {
 	referenceTurn := resolveCharacterReferenceTurn(activeStates, storylines, characters)
 	recentText, recentKeywords := characterRecentMentionSignalFromLogs(snapshot.RecentChatLogs, referenceTurn)
 	if !snapshot.SingleConnection && len(snapshot.RecentChatLogs) == 0 {
-		recentText, recentKeywords = s.characterRecentMentionSignal(ctx, sid, referenceTurn)
+		if recentText, recentKeywords, err = s.characterRecentMentionSignal(ctx, sid, referenceTurn); err != nil {
+			writeInternalError(w, err.Error())
+			return
+		}
 	}
 	characterItems := characterResponseItems(characters, characterEvents, referenceTurn, recentText, recentKeywords)
 	omittedCharacters := characterOmittedCount(characters, characterItems)

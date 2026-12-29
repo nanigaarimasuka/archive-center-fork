@@ -120,7 +120,7 @@ func (s *Server) handlePatchMemory(w http.ResponseWriter, r *http.Request) {
 	if patch.SummaryJSON != nil && updatedMemory.SummaryJSON != mem.SummaryJSON {
 		vectorSync = s.enqueueEditedMemoryVector(r.Context(), sid, updatedMemory, changedAt)
 	}
-	s.saveAuditLogBestEffort(r.Context(), &store.AuditLog{
+	auditWritten := s.saveAuditLogBestEffort(r.Context(), &store.AuditLog{
 		ChatSessionID: sid,
 		EventType:     "manual_edit",
 		TargetType:    "memory",
@@ -155,7 +155,7 @@ func (s *Server) handlePatchMemory(w http.ResponseWriter, r *http.Request) {
 		"target_id":        memoryID,
 		"updated_fields":   updatedFields,
 		"changed_at":       changedAt,
-		"audit_written":    true,
+		"audit_written":    auditWritten,
 		"vector_sync":      vectorSync,
 	})
 }
@@ -347,7 +347,7 @@ func (s *Server) handlePatchKGTriple(w http.ResponseWriter, r *http.Request) {
 		writeExplorerEditError(w, "PATCH /explorer/kg_triples/{triple_id}", err)
 		return
 	}
-	s.saveAuditLogBestEffort(r.Context(), &store.AuditLog{
+	auditWritten := s.saveAuditLogBestEffort(r.Context(), &store.AuditLog{
 		ChatSessionID: sid,
 		EventType:     "manual_edit",
 		TargetType:    "kg_triple",
@@ -377,7 +377,7 @@ func (s *Server) handlePatchKGTriple(w http.ResponseWriter, r *http.Request) {
 		"target_id":        tripleID,
 		"updated_fields":   updatedFields,
 		"changed_at":       changedAt,
-		"audit_written":    true,
+		"audit_written":    auditWritten,
 	})
 }
 
@@ -703,7 +703,7 @@ func (s *Server) handleDeleteMemoryMutation(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	vectorCleanup := s.deleteMemoryVectorDocument(r.Context(), sid, mem)
-	s.saveAuditLogBestEffort(r.Context(), &store.AuditLog{
+	auditWritten := s.saveAuditLogBestEffort(r.Context(), &store.AuditLog{
 		ChatSessionID: sid,
 		EventType:     "manual_delete",
 		TargetType:    "memory",
@@ -739,7 +739,7 @@ func (s *Server) handleDeleteMemoryMutation(w http.ResponseWriter, r *http.Reque
 		"target_id":        memoryID,
 		"deleted":          true,
 		"changed_at":       changedAt,
-		"audit_written":    true,
+		"audit_written":    auditWritten,
 		"vector_cleanup":   vectorCleanup,
 	})
 }
@@ -824,7 +824,7 @@ func (s *Server) handleDeleteDirectEvidenceMutation(w http.ResponseWriter, r *ht
 		return
 	}
 	vectorCleanup := s.deleteDerivedArtifactVectorDocuments(r.Context(), sid, "evidence", recordID)
-	s.saveAuditLogBestEffort(r.Context(), &store.AuditLog{
+	auditWritten := s.saveAuditLogBestEffort(r.Context(), &store.AuditLog{
 		ChatSessionID: sid,
 		EventType:     "manual_delete",
 		TargetType:    "direct_evidence",
@@ -862,7 +862,7 @@ func (s *Server) handleDeleteDirectEvidenceMutation(w http.ResponseWriter, r *ht
 		"target_id":        recordID,
 		"deleted":          true,
 		"changed_at":       changedAt,
-		"audit_written":    true,
+		"audit_written":    auditWritten,
 		"vector_cleanup":   vectorCleanup,
 	})
 }
@@ -905,7 +905,7 @@ func (s *Server) handleDeleteKGTripleMutation(w http.ResponseWriter, r *http.Req
 		writeInternalError(w, err.Error())
 		return
 	}
-	s.saveAuditLogBestEffort(r.Context(), &store.AuditLog{
+	auditWritten := s.saveAuditLogBestEffort(r.Context(), &store.AuditLog{
 		ChatSessionID: sid,
 		EventType:     "manual_delete",
 		TargetType:    "kg_triple",
@@ -935,6 +935,6 @@ func (s *Server) handleDeleteKGTripleMutation(w http.ResponseWriter, r *http.Req
 		"target_id":        tripleID,
 		"deleted":          true,
 		"changed_at":       changedAt,
-		"audit_written":    true,
+		"audit_written":    auditWritten,
 	})
 }

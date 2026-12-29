@@ -526,7 +526,7 @@ func (run *adminReindexRun) finish() (map[string]any, error) {
 		postIntegrityStatus = "pending_outbox_readback"
 	}
 	now := time.Now().UTC()
-	run.s.saveAuditLogBestEffort(run.ctx, &store.AuditLog{
+	auditWritten := run.s.saveAuditLogBestEffort(run.ctx, &store.AuditLog{
 		ChatSessionID: run.sid,
 		EventType:     "admin_reindex",
 		TargetType:    adminAuditTargetType(run.sid),
@@ -611,7 +611,7 @@ func (run *adminReindexRun) finish() (map[string]any, error) {
 			"before_after_required": true,
 			"report_scope":          "search quality before/after reindex",
 		},
-		"audit_written": true,
+		"audit_written": auditWritten,
 		"changed_at":    now,
 		"background":    run.background,
 		"note":          "reindex replayed canonical committed memory admissions through the durable vector outbox and retained world-rule maintenance",

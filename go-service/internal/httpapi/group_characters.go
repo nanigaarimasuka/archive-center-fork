@@ -5,8 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -47,7 +49,12 @@ func (s *Server) handleCharactersGet(w http.ResponseWriter, r *http.Request) {
 	items = projection.States
 	events = projection.Events
 	referenceTurn := s.characterReferenceTurn(r.Context(), sid, items)
-	recentMentionText, recentMentionKeywords := s.characterRecentMentionSignal(r.Context(), sid, referenceTurn)
+	recentMentionText, recentMentionKeywords, err := s.characterRecentMentionSignal(r.Context(), sid, referenceTurn)
+	if err != nil {
+		// Without the recent text, characters would be left out as forgotten.
+		writeInternalError(w, err.Error())
+		return
+	}
 	characters := characterResponseItems(items, events, referenceTurn, recentMentionText, recentMentionKeywords)
 	for _, character := range characters {
 		name := strings.TrimSpace(stringFromMap(character, "character_name"))
@@ -57,30 +64,10 @@ func (s *Server) handleCharactersGet(w http.ResponseWriter, r *http.Request) {
 			character["stable_entity_id"] = stableID
 		}
 	}
-	identityLinks := []map[string]any{}
-	if reader, ok := s.Store.(store.EntityIdentityCatalogReader); ok {
-		if links, readErr := reader.ListReviewedEntityIdentityLinks(r.Context(), sid); readErr == nil {
-			labels := map[string]string{}
-			characterIDs := map[string]bool{}
-			if identities, identityErr := reader.ListActiveEntityIdentities(r.Context(), sid); identityErr == nil {
-				for _, identity := range identities {
-					labels[identity.StableEntityID] = identity.CanonicalLabel
-					if identity.EntityKind == "character" {
-						characterIDs[identity.StableEntityID] = true
-					}
-				}
-			}
-			for _, link := range links {
-				if !characterIDs[link.SourceEntityID] || !characterIDs[link.TargetEntityID] {
-					continue
-				}
-				identityLinks = append(identityLinks, map[string]any{
-					"link_id": link.LinkID, "source_entity_id": link.SourceEntityID,
-					"source_label": labels[link.SourceEntityID], "target_entity_id": link.TargetEntityID,
-					"target_label": labels[link.TargetEntityID], "link_state": link.LinkState,
-				})
-			}
-		}
+	identityLinks, err := s.characterIdentityLinkItems(r.Context(), sid)
+	if err != nil {
+		writeInternalError(w, err.Error())
+		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":          "ok",
@@ -90,6 +77,27 @@ func (s *Server) handleCharactersGet(w http.ResponseWriter, r *http.Request) {
 		"count":           len(characters),
 		"omitted_count":   characterOmittedCount(items, characters),
 	})
+}
+
+// characterIdentityLinkItems lists which characters a user has joined.
+func (s *Server) characterIdentityLinkItems(ctx context.Context, sid string) ([]map[string]any, error) {
+	out := []map[string]any{}
+	catalog, err := s.characterIdentityCatalogForSession(ctx, sid)
+	if errors.Is(err, store.ErrNotEnabled) || errors.Is(err, store.ErrNotFound) {
+		return out, nil
+	}
+	for _, link := range catalog.Links {
+		source, known := catalog.Identities[link.SourceEntityID]
+		target, alsoKnown := catalog.Identities[link.TargetEntityID]
+		if known && alsoKnown {
+			out = append(out, map[string]any{
+				"link_id": link.LinkID, "source_entity_id": link.SourceEntityID,
+				"source_label": source.CanonicalLabel, "target_entity_id": link.TargetEntityID,
+				"target_label": target.CanonicalLabel, "link_state": link.LinkState,
+			})
+		}
+	}
+	return out, err
 }
 
 const characterIdentityManualMergeContract = "character_identity_manual_merge.v1"
@@ -701,45 +709,23 @@ func (s *Server) characterReferenceTurn(ctx context.Context, sid string, charact
 	return ref
 }
 
-func (s *Server) characterRecentMentionSignal(ctx context.Context, sid string, referenceTurn int) (string, map[string]struct{}) {
+func (s *Server) characterRecentMentionSignal(ctx context.Context, sid string, referenceTurn int) (string, map[string]struct{}, error) {
 	if s.Store == nil || sid == "" || referenceTurn <= 0 {
-		return "", map[string]struct{}{}
+		return "", map[string]struct{}{}, nil
 	}
-	fromTurn := referenceTurn - 2
-	if fromTurn < 0 {
-		fromTurn = 0
+	logs, err := s.Store.ListChatLogs(ctx, sid, max(referenceTurn-2, 0), 0)
+	if err != nil && !errors.Is(err, store.ErrNotEnabled) {
+		return "", map[string]struct{}{}, err
 	}
-	logs, err := s.Store.ListChatLogs(ctx, sid, fromTurn, 0)
-	if err != nil {
-		return "", map[string]struct{}{}
-	}
-	sort.SliceStable(logs, func(i, j int) bool {
-		if logs[i].TurnIndex != logs[j].TurnIndex {
-			return logs[i].TurnIndex > logs[j].TurnIndex
-		}
-		return logs[i].ID > logs[j].ID
-	})
-	if len(logs) > 8 {
-		logs = logs[:8]
-	}
-	parts := []string{}
-	for _, log := range logs {
-		if text := strings.TrimSpace(log.Content); text != "" {
-			parts = append(parts, text)
-		}
-	}
-	recentText := strings.Join(parts, " ")
-	return recentText, extractCharacterRecentKeywords(recentText)
+	text, keywords := characterRecentMentionSignalFromLogs(logs, referenceTurn)
+	return text, keywords, nil
 }
 
 func characterRecentMentionSignalFromLogs(logs []store.ChatLog, referenceTurn int) (string, map[string]struct{}) {
 	if referenceTurn <= 0 {
 		return "", map[string]struct{}{}
 	}
-	fromTurn := referenceTurn - 2
-	if fromTurn < 0 {
-		fromTurn = 0
-	}
+	fromTurn := max(referenceTurn-2, 0)
 	filtered := make([]store.ChatLog, 0, len(logs))
 	for _, log := range logs {
 		if log.TurnIndex < fromTurn {
@@ -861,10 +847,7 @@ func characterStaleSnapshotIn(item store.CharacterState, recentEvents []store.Ch
 	gapInt := 0
 	var gap any
 	if referenceTurn > 0 && lastObserved > 0 {
-		gapInt = referenceTurn - lastObserved
-		if gapInt < 0 {
-			gapInt = 0
-		}
+		gapInt = max(referenceTurn-lastObserved, 0)
 		gap = gapInt
 	}
 	anchors := []string{}
@@ -963,10 +946,6 @@ func descriptorRecentlyRementioned(name string, rawRecentText string, recentKeyw
 			genericHit = true
 			break
 		}
-		if rawRecentText != "" && strings.Contains(rawRecentText, token) {
-			genericHit = true
-			break
-		}
 	}
 	if !genericHit {
 		return false
@@ -987,14 +966,7 @@ func descriptorRecentlyRementioned(name string, rawRecentText string, recentKeyw
 			overlap++
 		}
 	}
-	required := 1
-	if len(nonGeneric) > 1 {
-		required = 2
-		if len(nonGeneric) < required {
-			required = len(nonGeneric)
-		}
-	}
-	return overlap >= required
+	return overlap >= min(len(nonGeneric), 2)
 }
 
 func extractCharacterRecentKeywords(text string) map[string]struct{} {
@@ -1065,10 +1037,10 @@ func looksLikeTransientCharacterName(name string) bool {
 	if text == "" {
 		return true
 	}
-	lower := strings.ToLower(text)
-	transientTokens := []string{"unknown", "unnamed", "npc", "woman", "man", "girl", "boy", "person", "voice", "figure", "descriptor"}
-	for _, token := range transientTokens {
-		if strings.Contains(lower, token) {
+	// Whole words, with or without a number: Norman is no man.
+	for _, word := range splitCharacterDescriptorTokens(text) {
+		switch strings.TrimRight(word, "0123456789") {
+		case "unknown", "unnamed", "npc", "woman", "man", "girl", "boy", "person", "voice", "figure", "descriptor":
 			return true
 		}
 	}
@@ -1123,10 +1095,6 @@ func hasSurfaceValue(value any) bool {
 	switch v := value.(type) {
 	case string:
 		return strings.TrimSpace(v) != ""
-	case []any:
-		return len(v) > 0
-	case map[string]any:
-		return len(v) > 0
 	default:
 		rv := reflect.ValueOf(value)
 		switch rv.Kind() {
@@ -1165,17 +1133,7 @@ func filledAxes(payloads map[string]any) []string {
 
 func filledAxesInOrder(payloads map[string]any, order ...string) []string {
 	out := []string{}
-	seen := map[string]bool{}
 	for _, key := range order {
-		seen[key] = true
-		if hasSurfaceValue(payloads[key]) {
-			out = append(out, key)
-		}
-	}
-	for _, key := range sortedMapKeys(payloads) {
-		if seen[key] {
-			continue
-		}
 		if hasSurfaceValue(payloads[key]) {
 			out = append(out, key)
 		}
@@ -1205,12 +1163,8 @@ func cleanShadowText(value any, maxLen int) string {
 		return ""
 	case string:
 		return truncateRunes(strings.Join(strings.Fields(v), " "), maxLen)
-	case float64, bool, int, int64:
-		return truncateRunes(strings.TrimSpace(compactJSONForShadow(v, maxLen)), maxLen)
-	case map[string]any, []any:
-		return truncateRunes(strings.TrimSpace(compactJSONForShadow(v, maxLen)), maxLen)
 	default:
-		return truncateRunes(strings.Join(strings.Fields(strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(strings.TrimSpace(compactJSONForShadow(v, maxLen)), "\n", " "), "\t", " "))), " "), maxLen)
+		return truncateRunes(strings.TrimSpace(compactJSONForShadow(v, maxLen)), maxLen)
 	}
 }
 
@@ -1346,7 +1300,7 @@ func buildCharacterRelationshipLane(item store.CharacterState) map[string]any {
 		"primary_target":           mapStringOrNil(preferred, "target"),
 		"primary_descriptor_bands": mapAnyOrEmptyStringSlice(preferred, "descriptor_bands"),
 		"protagonist_relation":     protagonist,
-		"other_relations":          limitMapSlice(secondary, 5),
+		"other_relations":          mapSliceToAny(secondary),
 		"items":                    mapSliceToAny(ordered),
 	}
 }
@@ -1416,7 +1370,7 @@ func buildDynamicCharacterDigest(item store.CharacterState, snapshot map[string]
 	}
 	relationshipItems := mapAnySlice(relationshipLane["items"])
 	relationshipDescriptorLane := []map[string]any{}
-	for _, entry := range relationshipItems[:minInt(len(relationshipItems), 4)] {
+	for _, entry := range relationshipItems[:min(len(relationshipItems), 4)] {
 		relationshipDescriptorLane = append(relationshipDescriptorLane, map[string]any{
 			"target":           entry["target"],
 			"summary_text":     entry["summary_text"],
@@ -1440,11 +1394,10 @@ func buildDynamicCharacterDigest(item store.CharacterState, snapshot map[string]
 	var relationshipSurface any
 	if preferredRelation != nil {
 		relationshipSurface = preferredRelation
-	} else if len(relationshipItems) > 0 {
-		relationshipSurface = relationshipItems
 	} else if st, ok := relationshipLane["summary_text"].(string); ok && strings.TrimSpace(st) != "" {
 		relationshipSurface = st
 	}
+	milestones := characterMilestoneLedger(recentEvents)
 	axes := map[string]any{"current_status": currentStatus, "relationship_surface": relationshipSurface, "latest_interaction_anchor": latestAnchor}
 	return map[string]any{
 		"surface_version":              "cc14b.v1",
@@ -1466,7 +1419,7 @@ func buildDynamicCharacterDigest(item store.CharacterState, snapshot map[string]
 		"other_relations":              relationshipLane["other_relations"],
 		"relationship_descriptor_lane": mapSliceToAny(relationshipDescriptorLane),
 		"latest_interaction_anchor":    latestAnchor,
-		"milestone_ledger":             characterMilestoneLedger(recentEvents),
+		"milestone_ledger":             milestones,
 		"digest_budget": map[string]any{
 			"policy":                     "priority_capped",
 			"relationship_lane_cap":      4,
@@ -1474,7 +1427,7 @@ func buildDynamicCharacterDigest(item store.CharacterState, snapshot map[string]
 			"milestone_read_window":      8,
 			"milestone_selection_policy": "latest_plus_priority_events",
 			"relationship_lane_used":     len(relationshipDescriptorLane),
-			"milestones_used":            len(characterMilestoneLedger(recentEvents)),
+			"milestones_used":            len(milestones),
 		},
 		"recent_change_summary": recentChangeSummary(latestAnchor),
 		"source_turn":           snapshot["last_observed_turn"],
@@ -1658,44 +1611,24 @@ func characterMilestoneLedger(events []store.CharacterEvent) []any {
 		selected = append(selected, candidate)
 	}
 
+	// The latest one, then the most important ones, the later first.
 	appendCandidate(candidates[0])
-	if len(candidates) > 1 {
-		remaining := make([]map[string]any, len(candidates[1:]))
-		copy(remaining, candidates[1:])
-		sort.SliceStable(remaining, func(i, j int) bool {
-			pi, _ := remaining[i]["_event_priority"].(int)
-			pj, _ := remaining[j]["_event_priority"].(int)
-			ri, _ := remaining[i]["_recency_index"].(int)
-			rj, _ := remaining[j]["_recency_index"].(int)
-			if pi != pj {
-				return pi < pj
-			}
-			return ri < rj
-		})
-		for _, candidate := range remaining {
-			if len(selected) >= 3 {
-				break
-			}
-			appendCandidate(candidate)
-		}
-	}
-	if len(selected) < 3 {
-		for _, candidate := range candidates[1:] {
-			if len(selected) >= 3 {
-				break
-			}
+	remaining := slices.Clone(candidates[1:])
+	sort.SliceStable(remaining, func(i, j int) bool {
+		return remaining[i]["_event_priority"].(int) < remaining[j]["_event_priority"].(int)
+	})
+	for _, candidate := range remaining {
+		if len(selected) < 3 {
 			appendCandidate(candidate)
 		}
 	}
 
 	sort.SliceStable(selected, func(i, j int) bool {
-		ri, _ := selected[i]["_recency_index"].(int)
-		rj, _ := selected[j]["_recency_index"].(int)
-		return ri < rj
+		return selected[i]["_recency_index"].(int) < selected[j]["_recency_index"].(int)
 	})
 
 	out := []any{}
-	for _, candidate := range selected[:minInt(len(selected), 3)] {
+	for _, candidate := range selected {
 		cleaned := map[string]any{}
 		for k, v := range candidate {
 			if !strings.HasPrefix(k, "_") {
@@ -1715,9 +1648,6 @@ func recentChangeSummary(anchor any) any {
 }
 
 func mapStringOrNil(m map[string]any, key string) any {
-	if m == nil {
-		return nil
-	}
 	if s, ok := m[key].(string); ok && strings.TrimSpace(s) != "" {
 		return s
 	}
@@ -1725,20 +1655,10 @@ func mapStringOrNil(m map[string]any, key string) any {
 }
 
 func mapAnyOrEmptyStringSlice(m map[string]any, key string) []string {
-	if m == nil {
-		return []string{}
-	}
 	if v, ok := m[key].([]string); ok {
 		return v
 	}
 	return []string{}
-}
-
-func limitMapSlice(items []map[string]any, limit int) []any {
-	if limit > 0 && len(items) > limit {
-		items = items[:limit]
-	}
-	return mapSliceToAny(items)
 }
 
 func mapSliceToAny(items []map[string]any) []any {
@@ -1823,15 +1743,8 @@ func (s *Server) handleCharacterEvents(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	total := len(items)
-	start := offset
-	if start > len(items) {
-		start = len(items)
-	}
-	end := start + limit
-	if end > len(items) {
-		end = len(items)
-	}
-	page := items[start:end]
+	start := min(offset, total)
+	page := nonNilSlice(items[start : start+min(limit, total-start)])
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":          "ok",
 		"chat_session_id": sid,
@@ -1881,7 +1794,11 @@ func (s *Server) handleCharacterDelete(w http.ResponseWriter, r *http.Request) {
 		writeInternalError(w, err.Error())
 		return
 	}
-	events, _ := s.Store.ListCharacterEvents(r.Context(), sid, cname)
+	events, err := s.Store.ListCharacterEvents(r.Context(), sid, cname)
+	if err != nil && !errors.Is(err, store.ErrNotEnabled) {
+		writeInternalError(w, err.Error())
+		return
+	}
 	changedAt := time.Now().UTC()
 	if err := mutationStore.DeleteCharacterByName(r.Context(), sid, cname); err != nil {
 		if errors.Is(err, store.ErrNotEnabled) {
@@ -1891,7 +1808,7 @@ func (s *Server) handleCharacterDelete(w http.ResponseWriter, r *http.Request) {
 		writeInternalError(w, err.Error())
 		return
 	}
-	s.saveAuditLogBestEffort(r.Context(), &store.AuditLog{
+	auditWritten := s.saveAuditLogBestEffort(r.Context(), &store.AuditLog{
 		ChatSessionID: sid,
 		EventType:     "manual_delete",
 		TargetType:    "character",
@@ -1927,7 +1844,7 @@ func (s *Server) handleCharacterDelete(w http.ResponseWriter, r *http.Request) {
 		"deleted":                  true,
 		"character_events_deleted": len(events),
 		"changed_at":               changedAt,
-		"audit_written":            true,
+		"audit_written":            auditWritten,
 	})
 }
 
@@ -2018,14 +1935,16 @@ func (s *Server) handleCharacterStatePatch(w http.ResponseWriter, r *http.Reques
 	if speechOnly {
 		eventType = "speech_style_patch"
 	}
-	_ = s.Store.SaveCharacterEvent(r.Context(), &store.CharacterEvent{
+	if err := s.Store.SaveCharacterEvent(r.Context(), &store.CharacterEvent{
 		ChatSessionID: sid,
 		CharacterName: cname,
 		TurnIndex:     next.TurnIndex,
 		EventType:     eventType,
 		DetailsJSON:   mustCompactJSON(map[string]any{"updated_fields": changed, "source": "manual_patch"}),
 		CreatedAt:     now,
-	})
+	}); err != nil && !errors.Is(err, store.ErrNotEnabled) {
+		slog.Warn("event of a character edit was not saved", "error", err)
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"status":          "ok",
 		"chat_session_id": sid,
@@ -2045,13 +1964,7 @@ func preserveTypedVoiceProjectionManualOverrides(currentRaw string, updates map[
 	if !exists {
 		return updates
 	}
-	manual := map[string]any{}
-	switch typed := nextRaw.(type) {
-	case string:
-		_ = json.Unmarshal([]byte(strings.TrimSpace(typed)), &manual)
-	case map[string]any:
-		manual = typed
-	}
+	manual := parseJSONMap(stringFromAnyNullable(nextRaw))
 	allowed := map[string]any{}
 	for _, key := range []string{"default_tone", "honorific_style", "speech_notes"} {
 		if value := strings.TrimSpace(extractionStringFromAny(manual[key])); value != "" {
@@ -2069,31 +1982,27 @@ func preserveTypedVoiceProjectionManualOverrides(currentRaw string, updates map[
 
 func normalizeCharacterPatchPayload(payload map[string]any, speechOnly bool) (map[string]any, error) {
 	updates := map[string]any{}
-	fieldMap := map[string]string{
-		"appearance_json":    "appearance_json",
-		"appearance":         "appearance_json",
-		"personality_json":   "personality_json",
-		"personality":        "personality_json",
-		"status_json":        "status_json",
-		"status":             "status_json",
-		"relationships_json": "relationships_json",
-		"relationships":      "relationships_json",
-		"speech_style_json":  "speech_style_json",
-		"speech_style":       "speech_style_json",
-	}
+	fields := []string{"appearance", "personality", "status", "relationships", "speech_style"}
 	if speechOnly {
-		fieldMap = map[string]string{"speech_style_json": "speech_style_json", "speech_style": "speech_style_json"}
+		fields = fields[4:]
 	}
-	for rawKey, targetKey := range fieldMap {
-		val, exists := payload[rawKey]
+	for _, field := range fields {
+		key := field + "_json"
+		val, exists := payload[key]
+		if !exists {
+			val, exists = payload[field]
+		}
 		if !exists {
 			continue
 		}
-		normalized, err := normalizeStorylineJSONPatchValue(targetKey, val)
+		normalized, err := normalizeStorylineJSONPatchValue(key, val)
 		if err != nil {
 			return nil, err
 		}
-		updates[targetKey] = normalized
+		if text := stringFromAnyNullable(normalized); speechOnly && text != "" && text != "null" && text[0] != '{' {
+			return nil, fmt.Errorf("%s must be a JSON object", key)
+		}
+		updates[key] = normalized
 	}
 	if !speechOnly {
 		if val, exists := payload["turn_index"]; exists {

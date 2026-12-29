@@ -136,7 +136,7 @@ func (s *Server) applySessionMigrationReport(ctx context.Context, sourceSID, tar
 		}
 		moved++
 	}
-	s.saveAuditLogBestEffort(ctx, &store.AuditLog{
+	auditWritten := s.saveAuditLogBestEffort(ctx, &store.AuditLog{
 		ChatSessionID: targetSID,
 		EventType:     "session_migrate",
 		TargetType:    "session",
@@ -152,7 +152,7 @@ func (s *Server) applySessionMigrationReport(ctx context.Context, sourceSID, tar
 		"source_rows_remaining": 0,
 		"write_scope":           []string{"direct_evidence_records"},
 		"canonical_write_scope": "not_supported_in_current_store_contract",
-		"audit_written":         true,
+		"audit_written":         auditWritten,
 	}, nil
 }
 
