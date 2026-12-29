@@ -319,7 +319,7 @@ func prepareTurnMemoryRelevanceText(m store.Memory) string {
 }
 
 func compactPrepareTurnLine(text string, limit int) string {
-	text = strings.Join(strings.Fields(strings.TrimSpace(text)), " ")
+	text = collapseSpaces(text)
 	if limit <= 0 {
 		return text
 	}

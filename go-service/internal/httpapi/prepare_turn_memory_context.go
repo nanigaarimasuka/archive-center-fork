@@ -65,6 +65,9 @@ type prepareTurnMemoryForm struct {
 	// text() when read. Readings repeat linked state across thousands of
 	// forms, so keeping each rendered text took gigabytes; Text is then empty.
 	partsText bool
+	// joinedParts marks a summary's form: its text, also built when read, is
+	// its part texts joined by newlines, without the heading.
+	joinedParts bool
 	// linked, when set, is the shared run whose parts start at linkedAt.
 	linked   *prepareTurnLinkedRun
 	linkedAt int

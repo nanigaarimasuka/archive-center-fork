@@ -1122,22 +1122,34 @@ func nilIfEmptyMap(value map[string]any) any {
 }
 
 func truncateTextForShadow(text string, limit int) string {
-	text = strings.Join(strings.Fields(text), " ")
-	return truncateRunes(text, limit)
+	return truncateRunes(collapseSpacesUpTo(text, limit), limit)
 }
 
 func truncateRunes(text string, limit int) string {
 	if limit <= 0 {
 		return ""
 	}
-	runes := []rune(text)
-	if len(runes) <= limit {
+	if len(text) <= limit {
 		return text
 	}
+	keep, end := limit, "..."
 	if limit <= 3 {
-		return string(runes[:limit])
+		end = ""
+	} else {
+		keep -= len(end)
 	}
-	return string(runes[:limit-3]) + "..."
+	n, cut := 0, 0
+	for i := range text {
+		if n == keep {
+			cut = i
+		}
+		if n == limit {
+			// Broken characters are replaced in a cut text.
+			return string([]rune(text[:cut])) + end
+		}
+		n++
+	}
+	return text
 }
 
 func compactJSONForShadow(v any, limit int) string {

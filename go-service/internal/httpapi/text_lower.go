@@ -67,6 +67,62 @@ func collapsedText(text string) bool {
 	return !space
 }
 
+// collapseSpaces is the text's words with one space between them. Most texts
+// are that already and are returned as they are.
+func collapseSpaces(text string) string {
+	return collapseSpacesUpTo(text, len(text))
+}
+
+// collapseSpacesUpTo is collapseSpaces, or a beginning of it with more than
+// limit characters.
+func collapseSpacesUpTo(text string, limit int) string {
+	if spacesCollapsed(text) {
+		return text
+	}
+	// A character has at most four bytes.
+	maxBytes := len(text)
+	if limit < maxBytes/utf8.UTFMax {
+		maxBytes = max(limit, 0) * utf8.UTFMax
+	}
+	var out strings.Builder
+	for word := range strings.FieldsSeq(text) {
+		if out.Len() == 0 {
+			out.Grow(min(len(text), maxBytes+len(word)))
+		} else {
+			out.WriteByte(' ')
+		}
+		out.WriteString(word)
+		if out.Len() > maxBytes {
+			break
+		}
+	}
+	return out.String()
+}
+
+// spacesCollapsed reports whether single spaces are the only white space, with
+// none around the text. Characters that may be other white space count as such.
+func spacesCollapsed(text string) bool {
+	space := true // an outer space counts as a second one
+	for i := 0; i < len(text); i++ {
+		switch c := text[i]; {
+		case c > ' ' && c < 0xC2 || c > 0xC2 && c < 0xE1 || c > 0xE3:
+			space = false
+		case c == ' ' && !space:
+			space = true
+		case c >= utf8.RuneSelf:
+			r, size := utf8.DecodeRuneInString(text[i:])
+			if unicode.IsSpace(r) {
+				return false
+			}
+			space = false
+			i += size - 1
+		default:
+			return false
+		}
+	}
+	return !space || text == ""
+}
+
 // prepareTurnEntityNeedleChars is the letters and digits of text in lower
 // case, with every character beyond ASCII.
 func prepareTurnEntityNeedleChars(text string) string {

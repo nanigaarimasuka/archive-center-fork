@@ -146,10 +146,17 @@ func prepareTurnWriteMemoryFormText(out io.StringWriter, heading string, parts [
 	}
 }
 
-// text is the form's reading text. A parts-rendered form builds it each time
-// and does not keep it.
+// text is the form's reading text. A form made of parts builds it each time and
+// does not keep it.
 func (f *prepareTurnMemoryForm) text() string {
-	if f.partsText {
+	switch {
+	case f.joinedParts:
+		lines := make([]string, len(f.Parts))
+		for i, part := range f.Parts {
+			lines[i] = part.Text
+		}
+		return strings.Join(lines, "\n")
+	case f.partsText:
 		return prepareTurnRenderMemoryFormText(f.Heading, f.Parts)
 	}
 	return f.Text

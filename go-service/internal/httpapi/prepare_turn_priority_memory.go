@@ -1740,13 +1740,11 @@ func prepareTurnSummaryForm(summary *prepareTurnPriorityTurnSummaryCandidate, me
 	if form == nil {
 		return summary.Minimum
 	}
-	lines := make([]string, 0, len(form.Parts))
+	form.Text, form.partsText, form.joinedParts = "", false, true
+	form.Chars = len(form.Parts) - 1
 	for _, part := range form.Parts {
-		lines = append(lines, part.Text)
+		form.Chars += utf8.RuneCountInString(part.Text)
 	}
-	form.Text = strings.Join(lines, "\n")
-	form.partsText = false
-	form.Chars = utf8.RuneCountInString(form.Text)
 	return form
 }
 

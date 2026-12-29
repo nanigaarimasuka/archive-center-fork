@@ -1862,7 +1862,7 @@ func collapseTextKey(text string) string {
 	if text == "" {
 		return ""
 	}
-	return strings.Join(strings.Fields(text), " ")
+	return collapseSpaces(text)
 }
 
 func prepareTurnMemoryLaneProtectedCounts(selection prepareTurnMemoryLaneSelection, perspectiveContext map[string]any, preparation ...*prepareTurnRequestPreparation) map[string]any {

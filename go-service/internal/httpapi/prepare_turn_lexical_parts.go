@@ -191,9 +191,14 @@ func (l *prepareTurnLexicalParts) primeRuns(runs []*prepareTurnLinkedRun) {
 	prepareTurnParallelFor(len(missing), func(i int) {
 		seenIn := marks.Get().(*[]int32)
 		defer marks.Put(seenIn)
+		values, size := make([]*prepareTurnLexicalPart, len(missing[i].parts)), 0
+		for k, value := range missing[i].parts {
+			values[k] = l.part(value.Value)
+			size += len(values[k].needle)
+		}
 		var needle strings.Builder
-		for _, value := range missing[i].parts {
-			one := l.part(value.Value)
+		needle.Grow(size)
+		for _, one := range values {
 			needle.WriteString(one.needle)
 			for _, id := range one.termIDs {
 				if (*seenIn)[id] != int32(i+1) {
