@@ -272,6 +272,9 @@ func (s *Server) prepareTurnLorebookReferenceSearch(
 		if strings.TrimSpace(entry.Content) == "" {
 			continue
 		}
+		if cutoff := observation.InsertOrderCutoff; cutoff != nil && (entry.InsertOrder == nil || float64(*entry.InsertOrder) <= *cutoff) {
+			continue
+		}
 		searchText := strings.TrimSpace(entry.NormalizedSearch)
 		if searchText == "" {
 			searchText = strings.Join([]string{entry.Key, entry.SecondKey, entry.Comment, entry.Content}, "\n")

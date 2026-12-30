@@ -50,6 +50,9 @@ type PrepareTurnLorebookReferenceScopeV1 struct {
 	ChatIndex              *int64   `json:"chat_index,omitempty"`
 	EnabledModuleIDs       []string `json:"enabled_module_ids"`
 	EnabledModulesObserved bool     `json:"enabled_modules_observed"`
+	// InsertOrderCutoff leaves out the entries with this insert order or a lower
+	// one, as Risu does. Without it all entries can be used.
+	InsertOrderCutoff *float64 `json:"insert_order_cutoff,omitempty"`
 }
 
 // PrepareTurnContractRequest extends the generated legacy request without

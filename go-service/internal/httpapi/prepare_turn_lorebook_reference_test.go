@@ -774,6 +774,49 @@ func TestPrepareTurnLorebookAlwaysActiveAloneDoesNotForceSupplementDelivery(t *t
 	}
 }
 
+// Entries that the user keeps out of the prompt of Risu by their insert order
+// do not enter it through the reference either.
+func TestPrepareTurnLorebookLeavesOutEntriesUpToTheInsertOrderCutoff(t *testing.T) {
+	at := func(order int) *int { return &order }
+	entry := func(name string, order *int) store.LorebookReferenceEntryObservation {
+		return store.LorebookReferenceEntryObservation{HostEntryID: name, Key: "bronze pass", Content: "The bronze pass, told by " + name + ".", InsertOrder: order}
+	}
+	srv := setupTestServer()
+	srv.Store = &prepareTurnLorebookReferenceStore{Store: store.NewNoopStore(), current: &store.LorebookReferenceCurrent{
+		ScopeID: 42,
+		Entries: []store.LorebookReferenceEntryObservation{entry("zero", at(0)), entry("one", at(1)), entry("two", at(2)), entry("none", nil)},
+	}}
+	for _, tc := range []struct {
+		scope string
+		want  []string
+	}{
+		{`{}`, []string{"zero", "one", "two", "none"}},
+		{`{"insert_order_cutoff":null}`, []string{"zero", "one", "two", "none"}},
+		{`{"insert_order_cutoff":-1}`, []string{"zero", "one", "two"}},
+		{`{"insert_order_cutoff":0}`, []string{"one", "two"}},
+		{`{"insert_order_cutoff":1}`, []string{"two"}},
+		{`{"insert_order_cutoff":1.5}`, []string{"two"}},
+		{`{"insert_order_cutoff":2}`, []string{}},
+	} {
+		characterIndex, chatIndex := int64(1), int64(2)
+		scope := dto.PrepareTurnLorebookReferenceScopeV1{
+			ContractVersion: prepareTurnLorebookScopeContractV1, ObservationState: "observed",
+			CharacterIndex: &characterIndex, ChatIndex: &chatIndex, EnabledModuleIDs: []string{}, EnabledModulesObserved: true,
+		}
+		if err := json.Unmarshal([]byte(tc.scope), &scope); err != nil {
+			t.Fatal(err)
+		}
+		result := srv.prepareTurnLorebookReferenceSearch(context.Background(), "lore-cutoff", "Who has the bronze pass?", prepareTurnLorebookModeReferenceAssist, &scope)
+		got := []string{}
+		for _, candidate := range result.candidates {
+			got = append(got, candidate.Entry.HostEntryID)
+		}
+		if !reflect.DeepEqual(got, tc.want) || result.CandidateCount != len(tc.want) || len(result.CandidateRefs) != len(tc.want) || result.CatalogCount != 4 {
+			t.Errorf("%s: candidates = %v (count %d, refs %d, catalog %d), want %v", tc.scope, got, result.CandidateCount, len(result.CandidateRefs), result.CatalogCount, tc.want)
+		}
+	}
+}
+
 func TestFinalizeLorebookReferenceSkipsEntryAlreadyInArchiveCenterDelivery(t *testing.T) {
 	result := newPrepareTurnLorebookReferenceResult(prepareTurnLorebookModeReferenceAssist)
 	result.Status = "ready"

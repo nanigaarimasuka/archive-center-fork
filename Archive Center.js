@@ -1,8 +1,8 @@
 //@name Archive Center Fork
-//@display-name Archive Center Fork 4.9.0.41
+//@display-name Archive Center Fork 4.9.0.42
 //@author memory-scaffold
 //@api 3.0
-//@version 4.9.0.41
+//@version 4.9.0.42
 //@update-url https://raw.githubusercontent.com/nanigaarimasuka/archive-center-fork/custom/release/Archive%20Center.js
 
 // ════════════════════════════════════════════════════════════════
@@ -39,7 +39,7 @@
   const LOG_PREFIX = "[MemOrch]";
   // The upstream release this fork is based on, then the fork revision.
   // Risu offers an update when the @version above grows.
-  const VERSION = "4.9.0.41";
+  const VERSION = "4.9.0.42";
   const BUILD_ID = VERSION;
   const BUILD_CHANNEL = "stable";
   const BUILD_TIME = "2026-09-27 KST";
@@ -17798,12 +17798,22 @@
         }
       } catch { enabledModulesObserved = false; }
     }
+    // The user keeps entries with this insert order or lower out of the prompt.
+    let insertOrderCutoff = null;
+    if (characterIndex != null && R && typeof R.getDatabase === "function") {
+      try {
+        const db = await R.getDatabase(["characters"], { include: { characters: ["loreOrderCutoff"] } });
+        const cutoff = db.characters[characterIndex].loreOrderCutoff;
+        if (Number.isFinite(cutoff)) insertOrderCutoff = cutoff;
+      } catch { insertOrderCutoff = null; }
+    }
     return {
       chat_session_id: String(sessionId || ""),
       character_index: characterIndex,
       chat_index: chatIndex,
       enabled_module_ids: enabledModuleIds,
       enabled_modules_observed: enabledModulesObserved,
+      insert_order_cutoff: insertOrderCutoff,
     };
   }
 
@@ -17831,6 +17841,7 @@
       chat_index: scope.chat_index == null ? null : Number(scope.chat_index),
       enabled_module_ids: canonicalLorebookReferenceModuleIds(scope.enabled_module_ids),
       enabled_modules_observed: scope.enabled_modules_observed === true,
+      insert_order_cutoff: scope.insert_order_cutoff,
     };
   }
 

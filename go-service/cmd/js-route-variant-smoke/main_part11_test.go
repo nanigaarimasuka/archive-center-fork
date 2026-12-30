@@ -2275,6 +2275,7 @@ let moduleReadThrows = false;
 let lorebookReads = 0;
 let shouldFailRead = false;
 let lorebookContent = "Exam notice";
+let characters = [{loreOrderCutoff:9}, {}, {loreOrderCutoff:0}];
 const snapshots = [];
 const runtimeUpdates = [];
 const _lastBridgeFailureByPath = new Map();
@@ -2282,7 +2283,11 @@ let failSnapshotStore = false;
 const R = {
   async getCurrentCharacterIndex(){ return characterIndex; },
   async getCurrentChatIndex(){ return chatIndex; },
-  async getDatabase(paths){
+  async getDatabase(paths, options){
+    if (JSON.stringify(paths) === JSON.stringify(["characters"])) {
+      if (JSON.stringify(options) !== JSON.stringify({include:{characters:["loreOrderCutoff"]}})) throw new Error("whole characters were read");
+      return {characters};
+    }
     if (JSON.stringify(paths) !== JSON.stringify(["enabledModules"])) throw new Error("unexpected database path");
     if (moduleReadThrows) throw new Error("module metadata unavailable");
     return {enabledModules};
@@ -2346,6 +2351,15 @@ async function bridgeFetch(path, options){
       prepareScope.observation_state !== "observed" || prepareScope.character_index !== 2 ||
       prepareScope.chat_index !== 3 || JSON.stringify(prepareScope.enabled_module_ids) !== JSON.stringify(["module-a","module-b"])) {
     throw new Error("prepare-turn did not receive the exact observed scope: " + JSON.stringify(prepareScope));
+  }
+  if (prepareScope.insert_order_cutoff !== 0 || "insert_order_cutoff" in snapshots[0]) {
+    throw new Error("the insert order cutoff of the character was not told: " + JSON.stringify(prepareScope));
+  }
+  for (const [read, cutoff] of [[[{}, {}, {loreOrderCutoff:3}], 3], [[{}, {}, {}], null], [[{}, {}, {loreOrderCutoff:null}], null], [[{}, {}, {loreOrderCutoff:"3"}], null], [[], null], [undefined, null]]) {
+    characters = read;
+    await syncCurrentLorebookReference({sessionId:"session-a"});
+    const told = currentLorebookReferencePrepareScope("session-a").insert_order_cutoff;
+    if (told !== cutoff || snapshots.length !== 1) throw new Error("wrong insert order cutoff " + told + " for " + JSON.stringify(read) + ", snapshots " + snapshots.length);
   }
   lorebookContent = "Exam moved";
   await syncCurrentLorebookReference({sessionId:"session-a"});
